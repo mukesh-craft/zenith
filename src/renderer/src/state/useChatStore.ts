@@ -1,0 +1,476 @@
+import { create } from 'zustand'
+import { PROVIDER_MODELS, PROVIDER_NAMES, PROVIDER_BASE_URLS } from '@shared/providerModels'
+
+
+export interface Message {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  sources?: Source[]
+  toolCalls?: ToolCallInfo[]
+  confidence?: number
+  timestamp: Date
+  attachedFileIds?: string[]
+}
+
+export interface UploadedFileMeta {
+  id: string
+  original_name: string
+  mime_type: string
+  size_bytes: number
+  summary: string
+  created_at: string
+}
+
+export interface Source {
+  url: string
+  title: string
+  excerpt: string
+}
+
+export interface ToolCallInfo {
+  name: string
+  arguments: Record<string, unknown>
+}
+
+export interface Conversation {
+  id: string
+  title: string
+  messages: Message[]
+  createdAt: Date
+  updatedAt: Date
+}
+
+export interface ProviderConfig {
+  id: string
+  name: string
+  baseUrl: string
+  apiKey: string
+  models: string[]
+  requiresApiKey: boolean
+}
+
+export interface User {
+  id: string
+  username: string
+  display_name: string
+  created_at: string
+  last_login: string | null
+}
+
+interface ChatState {
+  hasCompletedOnboarding: boolean
+  setHasCompletedOnboarding: (v: boolean) => void
+  currentUser: User | null
+  isAuthenticated: boolean
+  currentConversation: Conversation | null
+  conversations: Conversation[]
+  isStreaming: boolean
+  streamingContent: string
+  mode: 'managed' | 'byok'
+  selectedProviderId: string
+  selectedModel: string
+  customProviders: ProviderConfig[]
+  currentPage: 'chat' | 'history' | 'settings' | 'support' | 'portfolio' | 'benchmark' | 'market' | 'backtester' | 'stock-detail' | 'agents' | 'news' | 'options' | 'alerts'
+  pendingBacktestPortfolio: boolean
+  setPendingBacktestPortfolio: (v: boolean) => void
+  sidebarOpen: boolean
+  uploadedFiles: UploadedFileMeta[]
+  attachedFileIds: string[]
+  setCurrentPage: (page: 'chat' | 'history' | 'settings' | 'support' | 'portfolio' | 'benchmark' | 'market' | 'backtester' | 'stock-detail' | 'agents' | 'news' | 'options' | 'alerts') => void
+  setSidebarOpen: (open: boolean) => void
+  setMode: (mode: 'managed' | 'byok') => Promise<void>
+  setSelectedProvider: (id: string) => Promise<void>
+  setSelectedModel: (model: string) => Promise<void>
+  updateCustomProvider: (id: string, updates: Partial<ProviderConfig>) => void
+  startStreaming: () => void
+  appendStreamingContent: (content: string) => void
+  endStreaming: () => void
+  sendMessage: (content: string, analysisMode?: 'expert' | 'novice') => Promise<void>
+  loadConversations: () => Promise<void>
+  loadConversation: (id: string) => Promise<void>
+  deleteConversationAction: (id: string) => Promise<void>
+  loadProviders: () => Promise<void>
+  saveApiKeyAction: (provider: string, key: string) => Promise<boolean>
+  validateApiKeyAction: (provider: string, key: string) => Promise<boolean>
+  loadModelsAction: (provider: string) => Promise<any[]>
+  initializeApp: () => Promise<void>
+  refreshUploadedFiles: (conversationId?: string) => Promise<void>
+  uploadFilesAction: (conversationId?: string) => Promise<void>
+  deleteUploadedFileAction: (id: string) => Promise<void>
+  toggleAttachFile: (id: string) => void
+  clearAttachedFiles: () => void
+  registerAction: (username: string, password: string, displayName: string) => Promise<{ success: boolean; error?: string }>
+  loginAction: (username: string, password: string, rememberMe: boolean) => Promise<{ success: boolean; error?: string }>
+  logoutAction: () => Promise<void>
+  checkSessionAction: () => Promise<void>
+  changePasswordAction: (oldPassword: string, newPassword: string) => Promise<{ success: boolean; error?: string }>
+  updateDisplayNameAction: (displayName: string) => Promise<{ success: boolean; error?: string }>
+  selectedStock: { symbol: string; name: string; assetType?: 'stock' | 'index' | 'crypto' | 'currency' } | null
+  setSelectedStock: (stock: { symbol: string; name: string; assetType?: 'stock' | 'index' | 'crypto' | 'currency' } | null) => void
+}
+
+const DEFAULT_PROVIDERS: ProviderConfig[] = Object.entries(PROVIDER_MODELS).map(([id, models]) => ({
+  id,
+  name: PROVIDER_NAMES[id],
+  baseUrl: PROVIDER_BASE_URLS[id],
+  apiKey: '',
+  models,
+  requiresApiKey: id !== 'ollama' && id !== 'lmstudio',
+}))
+
+function mapBackendConversation(backend: any): Conversation {
+  return { id: backend.id, title: backend.title, messages: [], createdAt: new Date(backend.created_at), updatedAt: new Date(backend.updated_at) }
+}
+
+function mapBackendMessage(backend: any): Message {
+  return {
+    id: backend.id, role: backend.role, content: backend.content,
+    sources: backend.sources?.map((s: any) => ({ url: s.url, title: s.title, excerpt: s.excerpt })),
+    confidence: backend.confidence,
+    timestamp: new Date(backend.created_at),
+  }
+}
+
+export const useChatStore = create<ChatState>((set, get) => ({
+  hasCompletedOnboarding: false,
+  currentUser: null,
+  isAuthenticated: false,
+  currentConversation: null,
+  conversations: [],
+  isStreaming: false,
+  streamingContent: '',
+  mode: 'byok',
+  selectedProviderId: 'openai',
+  selectedModel: 'gpt-4o',
+  customProviders: DEFAULT_PROVIDERS,
+  currentPage: 'chat',
+  pendingBacktestPortfolio: false,
+  sidebarOpen: true,
+  uploadedFiles: [],
+  attachedFileIds: [],
+  selectedStock: null,
+
+  setCurrentPage: (page) => set({ currentPage: page }),
+  setPendingBacktestPortfolio: (v) => set({ pendingBacktestPortfolio: v }),
+  setSelectedStock: (stock) => set({ selectedStock: stock, currentPage: stock ? 'stock-detail' : 'market' }),
+  setSidebarOpen: (open) => set({ sidebarOpen: open }),
+  setHasCompletedOnboarding: (v) => set({ hasCompletedOnboarding: v }),
+
+  registerAction: async (username, password, displayName) => {
+    if (!window.api) return { success: false, error: 'API not available' }
+    const result = await window.api.register(username, password, displayName)
+    if (result.error) return { success: false, error: result.error }
+    if (result.user) {
+      set({ currentUser: result.user, isAuthenticated: true })
+      return { success: true }
+    }
+    return { success: false, error: 'Registration failed' }
+  },
+
+  loginAction: async (username, password, rememberMe) => {
+    if (!window.api) return { success: false, error: 'API not available' }
+    const result = await window.api.login(username, password, rememberMe)
+    if (result.error) return { success: false, error: result.error }
+    if (result.user) {
+      set({ currentUser: result.user, isAuthenticated: true })
+      return { success: true }
+    }
+    return { success: false, error: 'Login failed' }
+  },
+
+  logoutAction: async () => {
+    if (window.api) await window.api.logout()
+    set({
+      currentUser: null,
+      isAuthenticated: false,
+      currentConversation: null,
+      conversations: [],
+      uploadedFiles: [],
+      attachedFileIds: [],
+      hasCompletedOnboarding: false,
+    })
+  },
+
+  checkSessionAction: async () => {
+    if (!window.api) return
+    const user = await window.api.checkSession()
+    if (user) {
+      set({ currentUser: user, isAuthenticated: true })
+    }
+  },
+
+  changePasswordAction: async (oldPassword, newPassword) => {
+    const { currentUser } = get()
+    if (!currentUser || !window.api) return { success: false, error: 'Not logged in' }
+    return await window.api.changePassword(currentUser.id, oldPassword, newPassword)
+  },
+
+  updateDisplayNameAction: async (displayName) => {
+    const { currentUser } = get()
+    if (!currentUser || !window.api) return { success: false, error: 'Not logged in' }
+    const result = await window.api.updateDisplayName(currentUser.id, displayName)
+    if (result.success) {
+      set({ currentUser: { ...currentUser, display_name: displayName } })
+    }
+    return result
+  },
+
+  setSelectedProvider: async (id) => {
+    set({ selectedProviderId: id })
+    if (window.api) window.api.setSetting('selectedProvider', id).catch(() => {})
+  },
+
+  setSelectedModel: async (model) => {
+    set({ selectedModel: model })
+    if (window.api) window.api.setSetting('selectedModel', model).catch(() => {})
+  },
+
+  setMode: async (mode) => {
+    set({ mode })
+    if (window.api) {
+      window.api.setMode(mode).catch(() => {})
+      if (mode === 'managed') {
+        set({ selectedProviderId: 'nim', selectedModel: 'nvidia/nemotron-3-super-120b-a12b' })
+        window.api.setSetting('selectedProvider', 'nim').catch(() => {})
+        window.api.setSetting('selectedModel', 'nvidia/nemotron-3-super-120b-a12b').catch(() => {})
+      }
+    }
+  },
+
+  updateCustomProvider: (id, updates) =>
+    set((state) => ({ customProviders: state.customProviders.map((p) => p.id === id ? { ...p, ...updates } : p) })),
+
+  startStreaming: () => set({ isStreaming: true, streamingContent: '' }),
+  appendStreamingContent: (content) => set((state) => ({ streamingContent: state.streamingContent + content })),
+  endStreaming: () => set({ isStreaming: false }),
+
+  sendMessage: async (content: string, analysisMode?: 'expert' | 'novice') => {
+    const { currentConversation, mode, attachedFileIds } = get()
+    const attIds = attachedFileIds.length > 0 ? attachedFileIds.slice() : undefined
+
+    const userMessage: Message = {
+      id: crypto.randomUUID(),
+      role: 'user',
+      content,
+      timestamp: new Date(),
+      attachedFileIds: attIds,
+    }
+
+    let conv = currentConversation
+    if (!conv) {
+      conv = { id: '', title: content.slice(0, 80), messages: [userMessage], createdAt: new Date(), updatedAt: new Date() }
+      set({ currentConversation: conv })
+    } else {
+      set({ currentConversation: { ...conv, messages: [...conv.messages, userMessage], updatedAt: new Date() } })
+    }
+
+    get().startStreaming()
+
+    let streamContent = ''
+    window.api.onStreamChunk((chunk) => { streamContent += chunk; get().appendStreamingContent(chunk) })
+
+  let pendingResult: any = null
+  window.api.onStreamEnd(() => {
+    const finalContent = streamContent || 'No response received from the AI provider. Please check your API key and try again.'
+    const assistantMessage: Message = {
+      id: crypto.randomUUID(),
+      role: 'assistant',
+      content: finalContent,
+      sources: pendingResult?.sources,
+      confidence: pendingResult?.confidence,
+      timestamp: new Date(),
+    }
+    const current = get().currentConversation
+    if (current) set({ currentConversation: { ...current, messages: [...current.messages, assistantMessage], updatedAt: new Date() } })
+    get().endStreaming()
+    get().clearAttachedFiles()
+    window.api.removeStreamListeners()
+  })
+
+    try {
+      const result = await Promise.race([
+        window.api.sendMessage({ message: content, conversationId: currentConversation?.id || undefined, mode, fileIds: attIds, analysisMode: analysisMode || 'expert' }),
+        new Promise<null>((_, reject) => setTimeout(() => reject(new Error('timeout')), 120000))
+      ])
+      pendingResult = result
+      if (result && (result as any).conversationId && currentConversation && !currentConversation.id) {
+        set({ currentConversation: { ...get().currentConversation!, id: (result as any).conversationId } })
+      }
+    } catch (err) {
+      console.error('Failed to send message:', err)
+      get().endStreaming()
+      window.api.removeStreamListeners()
+    }
+
+    if (attIds && attIds.length > 0) {
+      set({ attachedFileIds: [] })
+    }
+  },
+
+  loadConversations: async () => {
+    if (!window.api) return
+    try {
+      const c = await Promise.race([
+        window.api.getConversations(),
+        new Promise<any[]>((_, r) => setTimeout(() => r(new Error('t')), 5000))
+      ])
+      set({ conversations: c.map(mapBackendConversation) })
+    } catch (e) { console.error(e) }
+  },
+
+  loadConversation: async (id: string) => {
+    if (!window.api) return
+    try {
+      const messages = await Promise.race([
+        window.api.getMessages(id),
+        new Promise<any[]>((_, r) => setTimeout(() => r(new Error('t')), 5000))
+      ])
+      const conv = get().conversations.find((c) => c.id === id)
+      set({ currentConversation: { id, title: conv?.title || 'Conversation', messages: messages.map(mapBackendMessage), createdAt: conv?.createdAt || new Date(), updatedAt: conv?.updatedAt || new Date() }, currentPage: 'chat' })
+    } catch (e) { console.error(e) }
+  },
+
+  deleteConversationAction: async (id: string) => {
+    if (!window.api) return
+    try {
+      await Promise.race([
+        window.api.deleteConversation(id),
+        new Promise<boolean>((_, r) => setTimeout(() => r(new Error('t')), 5000))
+      ])
+      set((s) => ({ conversations: s.conversations.filter((c) => c.id !== id), currentConversation: s.currentConversation?.id === id ? null : s.currentConversation }))
+    } catch (e) { console.error(e) }
+  },
+
+  loadProviders: async () => {
+    if (!window.api) return
+    try {
+      const providers = await Promise.race([
+        window.api.getProviders(),
+        new Promise<any[]>((_, r) => setTimeout(() => r(new Error('t')), 5000))
+      ])
+      set({ customProviders: providers.map((p: any) => ({ id: p.id, name: p.name, baseUrl: p.base_url, apiKey: '', models: p.models || [], requiresApiKey: p.requires_api_key })) })
+    } catch (e) { console.error(e) }
+  },
+
+  saveApiKeyAction: async (provider: string, key: string): Promise<boolean> => {
+    if (!window.api) return false
+    try {
+      const result = await Promise.race([
+        window.api.saveApiKey(provider, key),
+        new Promise<false>((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000))
+      ])
+      return result as boolean
+    } catch (e) {
+      console.error('saveApiKey failed:', e)
+      return false
+    }
+  },
+
+  validateApiKeyAction: async (provider: string, key: string): Promise<boolean> => {
+    if (!window.api) return false
+    try {
+      const result = await Promise.race([
+        window.api.validateApiKey(provider, key),
+        new Promise<false>((_, reject) => setTimeout(() => reject(new Error('timeout')), 10000))
+      ])
+      return result as boolean
+    } catch (e) {
+      console.error('validateApiKey failed:', e)
+      return false
+    }
+  },
+
+  loadModelsAction: async (provider: string): Promise<any[]> => {
+    if (!window.api) return []
+    try {
+      const result = await Promise.race([
+        window.api.getModels(provider),
+        new Promise<any[]>((_, reject) => setTimeout(() => reject(new Error('timeout')), 10000))
+      ])
+      return result as any[]
+    } catch (e) {
+      console.error('loadModels failed:', e)
+      return []
+    }
+  },
+
+  initializeApp: async () => {
+    if (!window.api) { set({ hasCompletedOnboarding: true }); return }
+    try {
+      const mode = await Promise.race([
+        window.api.getMode(),
+        new Promise<'managed'>((_, r) => setTimeout(() => r(new Error('t')), 3000))
+      ]).catch(() => 'managed' as const)
+      set({ mode })
+
+      get().loadProviders().catch(() => {})
+
+      const savedProvider = await Promise.race([
+        window.api.getSetting('selectedProvider'),
+        new Promise<null>((_, r) => setTimeout(() => r(new Error('t')), 3000))
+      ]).catch(() => null)
+      const savedModel = await Promise.race([
+        window.api.getSetting('selectedModel'),
+        new Promise<null>((_, r) => setTimeout(() => r(new Error('t')), 3000))
+      ]).catch(() => null)
+      if (savedProvider) set({ selectedProviderId: savedProvider })
+      if (savedModel) set({ selectedModel: savedModel })
+
+      if (mode === 'managed' && !savedProvider) {
+        set({ selectedProviderId: 'nim', selectedModel: 'nvidia/nemotron-3-super-120b-a12b' })
+      }
+
+      get().loadConversations().catch(() => {})
+      get().refreshUploadedFiles().catch(() => {})
+      set({ hasCompletedOnboarding: true })
+    } catch (err) {
+      console.error('Failed to initialize app:', err)
+      set({ hasCompletedOnboarding: true })
+    }
+  },
+
+  refreshUploadedFiles: async (conversationId?: string) => {
+    if (!window.api) return
+    try {
+      const files = await window.api.listFiles(conversationId)
+      set({ uploadedFiles: files || [] })
+    } catch (e) {
+      console.error('refreshUploadedFiles failed:', e)
+    }
+  },
+
+  uploadFilesAction: async (conversationId?: string) => {
+    if (!window.api) return
+    const result = await window.api.uploadFiles(conversationId)
+    if (result?.files && result.files.length > 0) {
+      const newIds = result.files.map((f: any) => f.id)
+      await get().refreshUploadedFiles(conversationId)
+      set((s) => ({
+        attachedFileIds: Array.from(new Set([...s.attachedFileIds, ...newIds])),
+      }))
+    }
+  },
+
+  deleteUploadedFileAction: async (id: string) => {
+    if (!window.api) return
+    try {
+      await window.api.deleteFile(id)
+      set((s) => ({
+        uploadedFiles: s.uploadedFiles.filter((f) => f.id !== id),
+        attachedFileIds: s.attachedFileIds.filter((fid) => fid !== id),
+      }))
+    } catch (e) {
+      console.error('deleteUploadedFileAction failed:', e)
+    }
+  },
+
+  toggleAttachFile: (id: string) =>
+    set((s) => ({
+      attachedFileIds: s.attachedFileIds.includes(id)
+        ? s.attachedFileIds.filter((x) => x !== id)
+        : [...s.attachedFileIds, id],
+    })),
+
+  clearAttachedFiles: () => set({ attachedFileIds: [] }),
+}))

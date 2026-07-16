@@ -1,0 +1,164 @@
+@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  font-family: 'IBM Plex Sans', system-ui, sans-serif;
+  color: #EDEAE2;
+  background-color: #0D0F12;
+  --shadow-resting: 0 1px 2px rgba(0,0,0,0.4), 0 1px 0 rgba(255,255,255,0.02) inset;
+  --shadow-hover: 0 4px 14px rgba(0,0,0,0.35);
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  overflow: hidden;
+}
+
+.font-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@layer components {
+  .bg-sidebar-gradient {
+    background: linear-gradient(180deg, #12151A 0%, #0A0C0F 100%);
+  }
+
+  .card {
+    background-color: #15181D;
+    border: 1px solid rgba(255,255,255,0.07);
+    border-radius: 8px;
+  }
+
+  .card-raised {
+    background-color: #1C2027;
+    border: 1px solid rgba(255,255,255,0.07);
+    border-radius: 8px;
+  }
+
+  .btn-brass {
+    background-color: #C7A24A;
+    color: #0D0F12;
+    border: none;
+    border-radius: 6px;
+    font-weight: 600;
+    transition: background-color 150ms ease;
+  }
+  .btn-brass:hover {
+    background-color: #b89540;
+  }
+
+  .btn-outline {
+    background-color: transparent;
+    color: #8C9099;
+    border: 1px solid rgba(255,255,255,0.07);
+    border-radius: 6px;
+    font-weight: 500;
+    transition: color 150ms ease;
+  }
+  .btn-outline:hover {
+    color: #C1594F;
+  }
+
+  .brass-tag {
+    background-color: rgba(199,162,74,0.14);
+    color: #C7A24A;
+    border-radius: 4px;
+    padding: 2px 6px;
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+  }
+
+  .glass-card {
+    background-color: #15181D;
+    border: 1px solid rgba(255,255,255,0.07);
+    border-radius: 8px;
+  }
+
+  .glass-panel {
+    background: #15181D;
+    border: 1px solid rgba(255,255,255,0.07);
+    border-radius: 8px;
+  }
+
+  .glass-modal {
+    background-color: #15181D;
+    border: 1px solid rgba(255,255,255,0.07);
+    border-radius: 8px;
+  }
+
+  .btn-primary {
+    background-color: #C7A24A;
+    color: #0D0F12;
+    border: none;
+    border-radius: 6px;
+    font-weight: 600;
+  }
+  .btn-primary:hover {
+    background-color: #b89540;
+  }
+
+  .btn-secondary {
+    background-color: transparent;
+    color: #8C9099;
+    border: 1px solid rgba(255,255,255,0.07);
+    border-radius: 6px;
+  }
+  .btn-secondary:hover {
+    color: #EDEAE2;
+    border-color: rgba(255,255,255,0.15);
+  }
+}
+
+.material-symbols-outlined {
+  font-variation-settings:
+    'FILL' 0,
+    'wght' 400,
+    'GRAD' 0,
+    'opsz' 24;
+}
+
+@keyframes marquee {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-50%); }
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(255,255,255,0.02);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255,255,255,0.1);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255,255,255,0.2);
+}
+
+*, *::before, *::after {
+  box-shadow: none !important;
+  outline: none !important;
+}
+
+input:focus, textarea:focus, select:focus, button:focus {
+  outline: none !important;
+  box-shadow: none !important;
+  ring: none !important;
+}
+
+*:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}

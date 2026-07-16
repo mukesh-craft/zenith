@@ -1,0 +1,5 @@
+1.check everything is latest
+2.find whether any security bugs in the app
+3.add a encryption system so no data are shared outside.
+4.don't break the app.
+for checking everything is latest ai providers,models,packages,and encryption system.opencode should do a file analyse and then later web fetches wether everything is latest and update the old one.
