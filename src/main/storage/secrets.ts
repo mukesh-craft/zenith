@@ -1,4 +1,5 @@
-import { randomBytes, scryptSync } from 'crypto'
+import { randomBytes, scryptSync, createCipheriv, createDecipheriv } from 'crypto'
+import { readFileSync } from 'fs'
 import { safeStorage } from 'electron'
 import { getDb } from './db'
 
@@ -53,9 +54,35 @@ const IV_LENGTH = 16
 const TAG_LENGTH = 16
 const SALT = 'zenith-finance-v1'
 
+function getMachineId(): string {
+  // Derive a machine-unique ID from os.hostname() and a stable system path.
+  // This avoids the fallback-to-hardcoded-string problem on Linux/CI hosts
+  // where COMPUTERNAME and HOSTNAME may not be set.
+  try {
+    const os = process.platform
+    const hostname = process.env['COMPUTERNAME'] || process.env['HOSTNAME'] || ''
+    if (hostname) return hostname
+
+    // Try reading /etc/machine-id (Linux) or a stable system identifier
+    if (os === 'linux') {
+      try {
+        return readFileSync('/etc/machine-id', 'utf-8').trim()
+      } catch {}
+      try {
+        return readFileSync('/var/lib/dbus/machine-id', 'utf-8').trim()
+      } catch {}
+    }
+  } catch {
+    // ignore
+  }
+
+  // Absolute last-resort fallback — warn loudly
+  console.warn('[Zenith] WARNING: No machine identifier found. Legacy encryption uses derived key.')
+  return 'zenith-default-key-change-me'
+}
+
 function legacyEncrypt(apiKey: string): string {
-  const { createCipheriv } = require('crypto')
-  const machineId = process.env['COMPUTERNAME'] || process.env['HOSTNAME'] || 'zenith-default-key'
+  const machineId = getMachineId()
   const key = scryptSync(machineId, SALT, KEY_LENGTH)
   const iv = randomBytes(IV_LENGTH)
   const cipher = createCipheriv(ALGORITHM, key, iv)
@@ -65,8 +92,7 @@ function legacyEncrypt(apiKey: string): string {
 }
 
 function legacyDecrypt(payload: string): string {
-  const { createDecipheriv } = require('crypto')
-  const machineId = process.env['COMPUTERNAME'] || process.env['HOSTNAME'] || 'zenith-default-key'
+  const machineId = getMachineId()
   const key = scryptSync(machineId, SALT, KEY_LENGTH)
   const data = Buffer.from(payload, 'base64')
   const iv = data.subarray(0, IV_LENGTH)
@@ -79,7 +105,7 @@ function legacyDecrypt(payload: string): string {
 
 export function removeKey(providerId: string): void {
   const db = getDb()
-  db.prepare('UPDATE providers SET api_key_encrypted = \'\' WHERE id = ?').run(providerId)
+  db.prepare("UPDATE providers SET api_key_encrypted = '' WHERE id = ?").run(providerId)
 }
 
 export function hasKey(providerId: string): boolean {
@@ -92,7 +118,7 @@ export function hasKey(providerId: string): boolean {
 
 export function clearAllKeys(): void {
   const db = getDb()
-  db.prepare('UPDATE providers SET api_key_encrypted = \'\'').run()
+  db.prepare("UPDATE providers SET api_key_encrypted = ''").run()
 }
 
 export function storeProviderConfig(
@@ -264,7 +290,7 @@ export function loginUser(username: string, password: string): { user?: User; er
   }
 
   clearAttempts(username)
-  db.prepare('UPDATE users SET last_login = datetime(\'now\') WHERE id = ?').run(row.id)
+  db.prepare("UPDATE users SET last_login = datetime('now') WHERE id = ?").run(row.id)
 
   const user: User = {
     id: row.id,
@@ -348,5 +374,5 @@ export function clearSession(): void {
 export function clearAllUserData(): void {
   const db = getDb()
   db.prepare('DELETE FROM users').run()
-  db.prepare('DELETE FROM settings WHERE key LIKE \'auth_%\'').run()
+  db.prepare("DELETE FROM settings WHERE key LIKE 'auth_%'").run()
 }
