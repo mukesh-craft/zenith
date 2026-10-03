@@ -1,15 +1,47 @@
-node_modules
-dist
-out
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+out/
+release/
+build/
+*.tsbuildinfo
+
+# Electron
+*.asar
+
+# OS files
 .DS_Store
+Thumbs.db
+
+# Logs
 *.log
-.env
-.env.*
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+
+# Environment
+.env
+.env.*
+.env.local
+.env.production
+
+# Editor
 .vscode/*
 !.vscode/extensions.json
-.idea
-*.tsbuildinfo
+.idea/
+*.swp
+*.swo
+
+# Coverage
+coverage/
+
+# Temp / scratch
+tmp/
+temp/
+*.tmp
+
+# Project specific
+!src/renderer/public/logo.jpeg

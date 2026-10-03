@@ -20,7 +20,7 @@ function createWindow(): void {
     backgroundColor: '#0b1326',
     webPreferences: {
       preload: join(__dirname, '../preload/index.cjs'),
-      sandbox: false,
+      sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
     },
