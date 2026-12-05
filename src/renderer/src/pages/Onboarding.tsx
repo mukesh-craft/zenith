@@ -35,8 +35,8 @@ export default function Onboarding() {
       <div className="w-full max-w-lg">
         {/* Logo */}
         <div className="flex justify-center mb-8">
-          <div className="w-20 h-20 rounded-lg bg-brass flex items-center justify-center">
-            <span className="material-symbols-outlined text-ink text-[40px]">account_balance</span>
+          <div className="w-16 h-16 rounded-[14px] bg-primary shadow-[inset_0_0.5px_0_rgba(255,255,255,0.25)] flex items-center justify-center">
+            <span className="material-symbols-outlined text-white text-[34px]" aria-hidden="true">account_balance</span>
           </div>
         </div>
 

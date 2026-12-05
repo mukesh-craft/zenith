@@ -295,13 +295,13 @@ export default function Settings() {
         <div className="flex bg-ink rounded-[6px] p-0.5 border border-hairline mb-4">
           <button
             onClick={() => { setAccountTab('profile'); setAccountMessage(''); setAccountError('') }}
-            className={`flex-1 py-2 text-[12px] font-medium rounded-[5px] font-body transition-colors ${accountTab === 'profile' ? 'bg-brass text-ink' : 'text-fog hover:text-ivory'}`}
+            className={`flex-1 py-2 text-[12px] font-medium rounded-[5px] font-body transition-colors ${accountTab === 'profile' ? 'bg-primary text-white' : 'text-fog hover:text-ivory'}`}
           >
             Profile
           </button>
           <button
             onClick={() => { setAccountTab('password'); setAccountMessage(''); setAccountError('') }}
-            className={`flex-1 py-2 text-[12px] font-medium rounded-[5px] font-body transition-colors ${accountTab === 'password' ? 'bg-brass text-ink' : 'text-fog hover:text-ivory'}`}
+            className={`flex-1 py-2 text-[12px] font-medium rounded-[5px] font-body transition-colors ${accountTab === 'password' ? 'bg-primary text-white' : 'text-fog hover:text-ivory'}`}
           >
             Change Password
           </button>

@@ -98,16 +98,18 @@ function App() {
   }
 
   return (
-    <div className="bg-ink text-ivory h-screen overflow-hidden selection:bg-brass selection:text-ink">
+    <div className="flex h-screen overflow-hidden bg-black text-ivory">
       <Sidebar />
-      <main className="h-screen overflow-y-auto pt-16 md:pt-20 relative">
+      <div className="flex min-w-0 flex-1 flex-col">
         <TopBar />
-        <div className="p-margin-mobile md:p-margin-desktop">
-          <Suspense fallback={<LoadingSpinner />}>
-            {renderPage()}
-          </Suspense>
-        </div>
-      </main>
+        <main className="relative flex-1 overflow-y-auto" aria-label="Content">
+          <div className="px-4 pb-24 pt-4 md:px-6 md:pb-8 md:pt-5">
+            <Suspense fallback={<LoadingSpinner />}>
+              {renderPage()}
+            </Suspense>
+          </div>
+        </main>
+      </div>
       <MobileNav />
     </div>
   )

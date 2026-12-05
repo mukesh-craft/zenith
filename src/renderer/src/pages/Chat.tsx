@@ -379,7 +379,7 @@ export default function Chat() {
                 onClick={() => setAnalysisMode('novice')}
                 className={`flex items-center gap-1.5 text-[12px] px-4 py-1.5 rounded-full transition-all duration-150 font-body font-medium ${
                   analysisMode === 'novice'
-                    ? 'bg-brass text-ink'
+                    ? 'bg-primary text-white'
                     : 'text-fog hover:text-ivory'
                 }`}
               >
@@ -390,7 +390,7 @@ export default function Chat() {
                 onClick={() => setAnalysisMode('expert')}
                 className={`flex items-center gap-1.5 text-[12px] px-4 py-1.5 rounded-full transition-all duration-150 font-body font-medium ${
                   analysisMode === 'expert'
-                    ? 'bg-brass text-ink'
+                    ? 'bg-primary text-white'
                     : 'text-fog hover:text-ivory'
                 }`}
               >
@@ -441,9 +441,9 @@ export default function Chat() {
               <button
                 type="submit"
                 disabled={!input.trim() || isStreaming}
-                className="flex-shrink-0 w-9 h-9 m-1 rounded-full bg-brass flex items-center justify-center transition-colors disabled:opacity-30 hover:bg-brass/80"
+                className="flex-shrink-0 w-8 h-8 m-1 rounded-full bg-primary flex items-center justify-center transition-[filter] disabled:opacity-30 hover:brightness-110 active:brightness-90"
               >
-                <span className="material-symbols-outlined text-[18px] text-ink">{isStreaming ? 'stop_circle' : 'send'}</span>
+                <span className="material-symbols-outlined text-[18px] text-white" aria-hidden="true">{isStreaming ? 'stop_circle' : 'send'}</span>
               </button>
             </div>
           </form>

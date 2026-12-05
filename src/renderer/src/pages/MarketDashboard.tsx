@@ -320,7 +320,7 @@ export default function MarketDashboard() {
           {aiResolving && <span className="text-[12px] text-brass">Resolving with AI...</span>}
         </div>
         {searchResults.length > 0 && (
-          <div className="absolute top-full left-0 right-0 mt-1 bg-[#1a1a1a] border border-hairline rounded-[8px] shadow-2xl z-50 max-h-64 overflow-y-auto">
+          <div className="mac-popover absolute left-0 right-0 top-full z-50 mt-1 max-h-64 overflow-y-auto p-1">
             {searchResults.map((r, i) => (
               <button
                 key={i}
@@ -351,7 +351,7 @@ export default function MarketDashboard() {
           </div>
         )}
         {searchError && searchResults.length === 0 && !isSearching && (
-          <div className="absolute top-full left-0 right-0 mt-1 bg-obsidian border border-hairline rounded-[8px] shadow-2xl z-50 p-4">
+          <div className="mac-popover absolute left-0 right-0 top-full z-50 mt-1 p-4">
             <div className="flex items-center gap-2">
               <span className="material-symbols-outlined text-[16px] text-ash">info</span>
               <span className="text-[13px] text-ash">{searchError}</span>

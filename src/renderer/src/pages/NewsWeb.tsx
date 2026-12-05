@@ -248,7 +248,7 @@ export default function NewsWeb() {
             <button
               onClick={() => symbol.trim() && load({ symbol: symbol.trim() })}
               disabled={loading || !symbol.trim()}
-              className="text-[12px] font-body bg-brass text-ink rounded-md px-3 py-2 font-semibold hover:bg-brass/90 disabled:opacity-50"
+              className="text-[12px] font-body bg-primary text-white rounded-md px-3 py-2 font-semibold hover:bg-brass/90 disabled:opacity-50"
             >
               Search news
             </button>
@@ -261,7 +261,7 @@ export default function NewsWeb() {
             <button
               onClick={() => load({ live: true })}
               disabled={loading}
-            className="text-[12px] font-body bg-brass text-ink rounded-md px-3 py-2 font-semibold hover:bg-brass/90 disabled:opacity-50"
+            className="text-[12px] font-body bg-primary text-white rounded-md px-3 py-2 font-semibold hover:bg-brass/90 disabled:opacity-50"
           >
             {loading ? 'Building globe…' : 'Fetch live finance news'}
           </button>

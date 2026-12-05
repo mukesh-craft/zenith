@@ -1,103 +1,88 @@
 import { useChatStore } from '@/state/useChatStore'
-import { useState } from 'react'
 
-const navItems = [
-  { id: 'chat', label: 'Dashboard', icon: 'dashboard' },
-  { id: 'market', label: 'Market', icon: 'candlestick_chart' },
-  { id: 'portfolio', label: 'Portfolio', icon: 'account_balance_wallet' },
-  { id: 'backtester', label: 'Backtester', icon: 'analytics' },
-  { id: 'benchmark', label: 'AI Benchmark', icon: 'speed' },
-  { id: 'agents', label: 'Agent Creator', icon: 'smart_toy' },
-  { id: 'news', label: 'News Globe', icon: 'public' },
-  { id: 'options', label: 'Options Lab', icon: 'call_split' },
-  { id: 'alerts', label: 'Alerts', icon: 'notifications_active' },
-  { id: 'history', label: 'History', icon: 'history' },
-  { id: 'settings', label: 'Settings', icon: 'settings' },
+// Native macOS source-list sidebar: fixed width, vibrancy material,
+// grouped items with SF-style symbols, accent-colored selection.
+const groups: { title: string; items: { id: string; label: string; icon: string }[] }[] = [
+  {
+    title: 'Research',
+    items: [
+      { id: 'chat', label: 'Dashboard', icon: 'dashboard' },
+      { id: 'market', label: 'Market', icon: 'candlestick_chart' },
+      { id: 'portfolio', label: 'Portfolio', icon: 'account_balance_wallet' },
+      { id: 'news', label: 'News', icon: 'public' },
+    ],
+  },
+  {
+    title: 'Tools',
+    items: [
+      { id: 'backtester', label: 'Backtester', icon: 'analytics' },
+      { id: 'benchmark', label: 'Benchmark', icon: 'speed' },
+      { id: 'agents', label: 'Agent Creator', icon: 'smart_toy' },
+      { id: 'options', label: 'Options Lab', icon: 'call_split' },
+      { id: 'alerts', label: 'Alerts', icon: 'notifications_active' },
+    ],
+  },
+  {
+    title: 'General',
+    items: [
+      { id: 'history', label: 'History', icon: 'history' },
+      { id: 'settings', label: 'Settings', icon: 'settings' },
+      { id: 'support', label: 'Support', icon: 'help' },
+    ],
+  },
 ]
-
-const SIDEBAR_W = 124
-const EDGE = 8
 
 export default function Sidebar() {
   const currentPage = useChatStore((s) => s.currentPage)
   const setCurrentPage = useChatStore((s) => s.setCurrentPage)
-  const logoutAction = useChatStore((s) => s.logoutAction)
-  const [hovered, setHovered] = useState(false)
+  const sidebarOpen = useChatStore((s) => s.sidebarOpen)
 
-  const handleNav = (page: string) => setCurrentPage(page as any)
+  if (!sidebarOpen) return null
 
   return (
-    <div
-      className="fixed top-0 left-0 h-screen z-40 hidden md:block"
-      style={{ width: hovered ? SIDEBAR_W : EDGE }}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-      onFocus={() => setHovered(true)}
-      onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node)) setHovered(false)
-      }}
-    >
-      <aside
-        className="h-screen bg-sidebar-gradient border-r border-hairline flex flex-col items-center overflow-hidden"
-        style={{
-          width: SIDEBAR_W,
-          transform: hovered ? 'translateX(0)' : `translateX(-${SIDEBAR_W - EDGE}px)`,
-          transition: 'transform 200ms ease-in-out',
-        }}
-      >
-        <div className="w-full h-screen flex flex-col items-center py-4">
-          {/* Brand — logo only */}
-          <div className="mb-6 flex items-center justify-center">
-            <img src="/logo.jpeg" alt="Zenith Finance" className="w-9 h-9 rounded-lg object-cover" />
-          </div>
+    <aside className="mac-sidebar hidden md:flex w-[232px] shrink-0 flex-col h-screen" aria-label="Sidebar">
+      {/* Space for the system traffic-light buttons (overlay title bar) */}
+      <div className="h-[52px] shrink-0" aria-hidden="true" />
 
-          {/* Main Navigation — icons only */}
-          <div className="flex-1 flex flex-col gap-1 items-center w-full px-3">
-            {navItems.map((item) => {
-              const isActive = currentPage === item.id
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => handleNav(item.id)}
-                  title={item.label}
-                  aria-label={item.label}
-                  aria-current={isActive ? 'page' : undefined}
-                  className={`
-                    w-11 h-11 flex items-center justify-center rounded-[6px] transition-colors duration-150
-                    ${isActive
-                      ? 'bg-slateRaised text-brass border-l-2 border-brass'
-                      : 'text-fog hover:bg-white/[0.04]'
-                    }
-                  `}
-                >
-                  <span className="material-symbols-outlined" style={{ fontSize: 20 }} aria-hidden="true">{item.icon}</span>
-                </button>
-              )
-            })}
-          </div>
+      <div className="flex items-center gap-2 px-4 pb-5">
+        <img src="/logo.jpeg" alt="" className="w-6 h-6 rounded-[6px] object-cover" />
+        <span className="text-[13px] font-semibold text-ivory tracking-[-0.01em]">Zenith Finance</span>
+      </div>
 
-          {/* Footer — icons only */}
-          <div className="border-t border-hairline pt-2 flex flex-col gap-1 items-center w-full px-3">
-            <button
-              onClick={() => handleNav('support')}
-              title="Support"
-              aria-label="Support"
-              aria-current={currentPage === 'support' ? 'page' : undefined}
-              className="w-11 h-11 flex items-center justify-center rounded-[6px] text-fog hover:bg-white/[0.04] transition-colors duration-150"
-            >
-              <span className="material-symbols-outlined" style={{ fontSize: 20 }} aria-hidden="true">help</span>
-            </button>
-            <button
-              onClick={logoutAction}
-              title="Log Out"
-              aria-label="Log Out"
-              className="w-11 h-11 flex items-center justify-center rounded-[6px] text-fog hover:bg-white/[0.04] hover:text-loss transition-colors duration-150"
-            >
-              <span className="material-symbols-outlined" style={{ fontSize: 20 }} aria-hidden="true">logout</span>
-            </button>
+      <nav className="flex-1 overflow-y-auto px-2 pb-2" aria-label="Primary">
+        {groups.map((group) => (
+          <div key={group.title} className="mb-5">
+            <p className="px-2 pb-1 text-[11px] font-semibold text-fog/80">{group.title}</p>
+            <div className="flex flex-col gap-0.5">
+              {group.items.map((item) => {
+                const isActive = currentPage === item.id
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => setCurrentPage(item.id as any)}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`flex h-[28px] items-center gap-2.5 rounded-[6px] px-2 text-left text-[13px] leading-none transition-colors ${
+                      isActive
+                        ? 'bg-primary text-white font-medium shadow-[inset_0_0.5px_0_rgba(255,255,255,0.2)]'
+                        : 'text-ivory/90 hover:bg-white/[0.06] active:bg-white/[0.1]'
+                    }`}
+                  >
+                    <span
+                      className={`material-symbols-outlined text-[17px] leading-none ${isActive ? 'text-white' : 'text-fog'}`}
+                      aria-hidden="true"
+                    >
+                      {item.icon}
+                    </span>
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                )
+              })}
+            </div>
           </div>
-        </div>
-      </aside>
-    </div>
+        ))}
+      </nav>
+
+      <p className="px-4 py-3 text-[11px] text-ash">Informational only — not financial advice.</p>
+    </aside>
   )
 }

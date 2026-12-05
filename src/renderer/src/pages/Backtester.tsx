@@ -498,7 +498,7 @@ export default function Backtester() {
                 className="w-full bg-slate border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-body focus:border-brass focus:outline-none transition-colors"
               />
               {searchResults.length > 0 && (
-                <div className="absolute top-full left-0 right-0 mt-1 bg-obsidian border border-hairline rounded-[6px] shadow-xl z-50 max-h-48 overflow-y-auto">
+                <div className="mac-popover absolute left-0 right-0 top-full z-50 mt-1 max-h-48 overflow-y-auto p-1">
                   {searchResults.slice(0, 6).map((r, i) => (
                     <button
                       key={i}
@@ -774,7 +774,7 @@ export default function Backtester() {
           <button
             onClick={runBacktest}
             disabled={running || (mode === 'single' ? !symbol : portfolioSymbols.length === 0)}
-            className="w-full py-3 rounded-[8px] bg-brass text-ink font-display font-semibold text-[14px] hover:bg-brass/90 disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-2"
+            className="w-full py-3 rounded-[8px] bg-primary text-white font-display font-semibold text-[14px] hover:bg-brass/90 disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-2"
           >
             {running ? (
               <>

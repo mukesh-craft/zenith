@@ -20,7 +20,9 @@
         "minHeight": 768,
         "resizable": true,
         "fullscreen": false,
-        "backgroundColor": "#0b1326"
+        "backgroundColor": "#000000",
+          "titleBarStyle": "Overlay",
+          "hiddenTitle": true
       }
     ],
     "security": {
