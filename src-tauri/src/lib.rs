@@ -11,17 +11,23 @@ use serde_json::{json, Value};
 use std::sync::Mutex;
 use tauri::Manager;
 
+pub(crate) mod backtest;
+pub(crate) mod llm;
+pub(crate) mod news;
+pub(crate) mod services;
+pub(crate) mod yahoo;
+
 pub struct DbState(pub Mutex<Connection>);
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn payload_str(payload: &Option<Value>, key: &str) -> Option<String> {
+pub(crate) fn payload_str(payload: &Option<Value>, key: &str) -> Option<String> {
     payload.as_ref()?.get(key)?.as_str().map(|s| s.to_string())
 }
 
-fn payload_i64(payload: &Option<Value>, key: &str, default: i64) -> i64 {
+pub(crate) fn payload_i64(payload: &Option<Value>, key: &str, default: i64) -> i64 {
     payload
         .as_ref()
         .and_then(|p| p.get(key))
@@ -60,7 +66,7 @@ fn keychain_set(provider: &str, user_id: Option<&str>, secret: &str) -> Result<(
     keyring_entry(&key_account(provider, user_id))?.set_password(secret).map_err(|e| e.to_string())
 }
 
-fn keychain_get(provider: &str, user_id: Option<&str>) -> Option<String> {
+pub(crate) fn keychain_get(provider: &str, user_id: Option<&str>) -> Option<String> {
     // User-scoped entry first, then the legacy global entry.
     if let Some(u) = user_id {
         if let Ok(e) = keyring_entry(&key_account(provider, Some(u))) {
@@ -77,18 +83,18 @@ fn keychain_delete(provider: &str, user_id: Option<&str>) {
     if let Ok(e) = keyring_entry(provider) { let _ = e.delete_credential(); }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
 }
 
-fn db_setting(conn: &Connection, key: &str) -> Option<String> {
+pub(crate) fn db_setting(conn: &Connection, key: &str) -> Option<String> {
     conn.query_row("SELECT value FROM settings WHERE key = ?1", params![key], |r| r.get(0)).optional().ok().flatten()
 }
 
-fn db_set_setting(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
+pub(crate) fn db_set_setting(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
     conn.execute(
         "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         params![key, value],
@@ -104,7 +110,7 @@ fn clear_session(conn: &Connection) {
 }
 
 /// Returns the persisted session user id, enforcing the 24h TTL.
-fn session_user_id(conn: &Connection) -> Option<String> {
+pub(crate) fn session_user_id(conn: &Connection) -> Option<String> {
     let token = db_setting(conn, "auth_session_token")?;
     let user_id = db_setting(conn, "auth_session_user_id")?;
     if token.is_empty() || user_id.is_empty() { return None; }
@@ -211,7 +217,7 @@ async fn fetch_model_ids(base_url: &str, api_key: &str) -> Result<Vec<String>, S
     Ok(ids)
 }
 
-fn provider_base_url(conn: &Connection, provider_id: &str) -> String {
+pub(crate) fn provider_base_url(conn: &Connection, provider_id: &str) -> String {
     match conn.query_row("SELECT base_url FROM providers WHERE id = ?1", params![provider_id], |r| r.get::<_, String>(0)).optional() {
         Ok(Some(url)) if !url.is_empty() => return url,
         _ => {}
@@ -219,9 +225,6 @@ fn provider_base_url(conn: &Connection, provider_id: &str) -> String {
     SEED_PROVIDERS.iter().find(|(id, _, _, _)| *id == provider_id).map(|(_, _, u, _)| u.to_string()).unwrap_or_default()
 }
 
-fn not_ported(channel: &str) -> String {
-    format!("{} is not ported to the Tauri backend yet. See MIGRATION.md.", channel)
-}
 
 // ---------------------------------------------------------------------------
 // Database bootstrap (subset of src/main/storage/db.ts migrations, v1 core
@@ -343,6 +346,52 @@ fn init_db(conn: &Connection) -> Result<(), String> {
             display_name TEXT NOT NULL,
             created_at TEXT NOT NULL DEFAULT (datetime('now')),
             last_login TEXT
+        );
+        CREATE TABLE IF NOT EXISTS holdings (
+            id TEXT PRIMARY KEY, user_id TEXT, ticker TEXT NOT NULL,
+            asset_type TEXT NOT NULL DEFAULT 'stock', quantity REAL NOT NULL DEFAULT 0,
+            avg_buy_price REAL NOT NULL DEFAULT 0, currency TEXT NOT NULL DEFAULT 'USD',
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS transactions (
+            id TEXT PRIMARY KEY, holding_id TEXT NOT NULL,
+            type TEXT NOT NULL CHECK(type IN ('buy','sell','dividend')),
+            quantity REAL NOT NULL DEFAULT 0, price REAL NOT NULL DEFAULT 0,
+            fees REAL NOT NULL DEFAULT 0, date TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS benchmark_runs (
+            id TEXT PRIMARY KEY, user_id TEXT, model_name TEXT NOT NULL, provider TEXT NOT NULL,
+            total_questions INTEGER NOT NULL DEFAULT 0, correct INTEGER NOT NULL DEFAULT 0,
+            accuracy REAL NOT NULL DEFAULT 0, avg_response_time_ms INTEGER NOT NULL DEFAULT 0,
+            category_scores TEXT NOT NULL DEFAULT '{}', difficulty_scores TEXT NOT NULL DEFAULT '{}',
+            results_json TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS agents (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+            system_prompt TEXT NOT NULL, tools TEXT NOT NULL DEFAULT '[]',
+            is_default INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS agent_commands (
+            id TEXT PRIMARY KEY, command TEXT NOT NULL, response TEXT NOT NULL DEFAULT '',
+            model TEXT NOT NULL DEFAULT '', provider TEXT NOT NULL DEFAULT '',
+            tool_calls INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS alerts (
+            id TEXT PRIMARY KEY, symbol TEXT NOT NULL,
+            type TEXT NOT NULL CHECK(type IN ('price_above','price_below','percent_change','keyword')),
+            value REAL NOT NULL DEFAULT 0, keyword TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1,
+            triggered INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')), last_checked TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_alerts_active ON alerts(active);
+        CREATE TABLE IF NOT EXISTS saved_backtests (
+            id TEXT PRIMARY KEY, saved_at TEXT NOT NULL DEFAULT (datetime('now')),
+            label TEXT, result_json TEXT NOT NULL DEFAULT '{}'
         );
         INSERT INTO messages_fts(messages_fts) VALUES('rebuild');",
     )
@@ -756,78 +805,7 @@ async fn settings_fetch_remote_models(payload: Option<Value>) -> Result<Value, S
     }
 }
 
-macro_rules! stub {
-    ($name:ident, $channel:literal) => {
-        #[tauri::command]
-        async fn $name(_payload: Option<Value>) -> Result<Value, String> {
-            Err(not_ported($channel))
-        }
-    };
-}
 
-stub!(chat_send, "chat:send");
-stub!(agent_run, "agent:run");
-stub!(agent_get_agents, "agent:getAgents");
-stub!(agent_create_agent, "agent:createAgent");
-stub!(agent_update_agent, "agent:updateAgent");
-stub!(agent_delete_agent, "agent:deleteAgent");
-stub!(agent_set_active_agent, "agent:setActiveAgent");
-stub!(agent_history, "agent:history");
-stub!(agent_clear_history, "agent:clearHistory");
-stub!(agent_strategy_loop, "agent:strategyLoop");
-stub!(news_get_graph, "news:getGraph");
-stub!(news_explain_node, "news:explainNode");
-stub!(files_upload, "files:upload");
-stub!(files_list, "files:list");
-stub!(files_get, "files:get");
-stub!(files_delete, "files:delete");
-stub!(portfolio_add_holding, "portfolio:addHolding");
-stub!(portfolio_get_holdings, "portfolio:getHoldings");
-stub!(portfolio_update_holding, "portfolio:updateHolding");
-stub!(portfolio_remove_holding, "portfolio:removeHolding");
-stub!(portfolio_add_transaction, "portfolio:addTransaction");
-stub!(portfolio_get_transactions, "portfolio:getTransactions");
-stub!(portfolio_fetch_prices, "portfolio:fetchPrices");
-stub!(portfolio_import_csv, "portfolio:importCsv");
-stub!(portfolio_resolve_ticker, "portfolio:resolveTicker");
-stub!(portfolio_resolve_asset, "portfolio:resolveAsset");
-stub!(portfolio_get_exchange_rates, "portfolio:getExchangeRates");
-stub!(benchmark_get_questions, "benchmark:getQuestions");
-stub!(benchmark_get_runs, "benchmark:getRuns");
-stub!(benchmark_save_run, "benchmark:saveRun");
-stub!(benchmark_run_question, "benchmark:runQuestion");
-stub!(market_quote, "market:quote");
-stub!(market_quotes, "market:quotes");
-stub!(market_chart, "market:chart");
-stub!(market_search, "market:search");
-stub!(market_indices, "market:indices");
-stub!(market_crypto, "market:crypto");
-stub!(market_crypto_chart, "market:cryptoChart");
-stub!(market_currencies, "market:currencies");
-stub!(market_stock_quote, "market:stockQuote");
-stub!(market_stock_detail, "market:stockDetail");
-stub!(market_stock_detail_enhanced, "market:stockDetailEnhanced");
-stub!(market_stock_news, "market:stockNews");
-stub!(market_coin_detail, "market:coinDetail");
-stub!(market_coin_chart, "market:coinChart");
-stub!(market_ai_search, "market:aiSearch");
-stub!(options_chain, "options:chain");
-stub!(options_price, "options:price");
-stub!(options_payoff, "options:payoff");
-stub!(alerts_list, "alerts:list");
-stub!(alerts_create, "alerts:create");
-stub!(alerts_delete, "alerts:delete");
-stub!(alerts_toggle, "alerts:toggle");
-stub!(alerts_check, "alerts:check");
-stub!(backtest_run, "backtest:run");
-stub!(backtest_run_portfolio, "backtest:runPortfolio");
-stub!(backtest_save, "backtest:save");
-stub!(backtest_get_saved, "backtest:getSaved");
-stub!(backtest_delete_saved, "backtest:deleteSaved");
-stub!(backtest_summarize, "backtest:summarize");
-stub!(backtest_optimize, "backtest:optimize");
-stub!(backtest_walkforward, "backtest:walkforward");
-stub!(backtest_analyze, "backtest:analyze");
 
 // ---------------------------------------------------------------------------
 // App bootstrap
@@ -837,6 +815,7 @@ stub!(backtest_analyze, "backtest:analyze");
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
@@ -864,22 +843,22 @@ pub fn run() {
             history_search,
             history_delete,
             history_stats,
-            chat_send,
-            agent_run,
-            agent_get_agents,
-            agent_create_agent,
-            agent_update_agent,
-            agent_delete_agent,
-            agent_set_active_agent,
-            agent_history,
-            agent_clear_history,
-            agent_strategy_loop,
-            news_get_graph,
-            news_explain_node,
-            files_upload,
-            files_list,
-            files_get,
-            files_delete,
+            services::chat_send,
+            services::agent_run,
+            services::agent_get_agents,
+            services::agent_create_agent,
+            services::agent_update_agent,
+            services::agent_delete_agent,
+            services::agent_set_active_agent,
+            services::agent_history,
+            services::agent_clear_history,
+            services::agent_strategy_loop,
+            news::news_get_graph,
+            news::news_explain_node,
+            services::files_upload,
+            services::files_list,
+            services::files_get,
+            services::files_delete,
             auth_register,
             auth_login,
             auth_logout,
@@ -887,53 +866,53 @@ pub fn run() {
             auth_check_session,
             auth_change_password,
             auth_update_display_name,
-            portfolio_add_holding,
-            portfolio_get_holdings,
-            portfolio_update_holding,
-            portfolio_remove_holding,
-            portfolio_add_transaction,
-            portfolio_get_transactions,
-            portfolio_fetch_prices,
-            portfolio_import_csv,
-            portfolio_resolve_ticker,
-            portfolio_resolve_asset,
-            portfolio_get_exchange_rates,
-            benchmark_get_questions,
-            benchmark_get_runs,
-            benchmark_save_run,
-            benchmark_run_question,
-            market_quote,
-            market_quotes,
-            market_chart,
-            market_search,
-            market_indices,
-            market_crypto,
-            market_crypto_chart,
-            market_currencies,
-            market_stock_quote,
-            market_stock_detail,
-            market_stock_detail_enhanced,
-            market_stock_news,
-            market_coin_detail,
-            market_coin_chart,
-            market_ai_search,
-            options_chain,
-            options_price,
-            options_payoff,
-            alerts_list,
-            alerts_create,
-            alerts_delete,
-            alerts_toggle,
-            alerts_check,
-            backtest_run,
-            backtest_run_portfolio,
-            backtest_save,
-            backtest_get_saved,
-            backtest_delete_saved,
-            backtest_summarize,
-            backtest_optimize,
-            backtest_walkforward,
-            backtest_analyze,
+            services::portfolio_add_holding,
+            services::portfolio_get_holdings,
+            services::portfolio_update_holding,
+            services::portfolio_remove_holding,
+            services::portfolio_add_transaction,
+            services::portfolio_get_transactions,
+            services::portfolio_fetch_prices,
+            services::portfolio_import_csv,
+            services::portfolio_resolve_ticker,
+            services::portfolio_resolve_asset,
+            services::portfolio_get_exchange_rates,
+            services::benchmark_get_questions,
+            services::benchmark_get_runs,
+            services::benchmark_save_run,
+            services::benchmark_run_question,
+            yahoo::market_quote,
+            yahoo::market_quotes,
+            yahoo::market_chart,
+            yahoo::market_search,
+            yahoo::market_indices,
+            yahoo::market_crypto,
+            yahoo::market_crypto_chart,
+            yahoo::market_currencies,
+            yahoo::market_stock_quote,
+            yahoo::market_stock_detail,
+            yahoo::market_stock_detail_enhanced,
+            yahoo::market_stock_news,
+            yahoo::market_coin_detail,
+            yahoo::market_coin_chart,
+            services::market_ai_search,
+            yahoo::options_chain,
+            services::options_price,
+            services::options_payoff,
+            services::alerts_list,
+            services::alerts_create,
+            services::alerts_delete,
+            services::alerts_toggle,
+            services::alerts_check,
+            backtest::backtest_run,
+            backtest::backtest_run_portfolio,
+            backtest::backtest_save,
+            backtest::backtest_get_saved,
+            backtest::backtest_delete_saved,
+            backtest::backtest_summarize,
+            backtest::backtest_optimize,
+            backtest::backtest_walkforward,
+            backtest::backtest_analyze,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Zenith Finance (Tauri)");

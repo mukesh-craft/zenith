@@ -1,0 +1,1005 @@
+// Portfolio / alerts / agents / files / benchmark / options / chat services
+// (ports of src/main/storage/*, src/main/market/alerts.ts, options.ts glue,
+// and the chat:send IPC handler, minus the swarm/orchestrator tool loop).
+
+use crate::llm;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, State};
+
+fn ps(payload: &Option<Value>, key: &str) -> String {
+    payload.as_ref().and_then(|p| p.get(key)).and_then(|v| v.as_str()).unwrap_or("").to_string()
+}
+fn pf(payload: &Option<Value>, key: &str, default: f64) -> f64 {
+    payload.as_ref().and_then(|p| p.get(key)).and_then(|v| v.as_f64()).unwrap_or(default)
+}
+fn lock_conn<'a>(state: &'a State<'_, crate::DbState>) -> Result<std::sync::MutexGuard<'a, Connection>, String> {
+    state.0.lock().map_err(|e| e.to_string())
+}
+fn uid() -> String { uuid::Uuid::new_v4().to_string() }
+
+// ---------------------------------------------------------------------------
+// Portfolio
+// ---------------------------------------------------------------------------
+
+fn holding_json(row: &rusqlite::Row) -> Result<Value, rusqlite::Error> {
+    Ok(json!({
+        "id": row.get::<_, String>(0)?,
+        "user_id": row.get::<_, Option<String>>(1)?,
+        "ticker": row.get::<_, String>(2)?,
+        "asset_type": row.get::<_, String>(3)?,
+        "quantity": row.get::<_, f64>(4)?,
+        "avg_buy_price": row.get::<_, f64>(5)?,
+        "currency": row.get::<_, String>(6)?,
+        "created_at": row.get::<_, String>(7)?,
+        "updated_at": row.get::<_, String>(8)?,
+    }))
+}
+
+const HOLDING_COLS: &str = "id, user_id, ticker, asset_type, quantity, avg_buy_price, currency, created_at, updated_at";
+
+#[tauri::command]
+pub(crate) fn portfolio_add_holding(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let conn = lock_conn(&state)?;
+    let Some(user_id) = crate::session_user_id(&conn) else {
+        return Ok(json!({"error": "Not logged in"}));
+    };
+    let id = uid();
+    let ticker = ps(&payload, "ticker").to_uppercase();
+    let asset_type = { let a = ps(&payload, "assetType"); if a.is_empty() { "stock".to_string() } else { a } };
+    let currency = { let c = ps(&payload, "currency"); if c.is_empty() { "USD".to_string() } else { c } };
+    conn.execute(
+        "INSERT INTO holdings (id, user_id, ticker, asset_type, quantity, avg_buy_price, currency) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![id, user_id, ticker, asset_type, pf(&payload, "quantity", 0.0), pf(&payload, "price", 0.0), currency],
+    ).map_err(|e| e.to_string())?;
+    let holding = conn.query_row(&format!("SELECT {} FROM holdings WHERE id = ?1", HOLDING_COLS), params![id], holding_json).map_err(|e| e.to_string())?;
+    Ok(json!({"success": true, "holding": holding}))
+}
+
+#[tauri::command]
+pub(crate) fn portfolio_get_holdings(state: State<'_, crate::DbState>) -> Result<Value, String> {
+    let conn = lock_conn(&state)?;
+    let Some(user_id) = crate::session_user_id(&conn) else { return Ok(json!([])); };
+    let mut stmt = conn.prepare(&format!("SELECT {} FROM holdings WHERE user_id = ?1 ORDER BY created_at DESC", HOLDING_COLS)).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(params![user_id], holding_json).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+    Ok(json!(out))
+}
+
+#[tauri::command]
+pub(crate) fn portfolio_update_holding(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<bool, String> {
+    let id = ps(&payload, "id");
+    let conn = lock_conn(&state)?;
+    let qty = payload.as_ref().and_then(|p| p.get("quantity")).and_then(|v| v.as_f64());
+    let price = payload.as_ref().and_then(|p| p.get("avg_buy_price")).and_then(|v| v.as_f64());
+    match (qty, price) {
+        (Some(q), Some(pr)) => { conn.execute("UPDATE holdings SET quantity = ?1, avg_buy_price = ?2, updated_at = datetime('now') WHERE id = ?3", params![q, pr, id]).map_err(|e| e.to_string())?; }
+        (Some(q), None) => { conn.execute("UPDATE holdings SET quantity = ?1, updated_at = datetime('now') WHERE id = ?2", params![q, id]).map_err(|e| e.to_string())?; }
+        (None, Some(pr)) => { conn.execute("UPDATE holdings SET avg_buy_price = ?1, updated_at = datetime('now') WHERE id = ?2", params![pr, id]).map_err(|e| e.to_string())?; }
+        (None, None) => return Ok(false),
+    }
+    Ok(true)
+}
+
+#[tauri::command]
+pub(crate) fn portfolio_remove_holding(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<bool, String> {
+    let conn = lock_conn(&state)?;
+    let n = conn.execute("DELETE FROM holdings WHERE id = ?1", params![ps(&payload, "id")]).map_err(|e| e.to_string())?;
+    Ok(n > 0)
+}
+
+fn tx_json(row: &rusqlite::Row) -> Result<Value, rusqlite::Error> {
+    Ok(json!({
+        "id": row.get::<_, String>(0)?,
+        "holding_id": row.get::<_, String>(1)?,
+        "type": row.get::<_, String>(2)?,
+        "quantity": row.get::<_, f64>(3)?,
+        "price": row.get::<_, f64>(4)?,
+        "fees": row.get::<_, f64>(5)?,
+        "date": row.get::<_, String>(6)?,
+    }))
+}
+
+#[tauri::command]
+pub(crate) fn portfolio_add_transaction(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let conn = lock_conn(&state)?;
+    let holding_id = ps(&payload, "holdingId");
+    let tx_type = ps(&payload, "type");
+    let quantity = pf(&payload, "quantity", 0.0);
+    let price = pf(&payload, "price", 0.0);
+    let fees = pf(&payload, "fees", 0.0);
+    let id = uid();
+    conn.execute(
+        "INSERT INTO transactions (id, holding_id, type, quantity, price, fees) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![id, holding_id, tx_type, quantity, price, fees],
+    ).map_err(|e| e.to_string())?;
+    // Mirror TS: adjust the holding (weighted avg on buy, delete at <= 0).
+    let cur_holding: Option<(f64, f64)> = conn.query_row("SELECT quantity, avg_buy_price FROM holdings WHERE id = ?1", params![holding_id], |r| Ok((r.get::<_, f64>(0)?, r.get::<_, f64>(1)?))).optional().map_err(|e| e.to_string())?;
+    if let Some((cur_qty, cur_avg)) = cur_holding {
+        let new_qty = if tx_type == "sell" { cur_qty - quantity } else { cur_qty + quantity };
+        if new_qty <= 0.0 {
+            let _ = conn.execute("DELETE FROM holdings WHERE id = ?1", params![holding_id]);
+        } else {
+            let new_avg = if tx_type == "buy" { (cur_avg * cur_qty + price * quantity) / new_qty } else { cur_avg };
+            let _ = conn.execute("UPDATE holdings SET quantity = ?1, avg_buy_price = ?2, updated_at = datetime('now') WHERE id = ?3", params![new_qty, new_avg, holding_id]);
+        }
+    }
+    let tx = conn.query_row("SELECT id, holding_id, type, quantity, price, fees, date FROM transactions WHERE id = ?1", params![id], tx_json).map_err(|e| e.to_string())?;
+    Ok(tx)
+}
+
+#[tauri::command]
+pub(crate) fn portfolio_get_transactions(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let conn = lock_conn(&state)?;
+    let mut stmt = conn.prepare("SELECT id, holding_id, type, quantity, price, fees, date FROM transactions WHERE holding_id = ?1 ORDER BY date DESC").map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(params![ps(&payload, "holdingId")], tx_json).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+    Ok(json!(out))
+}
+
+#[tauri::command]
+pub(crate) async fn portfolio_fetch_prices(payload: Option<Value>) -> Result<Value, String> {
+    let tickers: Vec<Value> = payload.as_ref().and_then(|p| p.get("tickers")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut set = tokio::task::JoinSet::new();
+    for t in &tickers {
+        let ticker = t.get("ticker").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let asset_type = t.get("assetType").and_then(|v| v.as_str()).unwrap_or("stock").to_string();
+        set.spawn(async move {
+            let sym = if asset_type == "crypto" && !ticker.ends_with("-USD") && !ticker.contains('-') {
+                format!("{}-USD", ticker)
+            } else { ticker.clone() };
+            let q = crate::yahoo::get_quote(&sym).await;
+            (ticker, asset_type, q)
+        });
+    }
+    let mut out = serde_json::Map::new();
+    while let Some(res) = set.join_next().await {
+        if let Ok((ticker, asset_type, Some(q))) = res {
+            out.insert(ticker.clone(), json!({
+                "ticker": ticker,
+                "price": q.get("price").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                "dayChange": q.get("change").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                "dayChangePercent": q.get("changePercent").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                "currency": q.get("currency").cloned().unwrap_or(json!("USD")),
+                "name": q.get("name").cloned().unwrap_or(Value::Null),
+                "assetType": asset_type,
+            }));
+        }
+    }
+    Ok(Value::Object(out))
+}
+
+#[tauri::command]
+pub(crate) async fn portfolio_resolve_ticker(payload: Option<Value>) -> Result<Value, String> {
+    Ok(crate::yahoo::resolve_ticker(&ps(&payload, "query")).await.unwrap_or(Value::Null))
+}
+
+#[tauri::command]
+pub(crate) async fn portfolio_resolve_asset(payload: Option<Value>) -> Result<Value, String> {
+    Ok(crate::yahoo::resolve_ticker(&ps(&payload, "query")).await.unwrap_or(Value::Null))
+}
+
+#[tauri::command]
+pub(crate) async fn portfolio_get_exchange_rates(payload: Option<Value>) -> Result<Value, String> {
+    let base = { let b = ps(&payload, "baseCurrency"); if b.is_empty() { "USD".to_string() } else { b } };
+    Ok(crate::yahoo::get_exchange_rates(&base).await)
+}
+
+#[tauri::command]
+pub(crate) fn portfolio_import_csv(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let csv_text = ps(&payload, "csvText");
+    if csv_text.trim().is_empty() { return Ok(json!({"error": "No data", "imported": 0})); }
+    let conn = lock_conn(&state)?;
+    let Some(user_id) = crate::session_user_id(&conn) else { return Ok(json!({"error": "Not logged in", "imported": 0})); };
+    let lines: Vec<&str> = csv_text.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.is_empty() { return Ok(json!({"error": "Empty file", "imported": 0})); }
+    let split = |line: &str| -> Vec<String> { line.split(',').map(|s| s.trim().trim_matches('"').to_string()).collect() };
+    let header: Vec<String> = split(lines[0]).iter().map(|s| s.to_lowercase()).collect();
+    let find_idx = |names: &[&str]| header.iter().position(|h| names.contains(&h.as_str()));
+    let (mut ti, mut qi, mut pi, mut tyi, mut cui, mut start) = (0usize, 1usize, 2usize, 3usize, 4usize, 0usize);
+    if let Some(i) = find_idx(&["ticker", "symbol"]) {
+        ti = i;
+        qi = find_idx(&["quantity", "qty"]).unwrap_or(1);
+        pi = find_idx(&["avg_price", "price", "avg_buy_price"]).unwrap_or(2);
+        tyi = find_idx(&["type", "asset_type"]).unwrap_or(3);
+        cui = find_idx(&["currency"]).unwrap_or(4);
+        start = 1;
+    }
+    let mut imported = 0;
+    let mut errors: Vec<String> = Vec::new();
+    for (lineno, line) in lines.iter().enumerate().skip(start) {
+        let cols = split(line);
+        let get = |i: usize| cols.get(i).cloned().unwrap_or_default();
+        let ticker = get(ti).to_uppercase();
+        let qty: f64 = get(qi).parse().unwrap_or(0.0);
+        let price: f64 = get(pi).parse().unwrap_or(0.0);
+        if ticker.is_empty() || qty <= 0.0 { errors.push(format!("Line {}: invalid ticker/quantity", lineno + 1)); continue; }
+        let asset_type = { let a = get(tyi); if a.is_empty() { "stock".to_string() } else { a } };
+        let currency = { let c = get(cui); if c.is_empty() { "USD".to_string() } else { c } };
+        conn.execute(
+            "INSERT INTO holdings (id, user_id, ticker, asset_type, quantity, avg_buy_price, currency) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![uid(), user_id, ticker, asset_type, qty, price, currency],
+        ).map_err(|e| e.to_string())?;
+        imported += 1;
+    }
+    Ok(json!({"imported": imported, "errors": errors}))
+}
+
+// ---------------------------------------------------------------------------
+// Alerts
+// ---------------------------------------------------------------------------
+
+fn alert_json(row: &rusqlite::Row) -> Result<Value, rusqlite::Error> {
+    Ok(json!({
+        "id": row.get::<_, String>(0)?,
+        "symbol": row.get::<_, String>(1)?,
+        "type": row.get::<_, String>(2)?,
+        "value": row.get::<_, f64>(3)?,
+        "keyword": row.get::<_, String>(4)?,
+        "note": row.get::<_, String>(5)?,
+        "active": row.get::<_, i64>(6)?,
+        "triggered": row.get::<_, i64>(7)?,
+        "created_at": row.get::<_, String>(8)?,
+        "last_checked": row.get::<_, Option<String>>(9)?,
+    }))
+}
+
+const ALERT_COLS: &str = "id, symbol, type, value, keyword, note, active, triggered, created_at, last_checked";
+
+#[tauri::command]
+pub(crate) fn alerts_list(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let active_only = payload.as_ref().and_then(|p| p.get("activeOnly")).and_then(|v| v.as_bool()).unwrap_or(false);
+    let conn = lock_conn(&state)?;
+    let sql = if active_only {
+        format!("SELECT {} FROM alerts WHERE active = 1 ORDER BY created_at DESC", ALERT_COLS)
+    } else {
+        format!("SELECT {} FROM alerts ORDER BY created_at DESC", ALERT_COLS)
+    };
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], alert_json).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+    Ok(json!(out))
+}
+
+#[tauri::command]
+pub(crate) fn alerts_create(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let conn = lock_conn(&state)?;
+    let id = format!("al_{}", &uid().replace('-', "")[..12]);
+    let symbol = ps(&payload, "symbol").to_uppercase();
+    conn.execute(
+        "INSERT INTO alerts (id, symbol, type, value, keyword, note, active, triggered) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, 0)",
+        params![id, symbol, ps(&payload, "type"), pf(&payload, "value", 0.0), ps(&payload, "keyword"), ps(&payload, "note")],
+    ).map_err(|e| e.to_string())?;
+    let row = conn.query_row(&format!("SELECT {} FROM alerts WHERE id = ?1", ALERT_COLS), params![id], alert_json).map_err(|e| e.to_string())?;
+    Ok(row)
+}
+
+#[tauri::command]
+pub(crate) fn alerts_delete(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<bool, String> {
+    let conn = lock_conn(&state)?;
+    let n = conn.execute("DELETE FROM alerts WHERE id = ?1", params![ps(&payload, "id")]).map_err(|e| e.to_string())?;
+    Ok(n > 0)
+}
+
+#[tauri::command]
+pub(crate) fn alerts_toggle(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let conn = lock_conn(&state)?;
+    let active = payload.as_ref().and_then(|p| p.get("active")).and_then(|v| v.as_f64()).unwrap_or(1.0) as i64;
+    conn.execute("UPDATE alerts SET active = ?1 WHERE id = ?2", params![if active != 0 { 1 } else { 0 }, ps(&payload, "id")]).map_err(|e| e.to_string())?;
+    let row = conn.query_row(&format!("SELECT {} FROM alerts WHERE id = ?1", ALERT_COLS), params![ps(&payload, "id")], alert_json).optional().map_err(|e| e.to_string())?;
+    Ok(row.unwrap_or(Value::Null))
+}
+
+#[tauri::command]
+pub(crate) async fn alerts_check(state: State<'_, crate::DbState>) -> Result<Value, String> {
+    let active: Vec<Value> = {
+        let conn = lock_conn(&state)?;
+        let mut stmt = conn.prepare(&format!("SELECT {} FROM alerts WHERE active = 1 ORDER BY created_at DESC", ALERT_COLS)).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([], alert_json).map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+        out
+    };
+    let checked = active.len();
+    let mut fired: Vec<Value> = Vec::new();
+    for a in &active {
+        let id = a.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let symbol = a.get("symbol").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let atype = a.get("type").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let value = a.get("value").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let keyword = a.get("keyword").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+        let mut hit = false;
+        if atype == "keyword" {
+            let news = crate::yahoo::get_stock_news(&symbol).await;
+            hit = news.iter().any(|n| n.get("title").and_then(|v| v.as_str()).map(|t| t.to_lowercase().contains(&keyword)).unwrap_or(false));
+        } else if let Some(q) = crate::yahoo::get_quote(&symbol).await {
+            let price = q.get("price").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let change_pct = q.get("changePercent").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            hit = match atype.as_str() {
+                "price_above" => price > 0.0 && price >= value,
+                "price_below" => price > 0.0 && price <= value,
+                "percent_change" => change_pct.abs() >= value,
+                _ => false,
+            };
+        }
+        let conn = lock_conn(&state)?;
+        let _ = conn.execute("UPDATE alerts SET last_checked = datetime('now') WHERE id = ?1", params![id]);
+        if hit {
+            let _ = conn.execute("UPDATE alerts SET triggered = 1, active = 0 WHERE id = ?1", params![id]);
+            fired.push(a.clone());
+        }
+    }
+    Ok(json!({"fired": fired, "checked": checked}))
+}
+
+// ---------------------------------------------------------------------------
+// Agents (Agent Creator) + dashboard agent
+// ---------------------------------------------------------------------------
+
+const DEFAULT_AGENT_PROMPT: &str = r#"You are Zenith Command, the dashboard agent that connects every part of the Zenith trading & research app.
+
+You help the user by answering from the app's data context provided to you. Be concise, give real numbers when available, and say plainly when something is unavailable. To let the user edit agents visually, tell them to open the Agent Creator page."#;
+
+fn ensure_default_agent(conn: &Connection) -> Result<Value, String> {
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM agents", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    if count > 0 {
+        return conn.query_row("SELECT id, name, description, system_prompt, tools, is_default FROM agents ORDER BY is_default DESC, created_at ASC LIMIT 1", [], agent_row_json).map_err(|e| e.to_string());
+    }
+    let id = uid();
+    conn.execute(
+        "INSERT INTO agents (id, name, description, system_prompt, tools, is_default) VALUES (?1, 'Zenith Command', 'Default dashboard agent that connects every part of Zenith.', ?2, '[]', 1)",
+        params![id, DEFAULT_AGENT_PROMPT],
+    ).map_err(|e| e.to_string())?;
+    let _ = crate::db_set_setting(conn, "active_agent_id", &id);
+    conn.query_row("SELECT id, name, description, system_prompt, tools, is_default FROM agents WHERE id = ?1", params![id], agent_row_json).map_err(|e| e.to_string())
+}
+
+fn agent_row_json(row: &rusqlite::Row) -> Result<Value, rusqlite::Error> {
+    let tools_raw: String = row.get(4)?;
+    let tools: Value = serde_json::from_str(&tools_raw).unwrap_or(json!([]));
+    Ok(json!({
+        "id": row.get::<_, String>(0)?,
+        "name": row.get::<_, String>(1)?,
+        "description": row.get::<_, String>(2)?,
+        "system_prompt": row.get::<_, String>(3)?,
+        "tools": tools,
+        "is_default": row.get::<_, i64>(5)? != 0,
+    }))
+}
+
+#[tauri::command]
+pub(crate) fn agent_get_agents(state: State<'_, crate::DbState>) -> Result<Value, String> {
+    let conn = lock_conn(&state)?;
+    ensure_default_agent(&conn)?;
+    let active_id = crate::db_setting(&conn, "active_agent_id").unwrap_or_default();
+    let mut stmt = conn.prepare("SELECT id, name, description, system_prompt, tools, is_default FROM agents ORDER BY is_default DESC, created_at ASC").map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], agent_row_json).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows {
+        let mut a = r.map_err(|e| e.to_string())?;
+        let is_active = a.get("id").and_then(|v| v.as_str()).unwrap_or("") == active_id;
+        a["active"] = json!(is_active);
+        out.push(a);
+    }
+    Ok(json!(out))
+}
+
+#[tauri::command]
+pub(crate) fn agent_create_agent(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let conn = lock_conn(&state)?;
+    let id = uid();
+    let tools = payload.as_ref().and_then(|p| p.get("tools")).cloned().unwrap_or(json!([]));
+    conn.execute(
+        "INSERT INTO agents (id, name, description, system_prompt, tools, is_default) VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+        params![id, ps(&payload, "name"), ps(&payload, "description"), ps(&payload, "system_prompt"), tools.to_string()],
+    ).map_err(|e| e.to_string())?;
+    Ok(json!({"success": true, "agent": {"id": id, "name": ps(&payload, "name")}}))
+}
+
+#[tauri::command]
+pub(crate) fn agent_update_agent(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let conn = lock_conn(&state)?;
+    let id = ps(&payload, "id");
+    let exists: Option<String> = conn.query_row("SELECT id FROM agents WHERE id = ?1", params![id], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
+    if exists.is_none() { return Ok(json!({"error": "Agent not found"})); }
+    if let Some(name) = payload.as_ref().and_then(|p| p.get("name")).and_then(|v| v.as_str()) {
+        let _ = conn.execute("UPDATE agents SET name = ?1 WHERE id = ?2", params![name, id]);
+    }
+    if let Some(desc) = payload.as_ref().and_then(|p| p.get("description")).and_then(|v| v.as_str()) {
+        let _ = conn.execute("UPDATE agents SET description = ?1 WHERE id = ?2", params![desc, id]);
+    }
+    if let Some(prompt) = payload.as_ref().and_then(|p| p.get("system_prompt")).and_then(|v| v.as_str()) {
+        let _ = conn.execute("UPDATE agents SET system_prompt = ?1 WHERE id = ?2", params![prompt, id]);
+    }
+    if let Some(tools) = payload.as_ref().and_then(|p| p.get("tools")) {
+        let _ = conn.execute("UPDATE agents SET tools = ?1 WHERE id = ?2", params![tools.to_string(), id]);
+    }
+    let _ = conn.execute("UPDATE agents SET updated_at = datetime('now') WHERE id = ?1", params![id]);
+    let name = conn.query_row("SELECT name FROM agents WHERE id = ?1", params![id], |r| r.get::<_, String>(0)).optional().map_err(|e| e.to_string())?.unwrap_or_default();
+    Ok(json!({"success": true, "agent": {"id": id, "name": name}}))
+}
+
+#[tauri::command]
+pub(crate) fn agent_delete_agent(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let conn = lock_conn(&state)?;
+    let id = ps(&payload, "id");
+    let is_default: Option<i64> = conn.query_row("SELECT is_default FROM agents WHERE id = ?1", params![id], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
+    match is_default {
+        None => Ok(json!({"error": "Agent not found"})),
+        Some(1) => Ok(json!({"error": "Cannot delete the default agent"})),
+        Some(_) => {
+            conn.execute("DELETE FROM agents WHERE id = ?1", params![id]).map_err(|e| e.to_string())?;
+            Ok(json!({"success": true}))
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) fn agent_set_active_agent(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let conn = lock_conn(&state)?;
+    let id = ps(&payload, "id");
+    let name: Option<String> = conn.query_row("SELECT name FROM agents WHERE id = ?1", params![id], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
+    match name {
+        None => Ok(json!({"error": "Agent not found"})),
+        Some(name) => {
+            crate::db_set_setting(&conn, "active_agent_id", &id)?;
+            Ok(json!({"success": true, "active_id": id, "name": name}))
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) fn agent_history(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let limit = payload.as_ref().and_then(|p| p.get("limit")).and_then(|v| v.as_i64()).unwrap_or(50);
+    let conn = lock_conn(&state)?;
+    let mut stmt = conn.prepare("SELECT id, command, response, model, provider, tool_calls, created_at FROM agent_commands ORDER BY created_at DESC LIMIT ?1").map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(params![limit], |row| Ok(json!({
+        "id": row.get::<_, String>(0)?,
+        "command": row.get::<_, String>(1)?,
+        "response": row.get::<_, String>(2)?,
+        "model": row.get::<_, String>(3)?,
+        "provider": row.get::<_, String>(4)?,
+        "tool_calls": row.get::<_, i64>(5)?,
+        "created_at": row.get::<_, String>(6)?,
+    }))).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+    Ok(json!(out))
+}
+
+#[tauri::command]
+pub(crate) fn agent_clear_history(state: State<'_, crate::DbState>) -> Result<Value, String> {
+    let conn = lock_conn(&state)?;
+    conn.execute("DELETE FROM agent_commands", []).map_err(|e| e.to_string())?;
+    Ok(json!({"success": true}))
+}
+
+#[tauri::command]
+pub(crate) async fn agent_run(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let command_text = ps(&payload, "command");
+    if command_text.is_empty() { return Ok(json!({"content": "", "toolCalls": [], "error": "Empty command"})); }
+    let (system_prompt, messages) = {
+        let conn = lock_conn(&state)?;
+        let agent = ensure_default_agent(&conn)?;
+        let active_id = crate::db_setting(&conn, "active_agent_id").unwrap_or_default();
+        let prompt = {
+            let found = conn.query_row("SELECT system_prompt FROM agents WHERE id = ?1", params![active_id], |r| r.get::<_, String>(0)).optional().map_err(|e| e.to_string())?;
+            found.unwrap_or_else(|| agent.get("system_prompt").and_then(|v| v.as_str()).unwrap_or(DEFAULT_AGENT_PROMPT).to_string())
+        };
+        let msgs = vec![
+            json!({"role": "system", "content": prompt.clone()}),
+            json!({"role": "user", "content": command_text}),
+        ];
+        (prompt, msgs)
+    };
+    let (pid, mdl, base, key) = { let conn = lock_conn(&state)?; llm::resolve_provider(&conn, None, None) };
+    let result = llm::chat_complete_with(&pid, &mdl, &base, &key, messages, 0.4, 1200).await.map(|c| (c, pid, mdl));
+    match result {
+        Ok((content, provider_id, model)) => {
+            let conn = lock_conn(&state)?;
+            let _ = conn.execute(
+                "INSERT INTO agent_commands (id, command, response, model, provider, tool_calls) VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+                params![uid(), command_text, content, model, provider_id],
+            );
+            let _ = system_prompt;
+            Ok(json!({"content": content, "toolCalls": []}))
+        }
+        Err(e) => Ok(json!({"content": "", "toolCalls": [], "error": e})),
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn agent_strategy_loop(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let symbol = ps(&payload, "symbol");
+    let base_strategy = { let s = ps(&payload, "baseStrategy"); if s.is_empty() { "sma_crossover".to_string() } else { s } };
+    let iterations = payload.as_ref().and_then(|p| p.get("iterations")).and_then(|v| v.as_i64()).unwrap_or(3).max(1).min(6) as usize;
+    let points = crate::yahoo::get_chart(&symbol, "1y", "1d").await;
+    if points.len() < 30 { return Ok(json!({"error": "Not enough price history for strategy loop", "symbol": symbol})); }
+    let combos: Vec<(i64, i64)> = [(5, 20), (10, 50), (20, 100), (8, 30), (15, 60), (3, 15)].into_iter().take(iterations.max(3)).collect();
+    let mut steps: Vec<Value> = Vec::new();
+    let mut best: Option<(Value, Value)> = None;
+    let mut best_score = f64::NEG_INFINITY;
+    for (idx, (short_p, long_p)) in combos.iter().enumerate() {
+        let mut cfg = json!({"type": base_strategy, "shortPeriod": short_p, "longPeriod": long_p});
+        if base_strategy != "sma_crossover" {
+            cfg = json!({"type": base_strategy});
+        }
+        let res = crate::backtest::compute_on_points(&points, &cfg, &symbol, 100000.0);
+        let ret = res.get("totalReturnPercent").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let sharpe = res.get("sharpeRatio").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        steps.push(json!({
+            "iteration": idx + 1,
+            "role": "optimizer",
+            "critique": format!("Tested short/long {} / {} — return {:.2}%, Sharpe {:.2}, max drawdown {:.2}%.", short_p, long_p, ret, sharpe, res.get("maxDrawdown").and_then(|v| v.as_f64()).unwrap_or(0.0)),
+            "metrics": {"totalReturnPercent": ret, "sharpeRatio": sharpe, "maxDrawdown": res.get("maxDrawdown").cloned().unwrap_or(json!(0))},
+        }));
+        let score = sharpe * 100.0 + ret;
+        if score > best_score { best_score = score; best = Some((cfg, res)); }
+    }
+    let (best_config, best_metrics) = best.unwrap_or((json!({"type": base_strategy}), json!({})));
+    let report = format!("Strategy loop for {} ({}) evaluated {} parameter sets. Best return {:.2}% with Sharpe {:.2}. See steps for per-iteration critique.",
+        symbol, base_strategy, steps.len(),
+        best_metrics.get("totalReturnPercent").and_then(|v| v.as_f64()).unwrap_or(0.0),
+        best_metrics.get("sharpeRatio").and_then(|v| v.as_f64()).unwrap_or(0.0));
+    let _ = &state;
+    Ok(json!({"symbol": symbol, "best_config": best_config, "best_metrics": best_metrics, "steps": steps, "report": report}))
+}
+
+// ---------------------------------------------------------------------------
+// Files
+// ---------------------------------------------------------------------------
+
+fn file_row_json(row: &rusqlite::Row) -> Result<Value, rusqlite::Error> {
+    Ok(json!({
+        "id": row.get::<_, String>(0)?,
+        "conversation_id": row.get::<_, Option<String>>(1)?,
+        "original_name": row.get::<_, String>(2)?,
+        "mime_type": row.get::<_, String>(3)?,
+        "size_bytes": row.get::<_, i64>(4)?,
+        "summary": row.get::<_, String>(5)?,
+        "created_at": row.get::<_, String>(6)?,
+    }))
+}
+
+const FILE_COLS: &str = "id, conversation_id, original_name, mime_type, size_bytes, summary, created_at";
+
+#[tauri::command]
+pub(crate) fn files_list(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let conn = lock_conn(&state)?;
+    let user_id = crate::session_user_id(&conn);
+    let conv = payload.as_ref().and_then(|p| p.get("conversationId")).and_then(|v| v.as_str()).map(|s| s.to_string());
+    let mut out: Vec<Value> = Vec::new();
+    match (&conv, &user_id) {
+        (Some(c), Some(u)) => {
+            let mut stmt = conn.prepare(&format!("SELECT {} FROM uploaded_files WHERE (conversation_id = ?1 OR conversation_id IS NULL) AND (user_id = ?2 OR user_id IS NULL) ORDER BY created_at DESC", FILE_COLS)).map_err(|e| e.to_string())?;
+            let rows = stmt.query_map(params![c, u], file_row_json).map_err(|e| e.to_string())?;
+            for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+        }
+        (Some(c), None) => {
+            let mut stmt = conn.prepare(&format!("SELECT {} FROM uploaded_files WHERE conversation_id = ?1 OR conversation_id IS NULL ORDER BY created_at DESC", FILE_COLS)).map_err(|e| e.to_string())?;
+            let rows = stmt.query_map(params![c], file_row_json).map_err(|e| e.to_string())?;
+            for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+        }
+        (None, Some(u)) => {
+            let mut stmt = conn.prepare(&format!("SELECT {} FROM uploaded_files WHERE user_id = ?1 OR user_id IS NULL ORDER BY created_at DESC LIMIT 100", FILE_COLS)).map_err(|e| e.to_string())?;
+            let rows = stmt.query_map(params![u], file_row_json).map_err(|e| e.to_string())?;
+            for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+        }
+        (None, None) => {
+            let mut stmt = conn.prepare(&format!("SELECT {} FROM uploaded_files ORDER BY created_at DESC LIMIT 100", FILE_COLS)).map_err(|e| e.to_string())?;
+            let rows = stmt.query_map([], file_row_json).map_err(|e| e.to_string())?;
+            for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+        }
+    }
+    Ok(json!(out))
+}
+
+#[tauri::command]
+pub(crate) fn files_get(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let conn = lock_conn(&state)?;
+    let row = conn.query_row(
+        "SELECT id, conversation_id, original_name, mime_type, size_bytes, summary, created_at, content FROM uploaded_files WHERE id = ?1",
+        params![ps(&payload, "id")],
+        |r| Ok(json!({
+            "id": r.get::<_, String>(0)?,
+            "conversation_id": r.get::<_, Option<String>>(1)?,
+            "original_name": r.get::<_, String>(2)?,
+            "mime_type": r.get::<_, String>(3)?,
+            "size_bytes": r.get::<_, i64>(4)?,
+            "summary": r.get::<_, String>(5)?,
+            "created_at": r.get::<_, String>(6)?,
+            "content": r.get::<_, String>(7)?,
+        })),
+    ).optional().map_err(|e| e.to_string())?;
+    Ok(row.unwrap_or(Value::Null))
+}
+
+#[tauri::command]
+pub(crate) fn files_delete(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<bool, String> {
+    let conn = lock_conn(&state)?;
+    let n = conn.execute("DELETE FROM uploaded_files WHERE id = ?1", params![ps(&payload, "id")]).map_err(|e| e.to_string())?;
+    Ok(n > 0)
+}
+
+#[tauri::command]
+pub(crate) async fn files_upload(app: AppHandle, state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let conv_id = payload.as_ref().and_then(|p| p.get("conversationId")).and_then(|v| v.as_str()).map(|s| s.to_string());
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Option<Vec<tauri_plugin_dialog::FilePath>>>(1);
+    app.dialog().file()
+        .add_filter("Data files", &["csv", "json", "txt", "md", "tsv"])
+        .pick_files(move |files| { let _ = tx.send(files); });
+    let picked = rx.recv().unwrap_or(None);
+    let Some(paths) = picked.filter(|p| !p.is_empty()) else {
+        return Ok(json!({"files": [], "cancelled": true}));
+    };
+    let mime_for = |name: &str| -> &'static str {
+        let lower = name.to_lowercase();
+        let ext = lower.rsplit('.').next().unwrap_or("");
+        match ext { "csv" => "text/csv", "json" => "application/json", "md" => "text/markdown", "tsv" => "text/tab-separated-values", _ => "text/plain" }
+    };
+    let mut saved: Vec<Value> = Vec::new();
+    for fp in paths {
+        let path = match fp { tauri_plugin_dialog::FilePath::Path(p) => p, tauri_plugin_dialog::FilePath::Url(u) => u.to_file_path().unwrap_or_default() };
+        let original_name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".to_string());
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        if bytes.len() > 5 * 1024 * 1024 { continue; }
+        let text_full = String::from_utf8_lossy(&bytes).to_string();
+        let text: String = text_full.chars().take(200_000).collect();
+        let summary: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(280).collect();
+        let mime = mime_for(&original_name);
+        let id = uid();
+        let size = text.len() as i64;
+        {
+            let conn = lock_conn(&state)?;
+            let user_id = crate::session_user_id(&conn);
+            conn.execute(
+                "INSERT INTO uploaded_files (id, conversation_id, original_name, mime_type, size_bytes, content, summary, user_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![id, conv_id, original_name, mime, size, text, summary, user_id],
+            ).map_err(|e| e.to_string())?;
+        }
+        saved.push(json!({"id": id, "originalName": original_name, "sizeBytes": size, "summary": summary}));
+    }
+    Ok(json!({"files": saved, "cancelled": false}))
+}
+
+// ---------------------------------------------------------------------------
+// Benchmark
+// ---------------------------------------------------------------------------
+
+const BENCHMARK_QUESTIONS_JSON: &str = include_str!("../assets/benchmark_questions.json");
+
+#[tauri::command]
+pub(crate) fn benchmark_get_questions() -> Result<Value, String> {
+    let v: Value = serde_json::from_str(BENCHMARK_QUESTIONS_JSON).map_err(|e| e.to_string())?;
+    Ok(v)
+}
+
+#[tauri::command]
+pub(crate) fn benchmark_get_runs(state: State<'_, crate::DbState>) -> Result<Value, String> {
+    let conn = lock_conn(&state)?;
+    let user_id = crate::session_user_id(&conn);
+    let map_row = |row: &rusqlite::Row| Ok(json!({
+        "id": row.get::<_, String>(0)?,
+        "user_id": row.get::<_, Option<String>>(1)?,
+        "model_name": row.get::<_, String>(2)?,
+        "provider": row.get::<_, String>(3)?,
+        "total_questions": row.get::<_, i64>(4)?,
+        "correct": row.get::<_, i64>(5)?,
+        "accuracy": row.get::<_, f64>(6)?,
+        "avg_response_time_ms": row.get::<_, i64>(7)?,
+        "category_scores": row.get::<_, String>(8)?,
+        "difficulty_scores": row.get::<_, String>(9)?,
+        "results_json": row.get::<_, Option<String>>(10)?,
+        "created_at": row.get::<_, String>(11)?,
+    }));
+    let (sql, user_param): (String, Option<String>) = match &user_id {
+        Some(u) => ("SELECT id, user_id, model_name, provider, total_questions, correct, accuracy, avg_response_time_ms, category_scores, difficulty_scores, results_json, created_at FROM benchmark_runs WHERE user_id = ?1 ORDER BY created_at DESC".to_string(), Some(u.clone())),
+        None => ("SELECT id, user_id, model_name, provider, total_questions, correct, accuracy, avg_response_time_ms, category_scores, difficulty_scores, results_json, created_at FROM benchmark_runs ORDER BY created_at DESC".to_string(), None),
+    };
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    if let Some(u) = &user_param {
+        let rows = stmt.query_map(params![u], map_row).map_err(|e| e.to_string())?;
+        for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+    } else {
+        let rows = stmt.query_map([], map_row).map_err(|e| e.to_string())?;
+        for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+    }
+    Ok(json!(out))
+}
+
+#[tauri::command]
+pub(crate) fn benchmark_save_run(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let model_name = ps(&payload, "modelName");
+    let provider = ps(&payload, "provider");
+    let results: Vec<Value> = payload.as_ref().and_then(|p| p.get("results")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let total_questions = results.len() as i64;
+    let total_points: f64 = results.iter().map(|r| r.get("maxScore").and_then(|v| v.as_f64()).unwrap_or(0.0)).sum();
+    let earned: f64 = results.iter().map(|r| r.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0)).sum();
+    let accuracy = if total_points > 0.0 { earned / total_points } else { 0.0 };
+    let avg_ms = if total_questions > 0 { results.iter().map(|r| r.get("responseTimeMs").and_then(|v| v.as_f64()).unwrap_or(0.0)).sum::<f64>() / total_questions as f64 } else { 0.0 };
+    let aggregate = |key: &str, out: &mut serde_json::Map<String, Value>| {
+        let mut groups: std::collections::BTreeMap<String, (f64, f64, i64)> = std::collections::BTreeMap::new();
+        for r in &results {
+            let g = r.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let e = groups.entry(g).or_insert((0.0, 0.0, 0));
+            e.0 += r.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            e.1 += r.get("maxScore").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            e.2 += 1;
+        }
+        for (g, (s, m, c)) in groups {
+            out.insert(g, json!({"score": s, "maxScore": m, "accuracy": if m > 0.0 { s / m } else { 0.0 }, "count": c}));
+        }
+    };
+    let mut cat = serde_json::Map::new();
+    let mut diff = serde_json::Map::new();
+    aggregate("category", &mut cat);
+    aggregate("difficulty", &mut diff);
+    let conn = lock_conn(&state)?;
+    let user_id = crate::session_user_id(&conn);
+    let id = uid();
+    conn.execute(
+        "INSERT INTO benchmark_runs (id, user_id, model_name, provider, total_questions, correct, accuracy, avg_response_time_ms, category_scores, difficulty_scores, results_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![id, user_id, model_name, provider, total_questions, earned as i64, accuracy, avg_ms.round() as i64, Value::Object(cat).to_string(), Value::Object(diff).to_string(), json!(results).to_string()],
+    ).map_err(|e| e.to_string())?;
+    let row = conn.query_row("SELECT id, user_id, model_name, provider, total_questions, correct, accuracy, avg_response_time_ms, category_scores, difficulty_scores, results_json, created_at FROM benchmark_runs WHERE id = ?1", params![id], |r| Ok(json!({
+        "id": r.get::<_, String>(0)?, "user_id": r.get::<_, Option<String>>(1)?, "model_name": r.get::<_, String>(2)?,
+        "provider": r.get::<_, String>(3)?, "total_questions": r.get::<_, i64>(4)?, "correct": r.get::<_, i64>(5)?,
+        "accuracy": r.get::<_, f64>(6)?, "avg_response_time_ms": r.get::<_, i64>(7)?,
+        "category_scores": r.get::<_, String>(8)?, "difficulty_scores": r.get::<_, String>(9)?,
+        "results_json": r.get::<_, Option<String>>(10)?, "created_at": r.get::<_, String>(11)?,
+    }))).map_err(|e| e.to_string())?;
+    Ok(row)
+}
+
+#[tauri::command]
+pub(crate) async fn benchmark_run_question(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let question = ps(&payload, "question");
+    let provider = ps(&payload, "provider");
+    let model = ps(&payload, "model");
+    let messages = vec![
+        json!({"role": "system", "content": "You are a finance expert. Answer the following question precisely and concisely. Show your work and calculations where applicable. Be direct and factual."}),
+        json!({"role": "user", "content": question}),
+    ];
+    let (pid, mdl, base, key) = { let conn = lock_conn(&state)?; llm::resolve_provider(&conn, Some(&provider), Some(&model)) };
+    let res = llm::chat_complete_with(&pid, &mdl, &base, &key, messages, 0.3, 1024).await.map(|c| (c, pid, mdl));
+    match res {
+        Ok((answer, _, _)) => Ok(json!({"answer": answer, "error": Value::Null})),
+        Err(e) => Ok(json!({"answer": "", "error": e})),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Options math (Black-Scholes port of src/main/market/options.ts)
+// ---------------------------------------------------------------------------
+
+fn norm_cdf(x: f64) -> f64 {
+    let t = 1.0 / (1.0 + 0.2316419 * x.abs());
+    let d = 0.3989423 * (-(x * x) / 2.0).exp();
+    let mut p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
+    if x > 0.0 { p = 1.0 - p; }
+    p
+}
+fn norm_pdf(x: f64) -> f64 { (-(x * x) / 2.0).exp() / (2.0 * std::f64::consts::PI).sqrt() }
+
+fn black_scholes(s: f64, k: f64, t: f64, r: f64, sigma: f64, is_call: bool) -> (f64, f64, f64, f64, f64, f64) {
+    if t <= 0.0 || sigma <= 0.0 || s <= 0.0 || k <= 0.0 {
+        let intrinsic = if is_call { (s - k).max(0.0) } else { (k - s).max(0.0) };
+        return (intrinsic, 0.0, 0.0, 0.0, 0.0, 0.0);
+    }
+    let sqrt_t = t.sqrt();
+    let d1 = ((s / k).ln() + (r + sigma * sigma / 2.0) * t) / (sigma * sqrt_t);
+    let d2 = d1 - sigma * sqrt_t;
+    let disc = (-r * t).exp();
+    let vega_unit = s * norm_pdf(d1) * sqrt_t;
+    let (price, delta, theta, rho) = if is_call {
+        (s * norm_cdf(d1) - k * disc * norm_cdf(d2), norm_cdf(d1),
+         (-(s * norm_pdf(d1) * sigma) / (2.0 * sqrt_t) - r * k * disc * norm_cdf(d2)) / 365.0,
+         (k * t * disc * norm_cdf(d2)) / 100.0)
+    } else {
+        (k * disc * norm_cdf(-d2) - s * norm_cdf(-d1), norm_cdf(d1) - 1.0,
+         (-(s * norm_pdf(d1) * sigma) / (2.0 * sqrt_t) + r * k * disc * norm_cdf(-d2)) / 365.0,
+         (-k * t * disc * norm_cdf(-d2)) / 100.0)
+    };
+    let gamma = norm_pdf(d1) / (s * sigma * sqrt_t);
+    let vega = vega_unit / 100.0;
+    let round4 = |v: f64| (v * 1e4).round() / 1e4;
+    (price, round4(delta), round4(gamma), round4(vega), round4(theta), round4(rho))
+}
+
+fn implied_vol(market_price: f64, s: f64, k: f64, t: f64, r: f64, is_call: bool) -> f64 {
+    let (mut lo, mut hi) = (0.0001f64, 5.0f64);
+    for _ in 0..60 {
+        let mid = (lo + hi) / 2.0;
+        let p = black_scholes(s, k, t, r, mid, is_call).0;
+        if (p - market_price).abs() < 1e-4 { return (mid * 1e4).round() / 1e4; }
+        if p > market_price { hi = mid; } else { lo = mid; }
+    }
+    (((lo + hi) / 2.0) * 1e4).round() / 1e4
+}
+
+#[tauri::command]
+pub(crate) fn options_price(payload: Option<Value>) -> Result<Value, String> {
+    let s = pf(&payload, "S", 0.0); let k = pf(&payload, "K", 0.0); let t = pf(&payload, "T", 0.0);
+    let r = pf(&payload, "r", 0.0); let sigma = pf(&payload, "sigma", 0.0);
+    let is_call = ps(&payload, "type") != "put";
+    let (price, delta, gamma, vega, theta, rho) = black_scholes(s, k, t, r, sigma, is_call);
+    let iv = if t > 0.0 { implied_vol(price, s, k, t, r, is_call) } else { 0.0 };
+    Ok(json!({
+        "price": price,
+        "greeks": {"delta": delta, "gamma": gamma, "vega": vega, "theta": theta, "rho": rho},
+        "impliedVol": iv,
+    }))
+}
+
+#[tauri::command]
+pub(crate) fn options_payoff(payload: Option<Value>) -> Result<Value, String> {
+    let legs: Vec<Value> = payload.as_ref().and_then(|p| p.get("legs")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let spot = pf(&payload, "S", 100.0);
+    let payoff_at = |u: f64| -> f64 {
+        let mut pnl = 0.0;
+        for leg in &legs {
+            let ltype = leg.get("type").and_then(|v| v.as_str()).unwrap_or("call");
+            let side = leg.get("side").and_then(|v| v.as_str()).unwrap_or("buy");
+            let strike = leg.get("strike").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let premium = leg.get("premium").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let qty = leg.get("quantity").and_then(|v| v.as_f64()).unwrap_or(1.0);
+            let intrinsic = if ltype == "put" { (strike - u).max(0.0) } else { (u - strike).max(0.0) };
+            let sign = if side == "sell" { -1.0 } else { 1.0 };
+            pnl += sign * (intrinsic - premium) * qty * 100.0;
+        }
+        (pnl * 100.0).round() / 100.0
+    };
+    let min = (spot * 0.6).max(0.0);
+    let max = spot * 1.4;
+    let mut curve = Vec::new();
+    for i in 0..=80 {
+        let u = min + (max - min) * i as f64 / 80.0;
+        curve.push(json!({"underlying": (u * 100.0).round() / 100.0, "pnl": payoff_at(u)}));
+    }
+    Ok(json!(curve))
+}
+
+// ---------------------------------------------------------------------------
+// AI ticker search + chat
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub(crate) async fn market_ai_search(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let query = ps(&payload, "query");
+    let system_prompt = "You are a financial asset ticker resolver. Given a user's natural language query, determine the correct Yahoo Finance ticker symbol. Rules: US stocks ticker directly; Indian stocks append .NS; UK .L; Japanese .T; German .DE; Crypto BTC-USD, ETH-USD, SOL-USD, DOGE-USD; Commodities GC=F, SI=F, CL=F, NG=F; ETFs SPY, QQQ, GLD, VTI, ARKK; Indices ^GSPC, ^DJI, ^NSEI, ^NSEBANK; Currencies USDINR=X, EURUSD=X, GBPUSD=X. Respond with ONLY valid JSON, no markdown: {\"symbol\":\"TICKER\",\"name\":\"Full Name\",\"assetType\":\"stock|crypto|commodity|etf|index|currency\"}";
+    let messages = vec![
+        json!({"role": "system", "content": system_prompt}),
+        json!({"role": "user", "content": format!("Resolve: \"{}\"", query)}),
+    ];
+    let (pid, mdl, base, key) = { let conn = lock_conn(&state)?; llm::resolve_provider(&conn, None, None) };
+    let llm_res = llm::chat_complete_with(&pid, &mdl, &base, &key, messages, 0.0, 200).await.map(|c| (c, pid, mdl));
+    if let Ok((content, _, _)) = llm_res {
+        if let Some(a) = content.find('{') {
+            if let Some(b) = content[a..].find('}') {
+                if let Ok(parsed) = serde_json::from_str::<Value>(&content[a..a + b + 1]) {
+                    if let Some(sym) = parsed.get("symbol").and_then(|v| v.as_str()) {
+                        if let Some(resolved) = crate::yahoo::resolve_ticker(sym).await {
+                            return Ok(resolved);
+                        }
+                        if let Some(q) = crate::yahoo::get_quote(sym).await {
+                            return Ok(json!({
+                                "symbol": sym,
+                                "name": q.get("name").cloned().unwrap_or(json!(query)),
+                                "price": q.get("price").cloned().unwrap_or(json!(0.0)),
+                                "currency": q.get("currency").cloned().unwrap_or(json!("USD")),
+                                "exchange": q.get("exchange").cloned().unwrap_or(json!("")),
+                                "assetType": parsed.get("assetType").cloned().unwrap_or(json!("stock")),
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Fallback: plain Yahoo search, first ranked candidate with a live quote.
+    Ok(crate::yahoo::resolve_ticker(&query).await.unwrap_or(Value::Null))
+}
+
+#[tauri::command]
+pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let message = ps(&payload, "message");
+    let mode = { let m = ps(&payload, "mode"); if m.is_empty() { "managed".to_string() } else { m } };
+    let file_ids: Vec<String> = payload.as_ref().and_then(|p| p.get("fileIds")).and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+
+    // Create/find conversation, store the user message, gather context.
+    let (conversation_id, history, file_context) = {
+        let conn = lock_conn(&state)?;
+        let user_id = crate::session_user_id(&conn);
+        let conv_id = match payload.as_ref().and_then(|p| p.get("conversationId")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            Some(existing) => existing.to_string(),
+            None => {
+                let id = uid();
+                let title: String = message.chars().take(80).collect();
+                conn.execute(
+                    "INSERT INTO conversations (id, title, mode, user_id) VALUES (?1, ?2, ?3, ?4)",
+                    params![id, title, mode, user_id],
+                ).map_err(|e| e.to_string())?;
+                id
+            }
+        };
+        conn.execute(
+            "INSERT INTO messages (id, conversation_id, role, content) VALUES (?1, ?2, 'user', ?3)",
+            params![uid(), conv_id, message],
+        ).map_err(|e| e.to_string())?;
+        let _ = conn.execute("UPDATE conversations SET updated_at = datetime('now') WHERE id = ?1", params![conv_id]);
+        let mut stmt = conn.prepare("SELECT role, content FROM messages WHERE conversation_id = ?1 ORDER BY created_at ASC, rowid ASC").map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(params![conv_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(|e| e.to_string())?;
+        let mut hist: Vec<Value> = Vec::new();
+        for r in rows {
+            let (role, content) = r.map_err(|e| e.to_string())?;
+            hist.push(json!({"role": role, "content": content}));
+        }
+        let keep_from = hist.len().saturating_sub(16);
+        let hist = hist[keep_from..].to_vec();
+        let mut ctx = String::new();
+        for fid in &file_ids {
+            let file_content: Option<String> = conn.query_row("SELECT content FROM uploaded_files WHERE id = ?1", params![fid], |r| r.get::<_, String>(0)).optional().ok().flatten();
+            if let Some(content) = file_content {
+                ctx.push_str(&content.chars().take(8000).collect::<String>());
+                ctx.push_str("\n\n");
+            }
+        }
+        (conv_id, hist, ctx)
+    };
+
+    let system = "You are Zenith, a finance research assistant. Answer with current, cited reasoning; be explicit about uncertainty and timestamps. This is informational only, not financial advice. Never claim to execute trades.";
+    let mut messages = vec![json!({"role": "system", "content": system})];
+    if !file_context.is_empty() {
+        messages.push(json!({"role": "system", "content": format!("Attached file contents:\n{}", file_context)}));
+    }
+    messages.extend(history);
+
+    let (provider_override, model_override) = if mode == "managed" {
+        (Some("nim".to_string()), Some(llm::NIM_MODEL.to_string()))
+    } else {
+        (None, None)
+    };
+    let (pid, mdl, base, key) = { let conn = lock_conn(&state)?; llm::resolve_provider(&conn, provider_override.as_deref(), model_override.as_deref()) };
+    let result = llm::chat_complete_with(&pid, &mdl, &base, &key, messages, 0.4, 4096).await.map(|c| (c, pid, mdl));
+    let full_response = match result {
+        Ok((content, _, _)) if !content.is_empty() => content,
+        Ok(_) => "I was unable to generate a response. Please try rephrasing your question.".to_string(),
+        Err(e) => {
+            if e.contains("403") || e.to_lowercase().contains("forbidden") {
+                "API Error (403 Forbidden): your API key doesn't have permission for this model. Check the key in Settings.".to_string()
+            } else if e.contains("401") || e.to_lowercase().contains("unauthorized") {
+                "API Error (401): Invalid API key. Please check your key in Settings.".to_string()
+            } else if e.contains("429") {
+                "API Error (429): Rate limit exceeded. Please wait a moment and try again.".to_string()
+            } else {
+                format!("{} — check your provider key in Settings and your connection.", e)
+            }
+        }
+    };
+
+    let _ = app.emit("chat-chunk", full_response.clone());
+    let message_id = uid();
+    {
+        let conn = lock_conn(&state)?;
+        conn.execute(
+            "INSERT INTO messages (id, conversation_id, role, content) VALUES (?1, ?2, 'assistant', ?3)",
+            params![message_id, conversation_id, full_response],
+        ).map_err(|e| e.to_string())?;
+        let _ = conn.execute("UPDATE conversations SET updated_at = datetime('now') WHERE id = ?1", params![conversation_id]);
+    }
+    let _ = app.emit("chat-end", "");
+    Ok(json!({
+        "conversationId": conversation_id,
+        "messageId": message_id,
+        "content": full_response,
+        "sources": [],
+        "toolCalls": [],
+        "confidence": 0.5,
+    }))
+}

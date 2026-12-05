@@ -9,6 +9,8 @@ export default function Login() {
   const [confirmPassword, setConfirmPassword] = useState('')
   const [displayName, setDisplayName] = useState('')
   const [rememberMe, setRememberMe] = useState(true)
+  const [showPassword, setShowPassword] = useState(false)
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [checkingSession, setCheckingSession] = useState(true)
@@ -120,31 +122,41 @@ export default function Login() {
 
             <div>
               <label className="block text-[12px] text-fog font-body mb-1.5">Password</label>
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full px-3 py-2.5 bg-ink border border-hairline rounded-[6px] text-[13px] text-ivory placeholder:text-ash font-body focus:border-brass"
-                placeholder="Enter password"
-                required
-                minLength={4}
-                autoComplete={isLogin ? 'current-password' : 'new-password'}
-              />
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full px-3 py-2.5 pr-10 bg-ink border border-hairline rounded-[6px] text-[13px] text-ivory placeholder:text-ash font-body focus:border-brass"
+                  placeholder="Enter password"
+                  required
+                  minLength={4}
+                  autoComplete={isLogin ? 'current-password' : 'new-password'}
+                />
+                <button type="button" onClick={() => setShowPassword(!showPassword)} aria-label={showPassword ? 'Hide password' : 'Show password'} className="absolute right-3 top-1/2 -translate-y-1/2 text-fog hover:text-ivory">
+                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">{showPassword ? 'visibility_off' : 'visibility'}</span>
+                </button>
+              </div>
             </div>
 
             {!isLogin && (
               <div>
                 <label className="block text-[12px] text-fog font-body mb-1.5">Confirm Password</label>
-                <input
-                  type="password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  className="w-full px-3 py-2.5 bg-ink border border-hairline rounded-[6px] text-[13px] text-ivory placeholder:text-ash font-body focus:border-brass"
-                  placeholder="Confirm password"
-                  required
-                  minLength={4}
-                  autoComplete="new-password"
-                />
+                <div className="relative">
+                  <input
+                    type={showConfirmPassword ? 'text' : 'password'}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    className="w-full px-3 py-2.5 pr-10 bg-ink border border-hairline rounded-[6px] text-[13px] text-ivory placeholder:text-ash font-body focus:border-brass"
+                    placeholder="Confirm password"
+                    required
+                    minLength={4}
+                    autoComplete="new-password"
+                  />
+                  <button type="button" onClick={() => setShowConfirmPassword(!showConfirmPassword)} aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'} className="absolute right-3 top-1/2 -translate-y-1/2 text-fog hover:text-ivory">
+                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">{showConfirmPassword ? 'visibility_off' : 'visibility'}</span>
+                  </button>
+                </div>
               </div>
             )}
 

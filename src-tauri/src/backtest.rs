@@ -1,0 +1,827 @@
+// Backtesting engine (port of src/main/market/backtester.ts core):
+// indicators, strategy signals, portfolio simulation, metrics, Monte Carlo,
+// walk-forward validation, grid optimization, saved runs, LLM summary.
+
+use serde_json::{json, Value};
+use tauri::State;
+
+#[derive(Clone, Debug)]
+struct Pt { ts_ms: i64, open: f64, high: f64, low: f64, close: f64, volume: f64 }
+
+fn points_from_values(values: &[Value]) -> Vec<Pt> {
+    values.iter().filter_map(|v| {
+        let close = v.get("close").and_then(|x| x.as_f64())?;
+        Some(Pt {
+            ts_ms: v.get("timestamp").and_then(|x| x.as_i64()).unwrap_or(0),
+            open: v.get("open").and_then(|x| x.as_f64()).unwrap_or(close),
+            high: v.get("high").and_then(|x| x.as_f64()).unwrap_or(close),
+            low: v.get("low").and_then(|x| x.as_f64()).unwrap_or(close),
+            close,
+            volume: v.get("volume").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        })
+    }).collect()
+}
+
+fn date_str(ts_ms: i64) -> String {
+    crate::yahoo::iso_from_ts(ts_ms / 1000)[..10].to_string()
+}
+
+fn cfg_f(config: &Value, key: &str, default: f64) -> f64 {
+    config.get(key).and_then(|v| v.as_f64()).filter(|x| *x != 0.0).unwrap_or(default)
+}
+
+fn sma_series(values: &[f64], period: usize) -> Vec<f64> {
+    if period == 0 { return vec![f64::NAN; values.len()]; }
+    let mut out = vec![f64::NAN; values.len()];
+    let mut sum = 0.0;
+    for i in 0..values.len() {
+        sum += values[i];
+        if i >= period { sum -= values[i - period]; }
+        if i + 1 >= period { out[i] = sum / period as f64; }
+    }
+    out
+}
+
+fn ema_series(values: &[f64], period: usize) -> Vec<f64> {
+    if period == 0 || values.is_empty() { return vec![f64::NAN; values.len()]; }
+    let k = 2.0 / (period as f64 + 1.0);
+    let mut out = Vec::with_capacity(values.len());
+    let mut prev = values[0];
+    for (i, v) in values.iter().enumerate() {
+        prev = if i == 0 { *v } else { v * k + prev * (1.0 - k) };
+        out.push(prev);
+    }
+    out
+}
+
+fn rsi_series(values: &[f64], period: usize) -> Vec<f64> {
+    let mut out = vec![f64::NAN; values.len()];
+    if values.len() <= period { return out; }
+    let mut gains = vec![0.0; values.len()];
+    let mut losses = vec![0.0; values.len()];
+    for i in 1..values.len() {
+        let d = values[i] - values[i - 1];
+        if d > 0.0 { gains[i] = d; } else { losses[i] = -d; }
+    }
+    for i in period..values.len() {
+        let avg_gain: f64 = gains[i - period + 1..=i].iter().sum::<f64>() / period as f64;
+        let avg_loss: f64 = losses[i - period + 1..=i].iter().sum::<f64>() / period as f64;
+        out[i] = if avg_loss == 0.0 { 100.0 } else { 100.0 - 100.0 / (1.0 + avg_gain / avg_loss) };
+    }
+    out
+}
+
+fn bollinger(values: &[f64], period: usize, mult: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let mid = sma_series(values, period);
+    let mut upper = vec![f64::NAN; values.len()];
+    let mut lower = vec![f64::NAN; values.len()];
+    for i in 0..values.len() {
+        if mid[i].is_nan() || i + 1 < period { continue; }
+        let slice = &values[i + 1 - period..=i];
+        let var = slice.iter().map(|p| (p - mid[i]).powi(2)).sum::<f64>() / period as f64;
+        let sd = var.sqrt();
+        upper[i] = mid[i] + mult * sd;
+        lower[i] = mid[i] - mult * sd;
+    }
+    (upper, mid, lower)
+}
+
+fn macd_series(values: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    let fast = ema_series(values, 12);
+    let slow = ema_series(values, 26);
+    let macd: Vec<f64> = fast.iter().zip(slow.iter()).map(|(a, b)| a - b).collect();
+    let signal = ema_series(&macd, 9);
+    (macd, signal)
+}
+
+fn vwap_series(points: &[Pt]) -> Vec<f64> {
+    let (mut cum_p, mut cum_v) = (0.0, 0.0);
+    points.iter().map(|d| {
+        let typical = (d.high + d.low + d.close) / 3.0;
+        cum_p += typical * d.volume;
+        cum_v += d.volume;
+        if cum_v > 0.0 { cum_p / cum_v } else { typical }
+    }).collect()
+}
+
+fn ichimoku_series(points: &[Pt], tenkan_p: usize, kijun_p: usize, senkou_p: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+    let n = points.len();
+    let mut tenkan = vec![f64::NAN; n];
+    let mut kijun = vec![f64::NAN; n];
+    let mut span_a = vec![f64::NAN; n];
+    let mut span_b = vec![f64::NAN; n];
+    let hi_lo = |period: usize, i: usize, points: &[Pt]| -> (f64, f64) {
+        let start = i + 1 - period.min(i + 1);
+        let slice = &points[start..=i];
+        (slice.iter().map(|d| d.high).fold(f64::NEG_INFINITY, f64::max),
+         slice.iter().map(|d| d.low).fold(f64::INFINITY, f64::min))
+    };
+    for i in 0..n {
+        if i + 1 >= tenkan_p { let (h, l) = hi_lo(tenkan_p, i, points); tenkan[i] = (h + l) / 2.0; }
+        if i + 1 >= kijun_p { let (h, l) = hi_lo(kijun_p, i, points); kijun[i] = (h + l) / 2.0; }
+        if !tenkan[i].is_nan() && !kijun[i].is_nan() { span_a[i] = (tenkan[i] + kijun[i]) / 2.0; }
+        if i + 1 >= senkou_p { let (h, l) = hi_lo(senkou_p, i, points); span_b[i] = (h + l) / 2.0; }
+    }
+    (tenkan, kijun, span_a, span_b)
+}
+
+fn supertrend_direction(points: &[Pt], period: usize, multiplier: f64) -> Vec<i32> {
+    let n = points.len();
+    let mut direction = vec![0i32; n];
+    if n == 0 { return direction; }
+    let mut atr = vec![f64::NAN; n];
+    for i in 0..n {
+        if i == 0 { atr[i] = points[i].high - points[i].low; continue; }
+        if i < period { continue; }
+        let start = (i + 1).saturating_sub(period).max(1);
+        let mut sum = 0.0;
+        let mut count = 0;
+        for j in start..=i {
+            let tr = (points[j].high - points[j].low)
+                .max((points[j].high - points[j - 1].close).abs())
+                .max((points[j].low - points[j - 1].close).abs());
+            sum += tr; count += 1;
+        }
+        if count > 0 { atr[i] = sum / count as f64; }
+    }
+    let mut upper = vec![f64::NAN; n];
+    let mut lower = vec![f64::NAN; n];
+    for i in 0..n {
+        if atr[i].is_nan() || i + 1 < period { continue; }
+        let mid = (points[i].high + points[i].low) / 2.0;
+        upper[i] = mid + multiplier * atr[i];
+        lower[i] = mid - multiplier * atr[i];
+    }
+    for i in 0..n {
+        if i + 1 < period { continue; }
+        if i == period - 1 { direction[i] = 1; continue; }
+        let mut prev = direction[i - 1];
+        if points[i].close > upper[i - 1] { prev = 1; }
+        else if points[i].close < lower[i - 1] { prev = -1; }
+        direction[i] = prev;
+    }
+    direction
+}
+
+fn norm_cdf(x: f64) -> f64 {
+    let t = 1.0 / (1.0 + 0.2316419 * x.abs());
+    let d = 0.3989423 * (-(x * x) / 2.0).exp();
+    let p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
+    if x > 0.0 { 1.0 - p } else { p }
+}
+
+fn round2(v: f64) -> f64 { (v * 100.0).round() / 100.0 }
+
+pub(crate) fn compute_on_points(points: &[Value], config: &Value, symbol: &str, initial_capital: f64) -> Value {
+    let pts = points_from_values(points);
+    compute_core(&pts, config, symbol, initial_capital)
+}
+
+fn compute_core(data: &[Pt], config: &Value, symbol: &str, initial_capital: f64) -> Value {
+    let closes: Vec<f64> = data.iter().map(|d| d.close).collect();
+    let strategy = config.get("type").and_then(|v| v.as_str()).unwrap_or("sma_crossover").to_string();
+    let mut trades: Vec<Value> = Vec::new();
+    let mut equity: Vec<Value> = Vec::new();
+    let mut cash = initial_capital;
+    let mut shares: f64 = 0.0;
+    let mut entry_price = 0.0;
+    let mut total_fees = 0.0;
+
+    let base_slippage = config.get("slippagePercent").and_then(|v| v.as_f64()).unwrap_or(0.0) / 100.0;
+    let commission = config.get("commissionPerTrade").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let comm_percent = config.get("commissionType").and_then(|v| v.as_str()) == Some("percent");
+    let vol_slippage = config.get("slippageModel").and_then(|v| v.as_str()) == Some("vol");
+    let stop_loss = config.get("stopLossPct").and_then(|v| v.as_f64()).unwrap_or(0.0) / 100.0;
+    let take_profit = config.get("takeProfitPct").and_then(|v| v.as_f64()).unwrap_or(0.0) / 100.0;
+
+    let calc_fees = |price: f64, qty: f64| -> f64 {
+        if comm_percent { price * qty * commission / 100.0 } else { commission }
+    };
+    let apply_slippage = |price: f64, buy: bool, i: usize| -> f64 {
+        let mut pct = base_slippage;
+        if vol_slippage && i > 1 && closes[i - 1] > 0.0 {
+            pct += ((closes[i] - closes[i - 1]) / closes[i - 1]).abs() * 2.0;
+        }
+        if buy { price * (1.0 + pct) } else { price * (1.0 - pct) }
+    };
+
+    let sma_short_p = cfg_f(config, "shortPeriod", 20.0) as usize;
+    let sma_long_p = cfg_f(config, "longPeriod", 50.0) as usize;
+    let sma_s = sma_series(&closes, sma_short_p.max(1));
+    let sma_l = sma_series(&closes, sma_long_p.max(1));
+    let rsi_p = cfg_f(config, "rsiPeriod", 14.0) as usize;
+    let rsi = rsi_series(&closes, rsi_p.max(1));
+    let bb_p = cfg_f(config, "bbPeriod", 20.0) as usize;
+    let (bb_upper, _bb_mid, bb_lower) = bollinger(&closes, bb_p.max(1), cfg_f(config, "bbStdDev", 2.0));
+    let (macd, macd_signal) = macd_series(&closes);
+    let vwap_vals = vwap_series(data);
+    let (vw_upper, _vw_mid, vw_lower) = bollinger(&vwap_vals, 20, cfg_f(config, "vwapDeviation", 2.0));
+    let (_tenkan, _kijun, span_a, span_b) = ichimoku_series(data,
+        cfg_f(config, "ichimokuTenkan", 9.0) as usize,
+        cfg_f(config, "ichimokuKijun", 26.0) as usize,
+        cfg_f(config, "ichimokuSenkou", 52.0) as usize);
+    let st_dir = supertrend_direction(data, cfg_f(config, "supertrendPeriod", 10.0) as usize, cfg_f(config, "supertrendMultiplier", 3.0));
+    let mr_period = cfg_f(config, "meanRevPeriod", 20.0) as usize;
+    let mr_mid = sma_series(&closes, mr_period.max(1));
+    let ema_s = ema_series(&closes, cfg_f(config, "tripleEmaShort", 5.0) as usize);
+    let ema_m = ema_series(&closes, cfg_f(config, "tripleEmaMid", 10.0) as usize);
+    let ema_l = ema_series(&closes, cfg_f(config, "tripleEmaLong", 20.0) as usize);
+
+    for i in 0..data.len() {
+        let price = closes[i];
+        let date = date_str(data[i].ts_ms);
+
+        if shares > 0.0 && entry_price > 0.0 && (stop_loss > 0.0 || take_profit > 0.0) {
+            let ret = (price - entry_price) / entry_price;
+            if (stop_loss > 0.0 && ret <= -stop_loss) || (take_profit > 0.0 && ret >= take_profit) {
+                let exec = apply_slippage(price, false, i);
+                let fees = calc_fees(exec, shares);
+                total_fees += fees;
+                cash += shares * exec - fees;
+                trades.push(json!({"type": "sell", "date": date, "price": exec, "quantity": shares, "value": shares * exec, "fees": fees}));
+                shares = 0.0;
+            }
+        }
+
+        let mut signal = 0i32;
+        match strategy.as_str() {
+            "sma_crossover" => {
+                if i > 0 && !sma_s[i].is_nan() && !sma_l[i].is_nan() {
+                    if sma_s[i - 1] <= sma_l[i - 1] && sma_s[i] > sma_l[i] { signal = 1; }
+                    if sma_s[i - 1] >= sma_l[i - 1] && sma_s[i] < sma_l[i] { signal = -1; }
+                }
+            }
+            "rsi_reversal" => {
+                let ob = cfg_f(config, "rsiOverbought", 70.0);
+                let os = cfg_f(config, "rsiOversold", 30.0);
+                if i > 0 && !rsi[i].is_nan() {
+                    if rsi[i - 1] < os && rsi[i] >= os { signal = 1; }
+                    if rsi[i - 1] > ob && rsi[i] <= ob { signal = -1; }
+                }
+            }
+            "bollinger_breakout" => {
+                if !bb_upper[i].is_nan() {
+                    if price > bb_upper[i] && shares == 0.0 { signal = 1; }
+                    if price < bb_lower[i] && shares > 0.0 { signal = -1; }
+                }
+            }
+            "macd_signal" => {
+                if i > 0 && macd[i - 1] <= macd_signal[i - 1] && macd[i] > macd_signal[i] { signal = 1; }
+                if i > 0 && macd[i - 1] >= macd_signal[i - 1] && macd[i] < macd_signal[i] { signal = -1; }
+            }
+            "vwap_reversion" => {
+                if !vw_upper[i].is_nan() {
+                    if price < vw_lower[i] && shares == 0.0 { signal = 1; }
+                    if price > vw_upper[i] && shares > 0.0 { signal = -1; }
+                }
+            }
+            "ichimoku_cloud" => {
+                if i > 0 && !span_a[i].is_nan() && !span_b[i].is_nan() {
+                    let top = span_a[i].max(span_b[i]);
+                    let bottom = span_a[i].min(span_b[i]);
+                    let prev_top = if span_a[i - 1].is_nan() { top } else { span_a[i - 1].max(span_b[i - 1]) };
+                    let prev_bottom = if span_a[i - 1].is_nan() { bottom } else { span_a[i - 1].min(span_b[i - 1]) };
+                    if price > top && closes[i - 1] <= prev_top { signal = 1; }
+                    if price < bottom && closes[i - 1] >= prev_bottom { signal = -1; }
+                }
+            }
+            "mean_reversion" => {
+                if !mr_mid[i].is_nan() && mr_mid[i] > 0.0 {
+                    let dev = (price - mr_mid[i]) / mr_mid[i];
+                    let threshold = cfg_f(config, "meanRevThreshold", 2.0) / 100.0;
+                    if dev < -threshold && shares == 0.0 { signal = 1; }
+                    if dev > threshold && shares > 0.0 { signal = -1; }
+                }
+            }
+            "supertrend" => {
+                if i > 0 {
+                    if st_dir[i] == 1 && st_dir[i - 1] != 1 { signal = 1; }
+                    if st_dir[i] == -1 && st_dir[i - 1] != -1 { signal = -1; }
+                }
+            }
+            "triple_ema" => {
+                if i > 0 && !ema_l[i].is_nan() {
+                    if ema_s[i - 1] <= ema_m[i - 1] && ema_s[i] > ema_m[i] && ema_m[i] > ema_l[i] { signal = 1; }
+                    if ema_s[i - 1] >= ema_m[i - 1] && ema_s[i] < ema_m[i] { signal = -1; }
+                }
+            }
+            "buy_and_hold" => {
+                if i == 0 && shares == 0.0 { signal = 1; }
+            }
+            _ => {}
+        }
+
+        if signal == 1 && shares == 0.0 && cash > 0.0 && price > 0.0 {
+            let exec = apply_slippage(price, true, i);
+            let qty = (cash / exec).floor();
+            if qty > 0.0 {
+                let fees = calc_fees(exec, qty);
+                cash -= qty * exec + fees;
+                total_fees += fees;
+                shares = qty;
+                entry_price = exec;
+                trades.push(json!({"type": "buy", "date": date, "price": exec, "quantity": qty, "value": qty * exec, "fees": fees}));
+            }
+        } else if signal == -1 && shares > 0.0 {
+            let exec = apply_slippage(price, false, i);
+            let fees = calc_fees(exec, shares);
+            total_fees += fees;
+            cash += shares * exec - fees;
+            trades.push(json!({"type": "sell", "date": date, "price": exec, "quantity": shares, "value": shares * exec, "fees": fees}));
+            shares = 0.0;
+            entry_price = 0.0;
+        }
+
+        equity.push(json!({"date": date, "value": round2(cash + shares * price)}));
+    }
+
+    let last_price = closes.last().cloned().unwrap_or(0.0);
+    let final_value = cash + shares * last_price;
+    let total_return = final_value - initial_capital;
+    let total_return_pct = if initial_capital > 0.0 { total_return / initial_capital * 100.0 } else { 0.0 };
+    let years = (closes.len() as f64 / 252.0).max(1.0 / 252.0);
+    let annualized = if initial_capital > 0.0 && final_value > 0.0 { ((final_value / initial_capital).powf(1.0 / years) - 1.0) * 100.0 } else { 0.0 };
+
+    let eq_values: Vec<f64> = equity.iter().map(|e| e.get("value").and_then(|v| v.as_f64()).unwrap_or(0.0)).collect();
+    let mut peak = f64::NEG_INFINITY;
+    let mut max_dd = 0.0f64;
+    let mut dd_peak_i = 0usize;
+    let mut dd_trough_i = 0usize;
+    let mut cur_peak_i = 0usize;
+    for (idx, v) in eq_values.iter().enumerate() {
+        if *v > peak { peak = *v; cur_peak_i = idx; }
+        if peak > 0.0 {
+            let dd = (peak - v) / peak * 100.0;
+            if dd > max_dd { max_dd = dd; dd_peak_i = cur_peak_i; dd_trough_i = idx; }
+        }
+    }
+    let dd_duration = if dd_trough_i > dd_peak_i { dd_trough_i - dd_peak_i } else { 0 };
+    let daily: Vec<f64> = eq_values.windows(2).filter_map(|w| if w[0] > 0.0 { Some((w[1] - w[0]) / w[0]) } else { None }).collect();
+    let mean_r = if daily.is_empty() { 0.0 } else { daily.iter().sum::<f64>() / daily.len() as f64 };
+    let sd_r = if daily.is_empty() { 0.0 } else { (daily.iter().map(|r| (r - mean_r).powi(2)).sum::<f64>() / daily.len() as f64).sqrt() };
+    let sharpe = if sd_r > 0.0 { mean_r / sd_r * (252.0f64).sqrt() } else { 0.0 };
+    let downside: Vec<f64> = daily.iter().cloned().filter(|r| *r < 0.0).collect();
+    let downside_sd = if downside.is_empty() { 0.0 } else { (downside.iter().map(|r| r * r).sum::<f64>() / downside.len() as f64).sqrt() };
+    let sortino = if downside_sd > 0.0 { mean_r / downside_sd * (252.0f64).sqrt() } else { 0.0 };
+    let calmar = if max_dd > 0.0 { annualized / max_dd } else { 0.0 };
+    let mut sorted = daily.clone();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let var95 = if sorted.is_empty() { 0.0 } else { -sorted[((sorted.len() as f64 * 0.05) as usize).min(sorted.len() - 1)] * 100.0 };
+    let tail: Vec<f64> = sorted.iter().cloned().filter(|r| -r * 100.0 >= var95 && var95 > 0.0).collect();
+    let cvar95 = if tail.is_empty() { var95 } else { -(tail.iter().sum::<f64>() / tail.len() as f64) * 100.0 };
+
+    let (mut winning, mut losing, mut gross_win, mut gross_loss) = (0i64, 0i64, 0.0f64, 0.0f64);
+    let mut open_entry: Option<(f64, f64)> = None;
+    for t in &trades {
+        let typ = t.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let price = t.get("price").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let qty = t.get("quantity").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        if typ == "buy" { open_entry = Some((price, qty)); }
+        if typ == "sell" {
+            if let Some((entry, eqty)) = open_entry {
+                let pnl = (price - entry) * eqty.min(qty);
+                if pnl > 0.0 { winning += 1; gross_win += pnl; } else if pnl < 0.0 { losing += 1; gross_loss += -pnl; }
+                open_entry = None;
+            }
+        }
+    }
+    let total_trades = trades.len() as i64;
+    let closed = winning + losing;
+    let win_rate = if closed > 0 { winning as f64 / closed as f64 * 100.0 } else { 0.0 };
+    let avg_win = if winning > 0 { gross_win / winning as f64 } else { 0.0 };
+    let avg_loss = if losing > 0 { gross_loss / losing as f64 } else { 0.0 };
+    let profit_factor = if gross_loss > 0.0 { gross_win / gross_loss } else if gross_win > 0.0 { 999.0 } else { 0.0 };
+    let expectancy = if closed > 0 { (gross_win - gross_loss) / closed as f64 } else { 0.0 };
+
+    let buy_hold_pct = if closes.len() >= 2 && closes[0] > 0.0 { (closes[closes.len() - 1] / closes[0] - 1.0) * 100.0 } else { 0.0 };
+    let buy_hold_return = initial_capital * buy_hold_pct / 100.0;
+
+    let se = (2.0f64 / (daily.len().max(2) as f64)).sqrt();
+    let deflated_sharpe = (sharpe / (252.0f64).sqrt() - 0.4228 / se) / se;
+    let probabilistic_sharpe = if se > 0.0 { norm_cdf((sharpe / (252.0f64).sqrt()) / se) } else { if sharpe > 0.0 { 1.0 } else { 0.0 } };
+
+    json!({
+        "symbol": symbol,
+        "strategy": strategy,
+        "startDate": if data.is_empty() { String::new() } else { date_str(data[0].ts_ms) },
+        "endDate": if data.is_empty() { String::new() } else { date_str(data[data.len() - 1].ts_ms) },
+        "initialCapital": initial_capital,
+        "finalValue": round2(final_value),
+        "totalReturn": round2(total_return),
+        "totalReturnPercent": round2(total_return_pct),
+        "annualizedReturn": round2(annualized),
+        "maxDrawdown": round2(max_dd),
+        "sharpeRatio": round2(sharpe),
+        "sortinoRatio": round2(sortino),
+        "calmarRatio": round2(calmar),
+        "valueAtRisk95": round2(var95),
+        "cvar95": round2(cvar95),
+        "omega": round2(if gross_loss > 0.0 { gross_win / gross_loss } else { 0.0 }),
+        "expectancy": round2(expectancy),
+        "deflatedSharpe": round2(deflated_sharpe),
+        "probabilisticSharpe": round2(probabilistic_sharpe),
+        "totalTrades": total_trades,
+        "winningTrades": winning,
+        "losingTrades": losing,
+        "winRate": round2(win_rate),
+        "avgWin": round2(avg_win),
+        "avgLoss": round2(avg_loss),
+        "profitFactor": round2(profit_factor),
+        "trades": trades,
+        "equityCurve": equity,
+        "buyHoldReturn": round2(buy_hold_return),
+        "buyHoldReturnPercent": round2(buy_hold_pct),
+        "totalFees": round2(total_fees),
+        "slippageApplied": base_slippage > 0.0 || vol_slippage,
+        "maxDrawdownDurationDays": dd_duration,
+        "regimes": 0,
+    })
+}
+
+fn merge_config(strategy: &str, user_cfg: &Value) -> Value {
+    let mut cfg = user_cfg.as_object().cloned().unwrap_or_default();
+    cfg.insert("type".to_string(), json!(strategy));
+    Value::Object(cfg)
+}
+
+fn insufficient() -> Value { json!({"error": "Insufficient data for backtest"}) }
+
+#[tauri::command]
+pub(crate) async fn backtest_run(payload: Option<Value>) -> Result<Value, String> {
+    let symbol = payload.as_ref().and_then(|p| p.get("symbol")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let strategy = payload.as_ref().and_then(|p| p.get("strategy")).and_then(|v| v.as_str()).unwrap_or("sma_crossover").to_string();
+    let capital = payload.as_ref().and_then(|p| p.get("initialCapital")).and_then(|v| v.as_f64()).unwrap_or(100000.0);
+    let range = payload.as_ref().and_then(|p| p.get("range")).and_then(|v| v.as_str()).unwrap_or("1y").to_string();
+    let interval = payload.as_ref().and_then(|p| p.get("interval")).and_then(|v| v.as_str()).unwrap_or("1d").to_string();
+    let user_cfg = payload.as_ref().and_then(|p| p.get("config")).cloned().unwrap_or(json!({}));
+    let cfg = merge_config(&strategy, &user_cfg);
+    let points = crate::yahoo::get_chart(&symbol, &range, &interval).await;
+    if points.len() < 2 { return Ok(insufficient()); }
+    Ok(compute_on_points(&points, &cfg, &symbol, capital))
+}
+
+#[tauri::command]
+pub(crate) async fn backtest_run_portfolio(payload: Option<Value>) -> Result<Value, String> {
+    let symbols: Vec<String> = payload.as_ref().and_then(|p| p.get("symbols")).and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+    let strategy = payload.as_ref().and_then(|p| p.get("strategy")).and_then(|v| v.as_str()).unwrap_or("sma_crossover").to_string();
+    let capital = payload.as_ref().and_then(|p| p.get("initialCapital")).and_then(|v| v.as_f64()).unwrap_or(100000.0);
+    let range = payload.as_ref().and_then(|p| p.get("range")).and_then(|v| v.as_str()).unwrap_or("1y").to_string();
+    let interval = payload.as_ref().and_then(|p| p.get("interval")).and_then(|v| v.as_str()).unwrap_or("1d").to_string();
+    let weights_in: Vec<f64> = payload.as_ref().and_then(|p| p.get("weights")).and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
+    let user_cfg = payload.as_ref().and_then(|p| p.get("config")).cloned().unwrap_or(json!({}));
+    let cfg = merge_config(&strategy, &user_cfg);
+    if symbols.is_empty() { return Ok(json!({"error": "No symbols provided"})); }
+    let total_weight: f64 = if weights_in.len() == symbols.len() && weights_in.iter().sum::<f64>() > 0.0 {
+        weights_in.iter().sum()
+    } else { symbols.len() as f64 };
+    let mut asset_results: Vec<Value> = Vec::new();
+    let mut allocation: Vec<Value> = Vec::new();
+    for (idx, sym) in symbols.iter().enumerate() {
+        let w = if weights_in.len() == symbols.len() { weights_in[idx] / total_weight } else { 1.0 / symbols.len() as f64 };
+        allocation.push(json!({"symbol": sym, "weight": round2(w * 100.0) / 100.0}));
+        let sub_capital = capital * w;
+        let points = crate::yahoo::get_chart(sym, &range, &interval).await;
+        if points.len() < 2 { continue; }
+        asset_results.push(compute_on_points(&points, &cfg, sym, sub_capital));
+    }
+    if asset_results.is_empty() { return Ok(insufficient()); }
+    let min_len = asset_results.iter().filter_map(|r| r.get("equityCurve").and_then(|v| v.as_array()).map(|a| a.len())).min().unwrap_or(0);
+    let mut equity_curve: Vec<Value> = Vec::new();
+    for i in 0..min_len {
+        let mut total = 0.0;
+        let mut date = String::new();
+        for r in &asset_results {
+            if let Some(eq) = r.get("equityCurve").and_then(|v| v.as_array()).and_then(|a| a.get(i)) {
+                total += eq.get("value").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                date = eq.get("date").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            }
+        }
+        equity_curve.push(json!({"date": date, "value": round2(total)}));
+    }
+    let sum_f = |k: &str| asset_results.iter().map(|r| r.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0)).sum::<f64>();
+    let sum_i = |k: &str| asset_results.iter().map(|r| r.get(k).and_then(|v| v.as_i64()).unwrap_or(0)).sum::<i64>();
+    let final_value = sum_f("finalValue");
+    let first_start = asset_results.first().and_then(|r| r.get("startDate")).cloned().unwrap_or(Value::Null);
+    let first_end = asset_results.first().and_then(|r| r.get("endDate")).cloned().unwrap_or(Value::Null);
+    let mut peak = f64::NEG_INFINITY;
+    let mut max_dd = 0.0f64;
+    for e in &equity_curve {
+        let v = e.get("value").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        if v > peak { peak = v; }
+        if peak > 0.0 { max_dd = max_dd.max((peak - v) / peak * 100.0); }
+    }
+    Ok(json!({
+        "symbols": symbols,
+        "strategy": strategy,
+        "startDate": first_start,
+        "endDate": first_end,
+        "initialCapital": capital,
+        "finalValue": round2(final_value),
+        "totalReturn": round2(final_value - capital),
+        "totalReturnPercent": round2(if capital > 0.0 { (final_value - capital) / capital * 100.0 } else { 0.0 }),
+        "annualizedReturn": round2(asset_results.first().and_then(|r| r.get("annualizedReturn")).and_then(|v| v.as_f64()).unwrap_or(0.0)),
+        "maxDrawdown": round2(max_dd),
+        "sharpeRatio": round2(asset_results.first().and_then(|r| r.get("sharpeRatio")).and_then(|v| v.as_f64()).unwrap_or(0.0)),
+        "totalTrades": sum_i("totalTrades"),
+        "winningTrades": sum_i("winningTrades"),
+        "losingTrades": sum_i("losingTrades"),
+        "winRate": round2(asset_results.first().and_then(|r| r.get("winRate")).and_then(|v| v.as_f64()).unwrap_or(0.0)),
+        "equityCurve": equity_curve,
+        "assetResults": asset_results,
+        "allocation": allocation,
+        "totalFees": round2(sum_f("totalFees")),
+    }))
+}
+
+#[tauri::command]
+pub(crate) async fn backtest_optimize(payload: Option<Value>) -> Result<Value, String> {
+    let symbol = payload.as_ref().and_then(|p| p.get("symbol")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let strategy = payload.as_ref().and_then(|p| p.get("strategy")).and_then(|v| v.as_str()).unwrap_or("sma_crossover").to_string();
+    let capital = payload.as_ref().and_then(|p| p.get("initialCapital")).and_then(|v| v.as_f64()).unwrap_or(100000.0);
+    let range = payload.as_ref().and_then(|p| p.get("range")).and_then(|v| v.as_str()).unwrap_or("1y").to_string();
+    let interval = payload.as_ref().and_then(|p| p.get("interval")).and_then(|v| v.as_str()).unwrap_or("1d").to_string();
+    let user_cfg = payload.as_ref().and_then(|p| p.get("config")).cloned().unwrap_or(json!({}));
+    let grid: Vec<Value> = payload.as_ref().and_then(|p| p.get("grid")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let points = crate::yahoo::get_chart(&symbol, &range, &interval).await;
+    if points.len() < 2 { return Ok(insufficient()); }
+    let mut combos: Vec<serde_json::Map<String, Value>> = vec![serde_json::Map::new()];
+    for g in &grid {
+        let param = g.get("param").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let values: Vec<Value> = g.get("values").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        if param.is_empty() || values.is_empty() { continue; }
+        let mut next: Vec<serde_json::Map<String, Value>> = Vec::new();
+        for combo in &combos {
+            for v in &values {
+                let mut c = combo.clone();
+                c.insert(param.clone(), v.clone());
+                next.push(c);
+                if next.len() >= 256 { break; }
+            }
+            if next.len() >= 256 { break; }
+        }
+        combos = next;
+    }
+    let mut scored: Vec<Value> = Vec::new();
+    for combo in combos {
+        let mut cfg_map = user_cfg.as_object().cloned().unwrap_or_default();
+        for (k, v) in &combo { cfg_map.insert(k.clone(), v.clone()); }
+        cfg_map.insert("type".to_string(), json!(strategy));
+        let res = compute_on_points(&points, &Value::Object(cfg_map), &symbol, capital);
+        scored.push(json!({
+            "params": Value::Object(combo),
+            "metrics": {
+                "totalReturn": res.get("totalReturn").cloned().unwrap_or(json!(0)),
+                "totalReturnPercent": res.get("totalReturnPercent").cloned().unwrap_or(json!(0)),
+                "sharpe": res.get("sharpeRatio").cloned().unwrap_or(json!(0)),
+                "maxDrawdown": res.get("maxDrawdown").cloned().unwrap_or(json!(0)),
+                "winRate": res.get("winRate").cloned().unwrap_or(json!(0)),
+            },
+        }));
+    }
+    scored.sort_by(|a, b| {
+        let sh_a = a.pointer("/metrics/sharpe").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let sh_b = b.pointer("/metrics/sharpe").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let ret_a = a.pointer("/metrics/totalReturnPercent").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let ret_b = b.pointer("/metrics/totalReturnPercent").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        sh_b.partial_cmp(&sh_a).unwrap_or(std::cmp::Ordering::Equal).then(ret_b.partial_cmp(&ret_a).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    let top: Vec<Value> = scored.into_iter().take(5).collect();
+    Ok(json!({"best": top.first().cloned().unwrap_or(json!({"params": {}, "metrics": {}})), "top": top}))
+}
+
+#[tauri::command]
+pub(crate) async fn backtest_walkforward(payload: Option<Value>) -> Result<Value, String> {
+    let symbol = payload.as_ref().and_then(|p| p.get("symbol")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let strategy = payload.as_ref().and_then(|p| p.get("strategy")).and_then(|v| v.as_str()).unwrap_or("sma_crossover").to_string();
+    let user_cfg = payload.as_ref().and_then(|p| p.get("config")).cloned().unwrap_or(json!({}));
+    let cfg = merge_config(&strategy, &user_cfg);
+    let points = crate::yahoo::get_chart(&symbol, "3y", "1d").await;
+    if points.len() < 8 { return Ok(json!({"error": "Insufficient data for walk-forward"})); }
+    let folds = 4usize;
+    let step = points.len() / folds;
+    let mut oos_returns: Vec<f64> = Vec::new();
+    let mut oos_sharpes: Vec<f64> = Vec::new();
+    for f in 0..folds {
+        let start = f * step;
+        let end = start + step;
+        if end >= points.len() || end.saturating_sub(start) < 4 { break; }
+        let mid = start + (end - start) / 2;
+        let test = &points[mid..end.min(points.len())];
+        if test.len() < 2 { continue; }
+        let res = compute_on_points(test, &cfg, &symbol, 100000.0);
+        oos_returns.push(res.get("totalReturnPercent").and_then(|v| v.as_f64()).unwrap_or(0.0));
+        oos_sharpes.push(res.get("sharpeRatio").and_then(|v| v.as_f64()).unwrap_or(0.0));
+    }
+    let avg = |a: &Vec<f64>| if a.is_empty() { 0.0 } else { a.iter().sum::<f64>() / a.len() as f64 };
+    Ok(json!({
+        "oosReturn": round2(avg(&oos_returns)),
+        "oosSharpe": round2(avg(&oos_sharpes)),
+        "folds": oos_returns.len(),
+    }))
+}
+
+fn walk_forward_full(points: &[Value], cfg: &Value, symbol: &str) -> Value {
+    let windows_count = 5usize;
+    if points.len() < 60 { return json!({"windows": [], "wfer": 0, "oosRatio": 0, "verdict": "overfit"}); }
+    let step = points.len() / (windows_count + 1);
+    if step == 0 { return json!({"windows": [], "wfer": 0, "oosRatio": 0, "verdict": "overfit"}); }
+    let mut out: Vec<Value> = Vec::new();
+    let (mut train_sum, mut test_sum) = (0.0f64, 0.0f64);
+    for w in 0..windows_count {
+        let start = w * step;
+        let end = start + step * 2;
+        if end > points.len() { break; }
+        let train = compute_on_points(&points[start..start + step], cfg, symbol, 100000.0);
+        let test = compute_on_points(&points[start + step..end], cfg, symbol, 100000.0);
+        let train_ret = train.get("totalReturnPercent").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let test_ret = test.get("totalReturnPercent").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let test_sharpe = test.get("sharpeRatio").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        out.push(json!({"trainReturnPct": round2(train_ret), "testReturnPct": round2(test_ret), "testSharpe": round2(test_sharpe)}));
+        train_sum += train_ret;
+        test_sum += test_ret;
+    }
+    let oos_ratio = if train_sum != 0.0 { test_sum / train_sum.abs() } else { 0.0 };
+    let wfer = if train_sum + test_sum != 0.0 { test_sum / (train_sum + test_sum) } else { 0.0 };
+    let verdict = if oos_ratio > 0.5 { "robust" } else if oos_ratio > 0.2 { "mixed" } else { "overfit" };
+    json!({"windows": out, "wfer": round2(wfer * 1000.0) / 1000.0, "oosRatio": round2(oos_ratio * 1000.0) / 1000.0, "verdict": verdict})
+}
+
+fn monte_carlo(result: &Value) -> Value {
+    let equity: Vec<f64> = result.get("equityCurve").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|e| e.get("value").and_then(|v| v.as_f64())).collect()).unwrap_or_default();
+    let initial = result.get("initialCapital").and_then(|v| v.as_f64()).unwrap_or(100000.0);
+    let returns: Vec<f64> = equity.windows(2).filter_map(|w| if w[0] > 0.0 { Some((w[1] - w[0]) / w[0]) } else { None }).collect();
+    if returns.len() < 2 {
+        return json!({"p5": initial, "p25": initial, "p50": initial, "p75": initial, "p95": initial, "mean": initial, "sims": 0, "riskOfRuinPct": 0, "probProfit": 0});
+    }
+    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(42);
+    let mut state = seed;
+    let mut next_rand = move || {
+        state = state.wrapping_add(0x9E3779B97F4A7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+        (z ^ (z >> 31)) as f64 / u64::MAX as f64
+    };
+    let sims = 1000;
+    let mut finals: Vec<f64> = Vec::with_capacity(sims);
+    for _ in 0..sims {
+        let mut v = initial;
+        for _ in 0..returns.len() {
+            let idx = (next_rand() * returns.len() as f64) as usize % returns.len();
+            v *= 1.0 + returns[idx];
+        }
+        finals.push(v);
+    }
+    finals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let pct = |p: f64| finals[((finals.len() as f64 * p) as usize).min(finals.len() - 1)];
+    let prob_profit = finals.iter().filter(|v| **v > initial).count() as f64 / sims as f64 * 100.0;
+    let risk_ruin = finals.iter().filter(|v| **v < initial * 0.5).count() as f64 / sims as f64 * 100.0;
+    json!({
+        "p5": round2(pct(0.05)), "p25": round2(pct(0.25)), "p50": round2(pct(0.5)),
+        "p75": round2(pct(0.75)), "p95": round2(pct(0.95)),
+        "mean": round2(finals.iter().sum::<f64>() / sims as f64),
+        "sims": sims,
+        "riskOfRuinPct": round2(risk_ruin),
+        "probProfit": round2(prob_profit),
+    })
+}
+
+fn explain_backtest(result: &Value) -> String {
+    let get = |k: &str| result.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let beat = get("totalReturnPercent") > get("buyHoldReturnPercent");
+    let mut lines = vec![format!(
+        "This {} backtest on {} returned {:.1}% (buy & hold: {:.1}%). The strategy {} holding the stock.",
+        result.get("strategy").and_then(|v| v.as_str()).unwrap_or("backtest"),
+        result.get("symbol").and_then(|v| v.as_str()).unwrap_or(""),
+        get("totalReturnPercent"), get("buyHoldReturnPercent"),
+        if beat { "beat" } else { "underperformed" },
+    )];
+    lines.push(format!(
+        "Risk: max drawdown {:.1}% over {} days, Sharpe {:.2}, Sortino {:.2}, Calmar {:.2}. VaR(95%) {:.2}%, CVaR(95%) {:.2}%.",
+        get("maxDrawdown"), result.get("maxDrawdownDurationDays").and_then(|v| v.as_i64()).unwrap_or(0),
+        get("sharpeRatio"), get("sortinoRatio"), get("calmarRatio"), get("valueAtRisk95"), get("cvar95"),
+    ));
+    let dsr = get("deflatedSharpe");
+    let psr = get("probabilisticSharpe");
+    if dsr > 0.0 && psr > 0.9 {
+        lines.push("Overfitting check: the Deflated Sharpe is positive and the Probabilistic Sharpe is high — the edge looks genuine, not curve-fit.".to_string());
+    } else if dsr < 0.0 {
+        lines.push("Overfitting warning: the Deflated Sharpe is negative. This result is likely curve-fit to history and may not survive live trading.".to_string());
+    } else {
+        lines.push("Overfitting check: moderate. Validate with walk-forward before trusting the edge.".to_string());
+    }
+    if result.get("totalTrades").and_then(|v| v.as_i64()).unwrap_or(0) < 5 {
+        lines.push("Few trades: results are statistically weak — extend the sample before drawing conclusions.".to_string());
+    }
+    if get("maxDrawdown") > 30.0 {
+        lines.push("Large drawdown: consider a regime filter or tighter stops to cut risk.".to_string());
+    }
+    lines.join(" ")
+}
+
+#[tauri::command]
+pub(crate) async fn backtest_analyze(payload: Option<Value>) -> Result<Value, String> {
+    let symbol = payload.as_ref().and_then(|p| p.get("symbol")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let strategy = payload.as_ref().and_then(|p| p.get("strategy")).and_then(|v| v.as_str()).unwrap_or("sma_crossover").to_string();
+    let user_cfg = payload.as_ref().and_then(|p| p.get("config")).cloned().unwrap_or(json!({}));
+    let cfg = merge_config(&strategy, &user_cfg);
+    let points = crate::yahoo::get_chart(&symbol, "1y", "1d").await;
+    if points.len() < 2 { return Ok(json!({"error": "Insufficient data for backtest"})); }
+    let result = compute_on_points(&points, &cfg, &symbol, 100000.0);
+    let mc = monte_carlo(&result);
+    let wf_points = crate::yahoo::get_chart(&symbol, "3y", "1d").await;
+    let wf = if wf_points.len() >= 60 { walk_forward_full(&wf_points, &cfg, &symbol) } else { json!({"windows": [], "wfer": 0, "oosRatio": 0, "verdict": "overfit"}) };
+    let explain = explain_backtest(&result);
+    let sharpe = result.get("sharpeRatio").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let optimization = json!({
+        "best": cfg,
+        "bestScore": round2(sharpe),
+        "bestReturnPct": result.get("totalReturnPercent").cloned().unwrap_or(json!(0)),
+        "evaluated": 1,
+        "results": [{"config": cfg, "score": round2(sharpe), "returnPct": result.get("totalReturnPercent").cloned().unwrap_or(json!(0))}],
+    });
+    Ok(json!({"result": result, "monteCarlo": mc, "walkForward": wf, "optimization": optimization, "explain": explain}))
+}
+
+#[tauri::command]
+pub(crate) fn backtest_save(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let result = payload.as_ref().and_then(|p| p.get("result")).cloned().unwrap_or(json!({}));
+    let label = payload.as_ref().and_then(|p| p.get("label")).and_then(|v| v.as_str()).map(|s| s.to_string());
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let id = format!("bt_{}_{}", crate::now_ms(), &uuid::Uuid::new_v4().simple().to_string()[..6]);
+    conn.execute(
+        "INSERT INTO saved_backtests (id, saved_at, label, result_json) VALUES (?1, datetime('now'), ?2, ?3)",
+        rusqlite::params![id, label, result.to_string()],
+    ).map_err(|e| e.to_string())?;
+    let saved_at = conn.query_row("SELECT saved_at FROM saved_backtests WHERE id = ?1", rusqlite::params![id], |r| r.get::<_, String>(0)).unwrap_or_default();
+    Ok(json!({"id": id, "savedAt": saved_at, "result": result, "label": label}))
+}
+
+#[tauri::command]
+pub(crate) fn backtest_get_saved(state: State<'_, crate::DbState>) -> Result<Value, String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare("SELECT id, saved_at, label, result_json FROM saved_backtests ORDER BY saved_at DESC").map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], |r| Ok(json!({
+        "id": r.get::<_, String>(0)?,
+        "savedAt": r.get::<_, String>(1)?,
+        "label": r.get::<_, Option<String>>(2)?,
+        "result": serde_json::from_str::<Value>(&r.get::<_, String>(3)?).unwrap_or(json!({})),
+    }))).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+    Ok(json!(out))
+}
+
+#[tauri::command]
+pub(crate) fn backtest_delete_saved(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let id = payload.as_ref().and_then(|p| p.get("id")).and_then(|v| v.as_str()).unwrap_or("");
+    conn.execute("DELETE FROM saved_backtests WHERE id = ?1", rusqlite::params![id]).map_err(|e| e.to_string())?;
+    Ok(json!({"success": true}))
+}
+
+#[tauri::command]
+pub(crate) async fn backtest_summarize(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let result = payload.as_ref().and_then(|p| p.get("result")).cloned().unwrap_or(json!({}));
+    let is_portfolio = result.get("symbols").and_then(|v| v.as_array()).is_some();
+    let fmt2 = |v: &Value, k: &str| v.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0);
+    let metrics = if is_portfolio {
+        format!("Portfolio backtest across [{}] using the {} strategy. Period: {} to {}. Initial capital: USD {:.0}. Final value: USD {:.0}. Total return: {:.2}% (profit/loss USD {:.0}). Annualized return: {:.2}%. Max drawdown: {:.2}%. Sharpe ratio: {:.2}. Total trades: {}. Winning: {}. Losing: {}. Win rate: {:.1}%. Total fees paid: USD {:.2}.",
+            result.get("symbols").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default(),
+            result.get("strategy").and_then(|v| v.as_str()).unwrap_or(""),
+            result.get("startDate").and_then(|v| v.as_str()).unwrap_or(""), result.get("endDate").and_then(|v| v.as_str()).unwrap_or(""),
+            fmt2(&result, "initialCapital"), fmt2(&result, "finalValue"), fmt2(&result, "totalReturnPercent"),
+            fmt2(&result, "totalReturn").abs(),
+            fmt2(&result, "annualizedReturn"), fmt2(&result, "maxDrawdown"), fmt2(&result, "sharpeRatio"),
+            result.get("totalTrades").and_then(|v| v.as_i64()).unwrap_or(0),
+            result.get("winningTrades").and_then(|v| v.as_i64()).unwrap_or(0),
+            result.get("losingTrades").and_then(|v| v.as_i64()).unwrap_or(0),
+            fmt2(&result, "winRate"), fmt2(&result, "totalFees"))
+    } else {
+        format!("Single-asset backtest of {} using the {} strategy. Period: {} to {}. Initial capital: USD {:.0}. Final value: USD {:.0}. Strategy return: {:.2}%. Buy & hold return: {:.2}%. Annualized return: {:.2}%. Max drawdown: {:.2}%. Sharpe ratio: {:.2}. Total trades: {}. Winning: {}. Losing: {}. Win rate: {:.1}%. Profit factor: {:.2}. Total fees paid: USD {:.2}.",
+            result.get("symbol").and_then(|v| v.as_str()).unwrap_or(""),
+            result.get("strategy").and_then(|v| v.as_str()).unwrap_or("").replace('_', " "),
+            result.get("startDate").and_then(|v| v.as_str()).unwrap_or(""), result.get("endDate").and_then(|v| v.as_str()).unwrap_or(""),
+            fmt2(&result, "initialCapital"), fmt2(&result, "finalValue"), fmt2(&result, "totalReturnPercent"),
+            fmt2(&result, "buyHoldReturnPercent"), fmt2(&result, "annualizedReturn"), fmt2(&result, "maxDrawdown"),
+            fmt2(&result, "sharpeRatio"),
+            result.get("totalTrades").and_then(|v| v.as_i64()).unwrap_or(0),
+            result.get("winningTrades").and_then(|v| v.as_i64()).unwrap_or(0),
+            result.get("losingTrades").and_then(|v| v.as_i64()).unwrap_or(0),
+            fmt2(&result, "winRate"), fmt2(&result, "profitFactor"), fmt2(&result, "totalFees"))
+    };
+    let system_prompt = "You are explaining a stock-market test result to a 7-year-old child who knows nothing about investing. Use only very simple words a small child can understand. Explain numbers with everyday examples (like toys, allowance, or candy). Avoid all jargon — if you must mention a tricky word like drawdown or Sharpe, explain it in one short kid-friendly sentence. Keep it to 4-6 short, simple sentences. Mention if the plan made money or lost money, if it was bumpy or smooth, and whether just holding would have been better — but say it like a story. Never give advice; just describe what happened like telling a bedtime story about money.";
+    let messages = vec![
+        json!({"role": "system", "content": system_prompt}),
+        json!({"role": "user", "content": metrics}),
+    ];
+    let (pid, mdl, base, key) = { let conn = state.0.lock().map_err(|e| e.to_string())?; crate::llm::resolve_provider(&conn, None, None) };
+    let llm_res = crate::llm::chat_complete_with(&pid, &mdl, &base, &key, messages, 0.3, 400).await.map(|c| (c, pid, mdl));
+    match llm_res {
+        Ok((summary, _, _)) if !summary.trim().is_empty() => Ok(json!({"summary": summary.trim()})),
+        Ok(_) => Ok(json!({"summary": explain_backtest(&result)})),
+        Err(_) => Ok(json!({"summary": explain_backtest(&result)})),
+    }
+}

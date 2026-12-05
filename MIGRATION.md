@@ -27,9 +27,9 @@ beside it. Nothing is deleted until the Tauri backend reaches parity.
 | 1 | Tauri scaffold, Vite config, `window.api` bridge for all 88 channels, SQLite foundation, settings/history/version commands | ✅ this scaffold (`tauri-migration` branch) |
 | 2 | Secrets via OS keychain (replacing Electron `safeStorage`/DPAPI), provider configs + model lists, `settings:validateKey/getModels/testConnection/fetchRemoteModels` | ✅ keyring crate (macOS Keychain/Windows DPAPI/Linux Secret Service), argon2-adjacent provider HTTP via reqwest; secrets never touch SQLite (non-secret marker only) |
 | 3 | Auth (`auth:*`, users table, password hashing) + user-scoped settings/history | ✅ argon2 PHC hashing, 5-attempt/30s lockout, 24h persisted session, user-scoped settings/providers |
-| 4 | Market data (`market:*`, Yahoo Finance client in `src/main/market`) | ⬜ |
-| 5 | Chat agent + streaming events (`chat:send`, `agent:*`, tools in `src/main/agent`) | ⬜ |
-| 6 | Portfolio, benchmark, files, alerts, options, backtest, news graph | ⬜ |
+| 4 | Market data (`market:*`, Yahoo Finance client in `src/main/market`) | ✅ Yahoo chart/search/quoteSummary (crumb session), CoinGecko crypto, Nasdaq fallback when Yahoo rate-limits |
+| 5 | Chat agent + streaming events (`chat:send`, `agent:*`, tools in `src/main/agent`) | 🔄 basic chat/agentrun via LLM helper (non-streaming, emitted as one chunk); swarm/tool-loop pending |
+| 6 | Portfolio, benchmark, files, alerts, options, backtest, news graph | ✅ all ported (SQLite + Yahoo/RSS/LLM helpers); backtest core incl. Monte Carlo/walk-forward/optimize |
 | 7 | DB migration parity (all `db.ts` MIGRATIONS 1–10 incl. FTS5), packaging (Windows via CI), updater, signing | ⬜ |
 
 Phase 1 commands implemented in Rust: `app:getVersion`, `settings:getProviders`,
