@@ -199,32 +199,19 @@ export default function Chat() {
         onChange={handleFileChange}
       />
 
-      {/* Header */}
-      <div className="flex-shrink-0 px-4 py-3 border-b border-hairline bg-ink/80 backdrop-blur-md">
-        <div className="flex items-center justify-between flex-wrap gap-2 max-w-4xl mx-auto">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-lg bg-brass/10 flex items-center justify-center">
-              <span className="material-symbols-outlined text-[20px] text-brass">account_balance</span>
-            </div>
-            <div>
-              <h1 className="text-sm font-semibold text-ivory leading-tight font-body">Zenith AI</h1>
-              <p className="text-[10px] text-ash font-mono">Finance Agent</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            {agentPhase && agentPhase !== 'done' && (
-              <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate border border-hairline">
-                <span className={`material-symbols-outlined text-[14px] animate-spin ${(PHASE_LABELS[agentPhase] || PHASE_LABELS.price).color}`}>
-                  {(PHASE_LABELS[agentPhase] || PHASE_LABELS.price).icon}
-                </span>
-                <span className="text-[11px] text-fog font-body">
-                  {(PHASE_LABELS[agentPhase] || PHASE_LABELS.price).text}
-                </span>
-              </div>
-            )}
+      {/* Agent status pill — only while a task is running (bank header removed so the chatbox sits higher) */}
+      {agentPhase && agentPhase !== 'done' && (
+        <div className="flex flex-shrink-0 justify-end px-4 pt-3">
+          <div className="flex items-center gap-2 rounded-full border border-hairline bg-slate px-3 py-1.5">
+            <span className={`material-symbols-outlined animate-spin text-[14px] ${(PHASE_LABELS[agentPhase] || PHASE_LABELS.price).color}`}>
+              {(PHASE_LABELS[agentPhase] || PHASE_LABELS.price).icon}
+            </span>
+            <span className="text-[11px] font-body text-fog">
+              {(PHASE_LABELS[agentPhase] || PHASE_LABELS.price).text}
+            </span>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Main Content */}
       <div className="flex-1 flex min-h-0">

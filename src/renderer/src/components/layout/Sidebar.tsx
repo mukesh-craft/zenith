@@ -45,7 +45,7 @@ export default function Sidebar() {
       <div className="h-[52px] shrink-0" aria-hidden="true" />
 
       <div className="flex items-center gap-2 px-4 pb-5">
-        <img src="/logo.jpeg" alt="" className="w-6 h-6 rounded-[6px] object-cover" />
+        <img src="/logo.png" alt="Zenith Finance" className="h-6 w-6 rounded-[6px] object-cover" />
         <span className="text-[13px] font-semibold text-ivory tracking-[-0.01em]">Zenith Finance</span>
       </div>
 

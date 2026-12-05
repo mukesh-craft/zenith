@@ -56,9 +56,7 @@ export default function Login() {
       <div className="w-full max-w-md">
         {/* Logo */}
         <div className="text-center mb-8">
-          <div className="w-14 h-14 mx-auto mb-4 rounded-[12px] bg-accent shadow-[inset_0_0.5px_0_rgba(255,255,255,0.25)] flex items-center justify-center">
-            <span className="material-symbols-outlined text-[30px] text-white" aria-hidden="true">account_balance</span>
-          </div>
+          <img src="/logo.png" alt="Zenith Finance" className="mx-auto mb-4 h-14 w-14 rounded-[12px] shadow-[0_8px_24px_rgba(0,0,0,0.45)]" />
           <h1 className="font-display text-[28px] font-semibold text-ivory">Zenith AI</h1>
           <p className="text-[13px] text-fog font-body mt-1">Finance Research Agent</p>
         </div>

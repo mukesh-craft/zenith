@@ -35,9 +35,7 @@ export default function Onboarding() {
       <div className="w-full max-w-lg">
         {/* Logo */}
         <div className="flex justify-center mb-8">
-          <div className="w-16 h-16 rounded-[14px] bg-accent shadow-[inset_0_0.5px_0_rgba(255,255,255,0.25)] flex items-center justify-center">
-            <span className="material-symbols-outlined text-white text-[34px]" aria-hidden="true">account_balance</span>
-          </div>
+          <img src="/logo.png" alt="Zenith Finance" className="h-16 w-16 rounded-[14px] shadow-[0_12px_32px_rgba(0,0,0,0.5)]" />
         </div>
 
         <div className="text-center mb-8">
