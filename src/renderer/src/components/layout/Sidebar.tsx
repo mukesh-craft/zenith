@@ -63,7 +63,7 @@ export default function Sidebar() {
                     aria-current={isActive ? 'page' : undefined}
                     className={`flex h-[28px] items-center gap-2.5 rounded-[6px] px-2 text-left text-[13px] leading-none transition-colors ${
                       isActive
-                        ? 'bg-primary text-white font-medium shadow-[inset_0_0.5px_0_rgba(255,255,255,0.2)]'
+                        ? 'bg-accent text-white font-medium shadow-[inset_0_0.5px_0_rgba(255,255,255,0.2)]'
                         : 'text-ivory/90 hover:bg-white/[0.06] active:bg-white/[0.1]'
                     }`}
                   >

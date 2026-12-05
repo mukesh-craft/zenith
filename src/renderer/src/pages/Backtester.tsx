@@ -774,7 +774,7 @@ export default function Backtester() {
           <button
             onClick={runBacktest}
             disabled={running || (mode === 'single' ? !symbol : portfolioSymbols.length === 0)}
-            className="w-full py-3 rounded-[8px] bg-primary text-white font-display font-semibold text-[14px] hover:bg-brass/90 disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-2"
+            className="w-full py-3 rounded-[8px] bg-accent text-white font-display font-semibold text-[14px] hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-2"
           >
             {running ? (
               <>

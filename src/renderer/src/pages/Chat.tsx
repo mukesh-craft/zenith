@@ -435,7 +435,7 @@ export default function Chat() {
               <button
                 type="submit"
                 disabled={!input.trim() || isStreaming}
-                className="flex-shrink-0 w-8 h-8 m-1 rounded-full bg-primary flex items-center justify-center transition-[filter] disabled:opacity-30 hover:brightness-110 active:brightness-90"
+                className="flex-shrink-0 w-8 h-8 m-1 rounded-full bg-accent flex items-center justify-center transition-[filter] disabled:opacity-30 hover:brightness-110 active:brightness-90"
               >
                 <span className="material-symbols-outlined text-[18px] text-white" aria-hidden="true">{isStreaming ? 'stop_circle' : 'send'}</span>
               </button>

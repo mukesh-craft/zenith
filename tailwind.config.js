@@ -6,7 +6,8 @@ export default {
     extend: {
       // macOS-inspired AMOLED palette. Token names are kept from the previous
       // theme so every page restyles at once: ink = pure black canvas,
-      // brass/primary = macOS system blue, ivory/fog/ash = label hierarchy.
+      // brass/primary = systemMint (bright, for text on black), accent = deeper
+      // mint/teal for filled buttons & selection; ivory/fog/ash = label hierarchy.
       colors: {
         ink: '#000000',
         obsidian: '#0A0A0C',
@@ -15,8 +16,9 @@ export default {
         slate: '#171719',
         slateRaised: '#1E1E20',
         hairline: 'rgba(255,255,255,0.09)',
-        brass: '#0A84FF',
-        brassDim: 'rgba(10,132,255,0.15)',
+        brass: '#3CD1C6',
+        accent: '#0B8F84',
+        brassDim: 'rgba(60, 209, 198,0.15)',
         ivory: '#F5F5F7',
         fog: '#A1A1A6',
         ash: '#7D7D82',
@@ -27,8 +29,8 @@ export default {
         'on-surface-variant': '#A1A1A6',
         'on-background': '#F5F5F7',
         background: '#000000',
-        primary: '#0A84FF',
-        'primary-container': '#0A84FF',
+        primary: '#3CD1C6',
+        'primary-container': '#3CD1C6',
         'on-primary': '#FFFFFF',
         'on-primary-container': '#FFFFFF',
         error: '#FF453A',

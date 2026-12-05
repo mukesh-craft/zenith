@@ -16,7 +16,7 @@
   font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', Arial, sans-serif;
   color: #f5f5f7;
   background-color: #000000;
-  --mac-accent: #0a84ff;
+  --mac-accent: #3CD1C6;
   --mac-hairline: rgba(255, 255, 255, 0.09);
 }
 
@@ -32,7 +32,7 @@ body {
 }
 
 ::selection {
-  background: rgba(10, 132, 255, 0.85);
+  background: rgba(60, 209, 198, 0.85);
   color: #ffffff;
 }
 
@@ -160,7 +160,7 @@ body {
 
   /* Prominent button: macOS accent fill, white label, press state */
   .btn-brass {
-    background: linear-gradient(180deg, #2b96ff, #007aff);
+    background: linear-gradient(180deg, #12A594, #0B8F84);
     color: #ffffff;
     border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 6px;
@@ -179,7 +179,7 @@ body {
   }
 
   .btn-primary {
-    background: linear-gradient(180deg, #2b96ff, #007aff);
+    background: linear-gradient(180deg, #12A594, #0B8F84);
     color: #ffffff;
     border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 6px;
@@ -237,8 +237,8 @@ body {
   }
 
   .brass-tag {
-    background: rgba(10, 132, 255, 0.15);
-    color: #64b5ff;
+    background: rgba(60, 209, 198, 0.15);
+    color: #6EE7DC;
     border-radius: 4px;
     padding: 2px 6px;
     font-family: ui-monospace, 'SF Mono', Menlo, monospace;
@@ -287,8 +287,8 @@ body {
 
   :where(input[type='text'], input[type='email'], input[type='password'], input[type='number'], input[type='search'], input[type='url'], textarea):focus,
   :where(select):focus {
-    border-color: rgba(10, 132, 255, 0.85);
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35), 0 0 0 3px rgba(10, 132, 255, 0.35);
+    border-color: rgba(60, 209, 198, 0.85);
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35), 0 0 0 3px rgba(60, 209, 198, 0.35);
     outline: none;
   }
 
@@ -362,9 +362,9 @@ body {
 
 /* Keyboard focus ring (WCAG 2.4.7) — macOS accent glow */
 *:focus-visible {
-  outline: 2px solid rgba(10, 132, 255, 0.9) !important;
+  outline: 2px solid rgba(60, 209, 198, 0.9) !important;
   outline-offset: 1px;
-  box-shadow: 0 0 0 4px rgba(10, 132, 255, 0.25) !important;
+  box-shadow: 0 0 0 4px rgba(60, 209, 198, 0.25) !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

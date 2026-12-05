@@ -225,7 +225,7 @@ export default function AgentCreator() {
                   <div className="flex items-center gap-2">
                     <span className="font-body text-[13px] text-ivory truncate">{a.name}</span>
                     {a.active && (
-                      <span className="text-[9px] uppercase bg-primary text-white rounded px-1 py-[1px] font-semibold">
+                      <span className="text-[9px] uppercase bg-accent text-white rounded px-1 py-[1px] font-semibold">
                         active
                       </span>
                     )}
@@ -325,7 +325,7 @@ export default function AgentCreator() {
               <button
                 onClick={save}
                 disabled={saving}
-                className="bg-primary text-white font-body text-[13px] font-semibold rounded-md px-5 py-2 hover:bg-brass/90 disabled:opacity-50"
+                className="bg-accent text-white font-body text-[13px] font-semibold rounded-md px-5 py-2 hover:brightness-110 disabled:opacity-50"
               >
                 {saving ? 'Saving…' : isEditing(form) ? 'Save Changes' : 'Create Agent'}
               </button>
