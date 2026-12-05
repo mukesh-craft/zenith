@@ -422,24 +422,24 @@ export default function Portfolio() {
         </button>
       </div>
 
-      <div className="grid grid-cols-4 gap-4 mb-5">
+      <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
         <div className="bg-obsidian border border-hairline rounded-[10px] p-4">
           <p className="text-[11px] text-fog font-body uppercase tracking-wider mb-1">Total Value</p>
-          <p className="text-[18px] text-ivory font-display font-bold tabular-nums">{getCurrencySymbol(baseCurrency)}{fmt(totalValue)}</p>
+          <p className="text-[15px] xl:text-[18px] whitespace-nowrap text-ivory font-display font-bold tabular-nums">{getCurrencySymbol(baseCurrency)}{fmt(totalValue)}</p>
         </div>
         <div className="bg-obsidian border border-hairline rounded-[10px] p-4">
           <p className="text-[11px] text-fog font-body uppercase tracking-wider mb-1">Total Cost</p>
-          <p className="text-[18px] text-ivory font-display font-bold tabular-nums">{getCurrencySymbol(baseCurrency)}{fmt(totalCost)}</p>
+          <p className="text-[15px] xl:text-[18px] whitespace-nowrap text-ivory font-display font-bold tabular-nums">{getCurrencySymbol(baseCurrency)}{fmt(totalCost)}</p>
         </div>
         <div className="bg-obsidian border border-hairline rounded-[10px] p-4">
           <p className="text-[11px] text-fog font-body uppercase tracking-wider mb-1">Unrealized P&L</p>
-          <p className={`text-[18px] font-display font-bold tabular-nums ${totalPnl >= 0 ? 'text-gain' : 'text-loss'}`}>
+          <p className={`text-[15px] xl:text-[18px] whitespace-nowrap font-display font-bold tabular-nums ${totalPnl >= 0 ? 'text-gain' : 'text-loss'}`}>
             {totalPnl >= 0 ? '+' : ''}{getCurrencySymbol(baseCurrency)}{fmt(totalPnl)}
           </p>
         </div>
         <div className="bg-obsidian border border-hairline rounded-[10px] p-4">
           <p className="text-[11px] text-fog font-body uppercase tracking-wider mb-1">Return</p>
-          <p className={`text-[18px] font-display font-bold tabular-nums ${totalPnl >= 0 ? 'text-gain' : 'text-loss'}`}>
+          <p className={`text-[15px] xl:text-[18px] whitespace-nowrap font-display font-bold tabular-nums ${totalPnl >= 0 ? 'text-gain' : 'text-loss'}`}>
             {totalCost > 0 ? `${totalPnl >= 0 ? '+' : ''}${((totalPnl / totalCost) * 100).toFixed(2)}%` : '—'}
           </p>
         </div>
@@ -541,7 +541,7 @@ export default function Portfolio() {
           </div>
         </div>
       ) : (
-        <div className="bg-obsidian border border-hairline rounded-[10px] overflow-hidden">
+        <div className="overflow-x-auto rounded-[10px] border border-hairline bg-obsidian">
           <table className="w-full">
             <thead>
               <tr className="border-b border-hairline">

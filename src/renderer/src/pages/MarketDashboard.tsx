@@ -314,7 +314,7 @@ export default function MarketDashboard() {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search by ticker or company name (e.g., RELIANCE, Apple, Tata Motors)..."
-            className="bg-transparent border-none outline-none text-[14px] text-ivory placeholder:text-ash font-body w-full"
+            className="w-full border-none bg-transparent text-[14px] text-ivory shadow-none outline-none placeholder:text-ash font-body"
           />
           {isSearching && !aiResolving && <span className="text-[12px] text-brass">Searching...</span>}
           {aiResolving && <span className="text-[12px] text-brass">Resolving with AI...</span>}

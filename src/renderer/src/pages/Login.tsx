@@ -66,18 +66,20 @@ export default function Login() {
         {/* Card */}
         <div className="bg-slate border border-hairline rounded-lg p-6">
           {/* Toggle */}
-          <div className="flex bg-ink rounded-[6px] p-0.5 border border-hairline mb-6">
+          <div className="mac-segmented mb-6 flex w-full" role="tablist" aria-label="Authentication mode">
             <button
               type="button"
               onClick={() => { setIsLogin(true); setError('') }}
-              className={`flex-1 py-2 text-[13px] font-medium rounded-[5px] font-body transition-colors ${isLogin ? 'bg-primary text-white' : 'text-fog hover:text-ivory'}`}
+              aria-pressed={isLogin}
+              className="flex-1 py-[3px] text-[13px]"
             >
               Sign In
             </button>
             <button
               type="button"
               onClick={() => { setIsLogin(false); setError('') }}
-              className={`flex-1 py-2 text-[13px] font-medium rounded-[5px] font-body transition-colors ${!isLogin ? 'bg-primary text-white' : 'text-fog hover:text-ivory'}`}
+              aria-pressed={!isLogin}
+              className="flex-1 py-[3px] text-[13px]"
             >
               Create Account
             </button>

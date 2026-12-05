@@ -54,7 +54,7 @@ export default function TopBar() {
   }
 
   return (
-    <header className="mac-toolbar flex h-[52px] shrink-0 items-center gap-3 px-3 md:px-4">
+    <header className="mac-toolbar relative z-40 flex h-[52px] shrink-0 items-center gap-3 px-3 md:px-4">
       <button
         onClick={() => setSidebarOpen(!sidebarOpen)}
         aria-label={sidebarOpen ? 'Hide Sidebar' : 'Show Sidebar'}

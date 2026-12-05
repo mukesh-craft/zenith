@@ -292,16 +292,18 @@ export default function Settings() {
       {/* Account */}
       <div className="bg-slate border border-hairline rounded-lg p-5 mb-5">
         <h3 className="text-[14px] font-semibold text-ivory font-body mb-4">Account</h3>
-        <div className="flex bg-ink rounded-[6px] p-0.5 border border-hairline mb-4">
+        <div className="mac-segmented mb-4 flex w-full" role="tablist" aria-label="Account">
           <button
             onClick={() => { setAccountTab('profile'); setAccountMessage(''); setAccountError('') }}
-            className={`flex-1 py-2 text-[12px] font-medium rounded-[5px] font-body transition-colors ${accountTab === 'profile' ? 'bg-primary text-white' : 'text-fog hover:text-ivory'}`}
+            aria-pressed={accountTab === 'profile'}
+            className="flex-1 py-[3px] text-[12px]"
           >
             Profile
           </button>
           <button
             onClick={() => { setAccountTab('password'); setAccountMessage(''); setAccountError('') }}
-            className={`flex-1 py-2 text-[12px] font-medium rounded-[5px] font-body transition-colors ${accountTab === 'password' ? 'bg-primary text-white' : 'text-fog hover:text-ivory'}`}
+            aria-pressed={accountTab === 'password'}
+            className="flex-1 py-[3px] text-[12px]"
           >
             Change Password
           </button>

@@ -233,12 +233,12 @@ export default function Chat() {
             /* Welcome Screen — spec Section 5 */
               <div className="flex-1 flex flex-col items-center justify-center p-6 max-w-4xl mx-auto w-full overflow-y-auto">
               {/* 5.1 Header Row */}
-              <div className="w-full flex flex-col md:flex-row gap-6 mb-10 items-start">
+              <div className="w-full flex flex-col md:flex-row gap-6 mb-7 items-start">
                 <div className="flex-1">
-                  <h2 className="font-display text-[30px] font-semibold text-ivory tracking-tight leading-tight mb-1">
+                  <h2 className="font-display text-[26px] font-semibold text-ivory tracking-tight leading-tight mb-1">
                     Welcome to Zenith
                   </h2>
-                  <p className="text-fog text-[14px] font-body">
+                  <p className="text-fog text-[13px] font-body">
                     Live indices, sector comparisons, and portfolio checks in one place.
                   </p>
                 </div>
@@ -249,7 +249,7 @@ export default function Chat() {
                       <span className="material-symbols-outlined text-[20px] text-brass">settings_suggest</span>
                     </div>
                     <div>
-                      <span className="text-[14px] font-semibold text-ivory font-body block">Module 1</span>
+                      <span className="text-[13px] font-semibold text-ivory font-body block">Research Agent</span>
                       <p className="text-[13px] text-fog font-body leading-snug mt-0.5">
                         Analyze stocks, compare investments, and get financial insights backed by multiple sources.
                       </p>
@@ -259,7 +259,7 @@ export default function Chat() {
               </div>
 
               {/* 5.2 Central Prompt */}
-              <p className="text-fog text-[15px] font-body mb-6">How can I help you today?</p>
+              <p className="text-[13px] font-medium text-fog font-body mb-4">How can I help you today?</p>
 
               {/* 5.3 Quick-Action Ledger List */}
               <div className="w-full max-w-[560px]">
@@ -374,25 +374,19 @@ export default function Chat() {
 
           {/* Segmented Toggle */}
           <div className="flex items-center justify-center mb-3">
-            <div className="inline-flex items-center bg-slate rounded-full p-0.5 border border-hairline">
+            <div className="mac-segmented" role="group" aria-label="Analysis mode">
               <button
                 onClick={() => setAnalysisMode('novice')}
-                className={`flex items-center gap-1.5 text-[12px] px-4 py-1.5 rounded-full transition-all duration-150 font-body font-medium ${
-                  analysisMode === 'novice'
-                    ? 'bg-primary text-white'
-                    : 'text-fog hover:text-ivory'
-                }`}
+                aria-pressed={analysisMode === 'novice'}
+                className="flex items-center gap-1.5 px-3 text-[12px]"
               >
                 <span className="material-symbols-outlined text-[14px]">school</span>
                 Simple
               </button>
               <button
                 onClick={() => setAnalysisMode('expert')}
-                className={`flex items-center gap-1.5 text-[12px] px-4 py-1.5 rounded-full transition-all duration-150 font-body font-medium ${
-                  analysisMode === 'expert'
-                    ? 'bg-primary text-white'
-                    : 'text-fog hover:text-ivory'
-                }`}
+                aria-pressed={analysisMode === 'expert'}
+                className="flex items-center gap-1.5 px-3 text-[12px]"
               >
                 <span className="material-symbols-outlined text-[14px]">neurology</span>
                 Expert
