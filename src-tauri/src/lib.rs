@@ -1,0 +1,940 @@
+// Zenith Finance - Tauri backend (migration in progress).
+//
+// Phase 1 (this file): SQLite foundation (settings/providers/history),
+// app version, and channel-compatible stubs for every remaining Electron
+// IPC channel. See MIGRATION.md for the per-channel porting plan.
+// The renderer talks to these commands through src/renderer/src/lib/tauriBridge.ts,
+// which mirrors the old Electron preload window.api surface exactly.
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::sync::Mutex;
+use tauri::Manager;
+
+pub struct DbState(pub Mutex<Connection>);
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn payload_str(payload: &Option<Value>, key: &str) -> Option<String> {
+    payload.as_ref()?.get(key)?.as_str().map(|s| s.to_string())
+}
+
+fn payload_i64(payload: &Option<Value>, key: &str, default: i64) -> i64 {
+    payload
+        .as_ref()
+        .and_then(|p| p.get(key))
+        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
+        .unwrap_or(default)
+}
+
+fn fts_query(raw: &str) -> String {
+    // Quote each term so user input can never break FTS5 syntax (no injection).
+    raw.split_whitespace()
+        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" OR ")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2: keychain secrets, sessions, auth, providers (parity with
+// src/main/storage/secrets.ts + src/main/providers/*)
+// ---------------------------------------------------------------------------
+
+const KEYRING_SERVICE: &str = "com.zenith.finance";
+const SESSION_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+
+fn keyring_entry(account: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, account).map_err(|e| e.to_string())
+}
+
+fn key_account(provider: &str, user_id: Option<&str>) -> String {
+    match user_id {
+        Some(u) => format!("{}:{}", u, provider),
+        None => provider.to_string(),
+    }
+}
+
+fn keychain_set(provider: &str, user_id: Option<&str>, secret: &str) -> Result<(), String> {
+    keyring_entry(&key_account(provider, user_id))?.set_password(secret).map_err(|e| e.to_string())
+}
+
+fn keychain_get(provider: &str, user_id: Option<&str>) -> Option<String> {
+    // User-scoped entry first, then the legacy global entry.
+    if let Some(u) = user_id {
+        if let Ok(e) = keyring_entry(&key_account(provider, Some(u))) {
+            if let Ok(v) = e.get_password() { return Some(v); }
+        }
+    }
+    keyring_entry(provider).ok()?.get_password().ok()
+}
+
+fn keychain_delete(provider: &str, user_id: Option<&str>) {
+    if let Some(u) = user_id {
+        if let Ok(e) = keyring_entry(&key_account(provider, Some(u))) { let _ = e.delete_credential(); }
+    }
+    if let Ok(e) = keyring_entry(provider) { let _ = e.delete_credential(); }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn db_setting(conn: &Connection, key: &str) -> Option<String> {
+    conn.query_row("SELECT value FROM settings WHERE key = ?1", params![key], |r| r.get(0)).optional().ok().flatten()
+}
+
+fn db_set_setting(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    ).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn clear_session(conn: &Connection) {
+    let _ = conn.execute(
+        "DELETE FROM settings WHERE key IN ('auth_session_token', 'auth_session_user_id', 'auth_session_created')",
+        [],
+    );
+}
+
+/// Returns the persisted session user id, enforcing the 24h TTL.
+fn session_user_id(conn: &Connection) -> Option<String> {
+    let token = db_setting(conn, "auth_session_token")?;
+    let user_id = db_setting(conn, "auth_session_user_id")?;
+    if token.is_empty() || user_id.is_empty() { return None; }
+    if let Some(created) = db_setting(conn, "auth_session_created") {
+        if let Ok(created_ms) = created.parse::<i64>() {
+            if now_ms() - created_ms > SESSION_TTL_MS {
+                clear_session(conn);
+                return None;
+            }
+        }
+    }
+    Some(user_id)
+}
+
+fn user_json_by_id(conn: &Connection, user_id: &str) -> Option<Value> {
+    let row = conn.query_row(
+        "SELECT id, username, display_name, created_at, last_login FROM users WHERE id = ?1",
+        params![user_id],
+        |row| Ok(json!({
+            "id": row.get::<_, String>(0)?,
+            "username": row.get::<_, String>(1)?,
+            "display_name": row.get::<_, String>(2)?,
+            "created_at": row.get::<_, String>(3)?,
+            "last_login": row.get::<_, Option<String>>(4)?,
+        })),
+    ).optional().ok().flatten();
+    row
+}
+
+fn session_user(conn: &Connection) -> Option<Value> {
+    user_json_by_id(conn, &session_user_id(conn)?)
+}
+
+fn hash_password(password: &str) -> Result<(String, String), String> {
+    use argon2::password_hash::SaltString;
+    use rand_core::OsRng;
+    use argon2::PasswordHasher;
+    let salt = SaltString::generate(&mut OsRng);
+    let hash = argon2::Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map_err(|e| e.to_string())?;
+    Ok((hash.to_string(), salt.as_str().to_string()))
+}
+
+fn verify_password(password: &str, stored_phc: &str) -> bool {
+    use argon2::password_hash::PasswordHash;
+    use argon2::PasswordVerifier;
+    match PasswordHash::new(stored_phc) {
+        Ok(parsed) => argon2::Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok(),
+        Err(_) => false,
+    }
+}
+
+// Brute-force lockout parity with secrets.ts: 5 failures -> 30s lockout.
+fn login_attempts() -> &'static Mutex<std::collections::HashMap<String, (u32, std::time::Instant)>> {
+    static ATTEMPTS: std::sync::OnceLock<Mutex<std::collections::HashMap<String, (u32, std::time::Instant)>>> = std::sync::OnceLock::new();
+    ATTEMPTS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn is_locked_out(username: &str) -> bool {
+    let key = username.to_lowercase();
+    let mut map = login_attempts().lock().unwrap();
+    match map.get(&key) {
+        Some(&(count, last)) if count >= 5 => {
+            if last.elapsed() < std::time::Duration::from_secs(30) { true } else { map.remove(&key); false }
+        }
+        _ => false,
+    }
+}
+
+fn record_failed_attempt(username: &str) {
+    let key = username.to_lowercase();
+    let mut map = login_attempts().lock().unwrap();
+    let e = map.entry(key).or_insert((0, std::time::Instant::now()));
+    e.0 += 1;
+    e.1 = std::time::Instant::now();
+}
+
+fn clear_attempts(username: &str) {
+    login_attempts().lock().unwrap().remove(&username.to_lowercase());
+}
+
+async fn fetch_model_ids(base_url: &str, api_key: &str) -> Result<Vec<String>, String> {
+    let base = base_url.trim_end_matches('/');
+    if base.is_empty() { return Err("Missing base URL".to_string()); }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut req = client.get(format!("{}/models", base));
+    if !api_key.is_empty() { req = req.bearer_auth(api_key); }
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() { return Err(format!("HTTP {}", resp.status().as_u16())); }
+    let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let items = body.get("data").or_else(|| body.get("models")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut ids = Vec::new();
+    for item in items {
+        if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+            ids.push(id.to_string());
+        } else if let Some(s) = item.as_str() {
+            ids.push(s.to_string());
+        }
+    }
+    Ok(ids)
+}
+
+fn provider_base_url(conn: &Connection, provider_id: &str) -> String {
+    match conn.query_row("SELECT base_url FROM providers WHERE id = ?1", params![provider_id], |r| r.get::<_, String>(0)).optional() {
+        Ok(Some(url)) if !url.is_empty() => return url,
+        _ => {}
+    }
+    SEED_PROVIDERS.iter().find(|(id, _, _, _)| *id == provider_id).map(|(_, _, u, _)| u.to_string()).unwrap_or_default()
+}
+
+fn not_ported(channel: &str) -> String {
+    format!("{} is not ported to the Tauri backend yet. See MIGRATION.md.", channel)
+}
+
+// ---------------------------------------------------------------------------
+// Database bootstrap (subset of src/main/storage/db.ts migrations, v1 core
+// plus the v2/v4/v8 shapes needed by Phase 1 commands; full migration
+// parity is tracked in MIGRATION.md).
+// ---------------------------------------------------------------------------
+
+const SEED_PROVIDERS: &[(&str, &str, &str, i64)] = &[
+    ("nim", "NVIDIA NIM", "https://integrate.api.nvidia.com/v1", 1),
+    ("openai", "OpenAI", "https://api.openai.com/v1", 1),
+    ("anthropic", "Anthropic", "https://api.anthropic.com/v1", 1),
+    ("google", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", 1),
+    ("groq", "Groq", "https://api.groq.com/openai/v1", 1),
+    ("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", 1),
+    ("mistral", "Mistral AI", "https://api.mistral.ai/v1", 1),
+    ("deepseek", "DeepSeek", "https://api.deepseek.com/v1", 1),
+    ("cohere", "Cohere", "https://api.cohere.com/compatibility/v1", 1),
+    ("ollama", "Ollama (Local)", "http://localhost:11434/v1", 0),
+    ("lmstudio", "LM Studio (Local)", "http://localhost:1234/v1", 0),
+    ("custom", "Custom OpenAI-Compatible", "", 1),
+];
+
+fn init_db(conn: &Connection) -> Result<(), String> {
+    conn.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
+    conn.pragma_update(None, "foreign_keys", "ON").map_err(|e| e.to_string())?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS conversations (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL DEFAULT 'New Conversation',
+            mode TEXT NOT NULL DEFAULT 'managed',
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            user_id TEXT
+        );
+        CREATE TABLE IF NOT EXISTS messages (
+            id TEXT PRIMARY KEY,
+            conversation_id TEXT NOT NULL,
+            role TEXT NOT NULL CHECK(role IN ('user','assistant','system','tool')),
+            content TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS sources (
+            id TEXT PRIMARY KEY,
+            message_id TEXT NOT NULL,
+            url TEXT NOT NULL,
+            title TEXT NOT NULL DEFAULT '',
+            excerpt TEXT NOT NULL DEFAULT '',
+            fetched_at TEXT NOT NULL DEFAULT (datetime('now')),
+            FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS tool_calls (
+            id TEXT PRIMARY KEY,
+            message_id TEXT NOT NULL,
+            tool_name TEXT NOT NULL,
+            input TEXT NOT NULL DEFAULT '{}',
+            output_summary TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS providers (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            base_url TEXT NOT NULL DEFAULT '',
+            api_key_encrypted TEXT NOT NULL DEFAULT '',
+            models TEXT NOT NULL DEFAULT '[]',
+            requires_api_key INTEGER NOT NULL DEFAULT 1,
+            user_id TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS memory (
+            id TEXT PRIMARY KEY,
+            conversation_id TEXT,
+            question TEXT NOT NULL,
+            conclusion TEXT NOT NULL DEFAULT '',
+            sources_used TEXT NOT NULL DEFAULT '[]',
+            credibility_score REAL NOT NULL DEFAULT 0.5,
+            user_feedback TEXT,
+            embedding BLOB,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            expires_at TEXT,
+            FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE SET NULL
+        );
+        CREATE TABLE IF NOT EXISTS uploaded_files (
+            id TEXT PRIMARY KEY,
+            conversation_id TEXT,
+            original_name TEXT NOT NULL,
+            mime_type TEXT NOT NULL DEFAULT 'text/plain',
+            size_bytes INTEGER NOT NULL DEFAULT 0,
+            content TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '',
+            user_id TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE SET NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_messages_conv_created ON messages(conversation_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations(updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_sources_message ON sources(message_id);
+        CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(content, content=messages, content_rowid=rowid);
+        CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
+            INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content);
+        END;
+        CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+            INSERT INTO messages_fts(messages_fts, rowid, content) VALUES('delete', old.rowid, old.content);
+        END;
+        CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
+            INSERT INTO messages_fts(messages_fts, rowid, content) VALUES('delete', old.rowid, old.content);
+            INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content);
+        END;
+        CREATE TABLE IF NOT EXISTS users (
+            id TEXT PRIMARY KEY,
+            username TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            salt TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            last_login TEXT
+        );
+        INSERT INTO messages_fts(messages_fts) VALUES('rebuild');",
+    )
+    .map_err(|e| e.to_string())?;
+
+    for (id, name, base_url, requires) in SEED_PROVIDERS {
+        conn.execute(
+            "INSERT OR IGNORE INTO providers (id, name, base_url, models, requires_api_key) VALUES (?1, ?2, ?3, '[]', ?4)",
+            params![id, name, base_url, requires],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn row_to_conversation(row: &rusqlite::Row) -> Result<Value, rusqlite::Error> {
+    Ok(json!({
+        "id": row.get::<_, String>(0)?,
+        "title": row.get::<_, String>(1)?,
+        "mode": row.get::<_, String>(2)?,
+        "created_at": row.get::<_, String>(3)?,
+        "updated_at": row.get::<_, String>(4)?,
+        "user_id": row.get::<_, Option<String>>(5)?,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1 commands: implemented
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+fn app_get_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
+fn settings_get_providers(state: tauri::State<'_, DbState>) -> Result<Value, String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare("SELECT id, name, base_url, api_key_encrypted, models, requires_api_key FROM providers ORDER BY CASE id WHEN 'nim' THEN 0 WHEN 'openai' THEN 1 WHEN 'anthropic' THEN 2 ELSE 3 END, name")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| {
+            let models_raw: String = row.get(4)?;
+            let models: Value = serde_json::from_str(&models_raw).unwrap_or_else(|_| json!([]));
+            let encrypted: String = row.get(3)?;
+            let requires: i64 = row.get(5)?;
+            Ok(json!({
+                "id": row.get::<_, String>(0)?,
+                "name": row.get::<_, String>(1)?,
+                "base_url": row.get::<_, String>(2)?,
+                "baseUrl": row.get::<_, String>(2)?,
+                "models": models,
+                "requires_api_key": requires != 0,
+                "requiresApiKey": requires != 0,
+                "has_key": !encrypted.is_empty(),
+                "hasKey": !encrypted.is_empty(),
+            }))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r.map_err(|e| e.to_string())?);
+    }
+    Ok(json!(out))
+}
+
+#[tauri::command]
+fn settings_save_key(state: tauri::State<'_, DbState>, payload: Option<Value>) -> Result<bool, String> {
+    let provider = payload_str(&payload, "provider").unwrap_or_default();
+    let key = payload_str(&payload, "key").unwrap_or_default();
+    if provider.is_empty() || key.is_empty() { return Ok(false); }
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let user_id = session_user_id(&conn);
+    match keychain_set(&provider, user_id.as_deref(), &key) {
+        Ok(()) => {
+            // Non-secret marker only; the secret itself lives in the OS keychain.
+            let _ = conn.execute(
+                "INSERT INTO providers (id, name, base_url, api_key_encrypted, models, requires_api_key) VALUES (?1, ?1, '', 'keyring:v1', '[]', 1) ON CONFLICT(id) DO UPDATE SET api_key_encrypted = 'keyring:v1'",
+                params![provider],
+            );
+            Ok(true)
+        }
+        Err(e) => { eprintln!("[Zenith][Tauri] keychain save failed for {}: {}", provider, e); Ok(false) }
+    }
+}
+
+#[tauri::command]
+fn settings_get_setting(state: tauri::State<'_, DbState>, payload: Option<Value>) -> Result<Option<String>, String> {
+    let raw_key = payload_str(&payload, "key").unwrap_or_default();
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let key = match session_user_id(&conn) { Some(u) => format!("user:{}:{}", u, raw_key), None => raw_key };
+    let v: Option<String> = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", params![key], |r| r.get(0))
+        .optional()
+        .map_err(|e| e.to_string())?;
+    Ok(v)
+}
+
+#[tauri::command]
+fn settings_set_setting(state: tauri::State<'_, DbState>, payload: Option<Value>) -> Result<bool, String> {
+    let raw_key = payload_str(&payload, "key").unwrap_or_default();
+    let value = payload_str(&payload, "value").unwrap_or_default();
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let key = match session_user_id(&conn) { Some(u) => format!("user:{}:{}", u, raw_key), None => raw_key };
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn settings_get_mode(state: tauri::State<'_, DbState>) -> Result<String, String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let key = match session_user_id(&conn) { Some(u) => format!("user:{}:accessMode", u), None => "accessMode".to_string() };
+    let v: Option<String> = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", params![key], |r| r.get(0))
+        .optional()
+        .map_err(|e| e.to_string())?;
+    Ok(v.unwrap_or_else(|| "managed".to_string()))
+}
+
+#[tauri::command]
+fn settings_set_mode(state: tauri::State<'_, DbState>, payload: Option<Value>) -> Result<bool, String> {
+    let mode = payload_str(&payload, "mode").unwrap_or_else(|| "managed".to_string());
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let key = match session_user_id(&conn) { Some(u) => format!("user:{}:accessMode", u), None => "accessMode".to_string() };
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, mode],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn settings_clear_all(state: tauri::State<'_, DbState>) -> Result<bool, String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let user_id = session_user_id(&conn);
+    for (provider, _, _, _) in SEED_PROVIDERS {
+        keychain_delete(provider, user_id.as_deref());
+    }
+    conn.execute_batch(
+        "DELETE FROM tool_calls; DELETE FROM sources; DELETE FROM messages;
+         DELETE FROM conversations; DELETE FROM memory; DELETE FROM uploaded_files;
+         UPDATE providers SET api_key_encrypted = '';",
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn history_list(state: tauri::State<'_, DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let limit = payload_i64(&payload, "limit", 50);
+    let offset = payload_i64(&payload, "offset", 0);
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare("SELECT id, title, mode, created_at, updated_at, user_id FROM conversations ORDER BY updated_at DESC LIMIT ?1 OFFSET ?2")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(params![limit, offset], row_to_conversation).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+    Ok(json!(out))
+}
+
+#[tauri::command]
+fn history_messages(state: tauri::State<'_, DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let conv_id = payload_str(&payload, "conversationId").unwrap_or_default();
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare("SELECT id, conversation_id, role, content, created_at FROM messages WHERE conversation_id = ?1 ORDER BY created_at ASC, rowid ASC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![conv_id], |row| {
+            Ok(json!({
+                "id": row.get::<_, String>(0)?,
+                "conversation_id": row.get::<_, String>(1)?,
+                "role": row.get::<_, String>(2)?,
+                "content": row.get::<_, String>(3)?,
+                "created_at": row.get::<_, String>(4)?,
+            }))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+    Ok(json!(out))
+}
+
+#[tauri::command]
+fn history_search(state: tauri::State<'_, DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let query = payload_str(&payload, "query").unwrap_or_default();
+    let fts = fts_query(&query);
+    if fts.is_empty() { return Ok(json!([])); }
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare("SELECT DISTINCT c.id, c.title, c.mode, c.created_at, c.updated_at, c.user_id FROM conversations c JOIN messages m ON m.conversation_id = c.id JOIN messages_fts f ON f.rowid = m.rowid WHERE messages_fts MATCH ?1 ORDER BY c.updated_at DESC LIMIT 20")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(params![fts], row_to_conversation).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+    Ok(json!(out))
+}
+
+#[tauri::command]
+fn history_delete(state: tauri::State<'_, DbState>, payload: Option<Value>) -> Result<bool, String> {
+    let id = payload_str(&payload, "id").unwrap_or_default();
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM conversations WHERE id = ?1", params![id]).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn history_stats(state: tauri::State<'_, DbState>) -> Result<Value, String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let count = |sql: &str| -> Result<i64, String> {
+        conn.query_row(sql, [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())
+    };
+    Ok(json!({
+        "conversations": count("SELECT COUNT(*) FROM conversations")?,
+        "messages": count("SELECT COUNT(*) FROM messages")?,
+        "sources": count("SELECT COUNT(*) FROM sources")?,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Stubs: every remaining Electron IPC channel (src/main/ipc/index.ts).
+// Each returns not_ported(<channel>) so the UI fails loudly per-feature
+// instead of silently. Port order is tracked in MIGRATION.md.
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Phase 2 auth commands (parity with src/main/storage/secrets.ts)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+fn auth_register(state: tauri::State<'_, DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let username = payload_str(&payload, "username").unwrap_or_default();
+    let password = payload_str(&payload, "password").unwrap_or_default();
+    let display_name = payload_str(&payload, "displayName").unwrap_or_default();
+    if username.chars().count() < 3 { return Ok(json!({"error": "Username must be at least 3 characters"})); }
+    if password.chars().count() < 8 { return Ok(json!({"error": "Password must be at least 8 characters"})); }
+    if !password.chars().any(|c| c.is_uppercase()) { return Ok(json!({"error": "Password must contain at least one uppercase letter"})); }
+    if !password.chars().any(|c| c.is_ascii_digit()) { return Ok(json!({"error": "Password must contain at least one number"})); }
+    if display_name.is_empty() { return Ok(json!({"error": "Display name is required"})); }
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let existing: Option<String> = conn.query_row("SELECT id FROM users WHERE username = ?1", params![username], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
+    if existing.is_some() { return Ok(json!({"error": "Username already exists"})); }
+    let (hash, salt) = hash_password(&password)?;
+    let id = uuid::Uuid::new_v4().to_string();
+    conn.execute("INSERT INTO users (id, username, password_hash, salt, display_name) VALUES (?1, ?2, ?3, ?4, ?5)", params![id, username, hash, salt, display_name]).map_err(|e| e.to_string())?;
+    Ok(json!({"user": user_json_by_id(&conn, &id)}))
+}
+
+#[tauri::command]
+fn auth_login(state: tauri::State<'_, DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let username = payload_str(&payload, "username").unwrap_or_default();
+    let password = payload_str(&payload, "password").unwrap_or_default();
+    let remember = payload.as_ref().and_then(|p| p.get("rememberMe")).and_then(|v| v.as_bool()).unwrap_or(false);
+    if is_locked_out(&username) {
+        return Ok(json!({"error": "Too many failed attempts. Please wait 30 seconds."}));
+    }
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let row = conn.query_row("SELECT id, password_hash FROM users WHERE username = ?1", params![username], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).optional().map_err(|e| e.to_string())?;
+    let (user_id, stored_hash) = match row {
+        Some(v) => v,
+        None => { record_failed_attempt(&username); return Ok(json!({"error": "Invalid username or password"})); }
+    };
+    if !verify_password(&password, &stored_hash) {
+        record_failed_attempt(&username);
+        return Ok(json!({"error": "Invalid username or password"}));
+    }
+    clear_attempts(&username);
+    conn.execute("UPDATE users SET last_login = datetime('now') WHERE id = ?1", params![user_id]).map_err(|e| e.to_string())?;
+    if remember {
+        let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+        db_set_setting(&conn, "auth_session_token", &token)?;
+        db_set_setting(&conn, "auth_session_user_id", &user_id)?;
+        db_set_setting(&conn, "auth_session_created", &now_ms().to_string())?;
+    }
+    Ok(json!({"user": user_json_by_id(&conn, &user_id)}))
+}
+
+#[tauri::command]
+fn auth_logout(state: tauri::State<'_, DbState>) -> Result<bool, String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    clear_session(&conn);
+    Ok(true)
+}
+
+#[tauri::command]
+fn auth_current_user(state: tauri::State<'_, DbState>) -> Result<Option<Value>, String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    Ok(session_user(&conn))
+}
+
+#[tauri::command]
+fn auth_check_session(state: tauri::State<'_, DbState>) -> Result<Option<Value>, String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    Ok(session_user(&conn))
+}
+
+#[tauri::command]
+fn auth_change_password(state: tauri::State<'_, DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let user_id = payload_str(&payload, "userId").unwrap_or_default();
+    let old_password = payload_str(&payload, "oldPassword").unwrap_or_default();
+    let new_password = payload_str(&payload, "newPassword").unwrap_or_default();
+    if new_password.chars().count() < 8 { return Ok(json!({"error": "New password must be at least 8 characters"})); }
+    if !new_password.chars().any(|c| c.is_uppercase()) { return Ok(json!({"error": "New password must contain at least one uppercase letter"})); }
+    if !new_password.chars().any(|c| c.is_ascii_digit()) { return Ok(json!({"error": "New password must contain at least one number"})); }
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let row = conn.query_row("SELECT password_hash FROM users WHERE id = ?1", params![user_id], |r| r.get::<_, String>(0)).optional().map_err(|e| e.to_string())?;
+    let stored = match row { Some(v) => v, None => return Ok(json!({"error": "User not found"})) };
+    if !verify_password(&old_password, &stored) { return Ok(json!({"error": "Current password is incorrect"})); }
+    let (hash, salt) = hash_password(&new_password)?;
+    conn.execute("UPDATE users SET password_hash = ?1, salt = ?2 WHERE id = ?3", params![hash, salt, user_id]).map_err(|e| e.to_string())?;
+    Ok(json!({"success": true}))
+}
+
+#[tauri::command]
+fn auth_update_display_name(state: tauri::State<'_, DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let user_id = payload_str(&payload, "userId").unwrap_or_default();
+    let display_name = payload_str(&payload, "displayName").unwrap_or_default();
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    conn.execute("UPDATE users SET display_name = ?1 WHERE id = ?2", params![display_name, user_id]).map_err(|e| e.to_string())?;
+    Ok(json!({"success": true}))
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2 provider commands (parity with src/main/providers/*)
+// ---------------------------------------------------------------------------
+
+async fn anthropic_validate(base_url: &str, api_key: &str) -> bool {
+    let client = match reqwest::Client::builder().timeout(std::time::Duration::from_secs(15)).build() {
+        Ok(c) => c, Err(_) => return false,
+    };
+    let resp = client
+        .post(format!("{}/messages", base_url.trim_end_matches('/')))
+        .header("x-api-key", api_key)
+        .header("anthropic-version", "2023-06-01")
+        .json(&json!({"model": "claude-3-5-haiku-20241022", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}))
+        .send().await;
+    matches!(resp, Ok(r) if r.status().is_success())
+}
+
+#[tauri::command]
+async fn settings_validate_key(state: tauri::State<'_, DbState>, payload: Option<Value>) -> Result<bool, String> {
+    let provider = payload_str(&payload, "provider").unwrap_or_default();
+    let key = payload_str(&payload, "key").unwrap_or_default();
+    if provider.is_empty() { return Ok(false); }
+    let base = {
+        let conn = state.0.lock().map_err(|e| e.to_string())?;
+        provider_base_url(&conn, &provider)
+    };
+    if provider == "anthropic" { return Ok(anthropic_validate(&base, &key).await); }
+    let ids = fetch_model_ids(&base, &key).await.unwrap_or_default();
+    Ok(!ids.is_empty())
+}
+
+#[tauri::command]
+async fn settings_get_models(state: tauri::State<'_, DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let provider = payload_str(&payload, "provider").unwrap_or_default();
+    if provider == "anthropic" {
+        let names = [
+            ("claude-fable-5", "Claude Fable 5"), ("claude-sonnet-5", "Claude Sonnet 5"),
+            ("claude-opus-4.8", "Claude Opus 4.8"), ("claude-opus-4.7", "Claude Opus 4.7"),
+            ("claude-sonnet-4.6", "Claude Sonnet 4.6"), ("claude-3-7-sonnet-20250219", "Claude 3.7 Sonnet"),
+            ("claude-3-5-haiku-20241022", "Claude 3.5 Haiku"),
+        ];
+        return Ok(json!(names.iter().map(|(id, name)| json!({"id": id, "name": name, "contextLength": 200000})).collect::<Vec<_>>()));
+    }
+    let (base, api_key) = {
+        let conn = state.0.lock().map_err(|e| e.to_string())?;
+        let base = provider_base_url(&conn, &provider);
+        let user_id = session_user_id(&conn);
+        let api_key = keychain_get(&provider, user_id.as_deref()).unwrap_or_default();
+        (base, api_key)
+    };
+    let ids = fetch_model_ids(&base, &api_key).await.unwrap_or_default();
+    Ok(json!(ids.iter().map(|id| json!({"id": id, "name": id, "description": ""})).collect::<Vec<_>>()))
+}
+
+#[tauri::command]
+async fn settings_test_connection(state: tauri::State<'_, DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let provider = payload_str(&payload, "provider").unwrap_or_default();
+    let base_override = payload_str(&payload, "baseUrl").unwrap_or_default();
+    let api_key = payload_str(&payload, "apiKey").unwrap_or_default();
+    let base = if !base_override.is_empty() {
+        base_override
+    } else {
+        let conn = state.0.lock().map_err(|e| e.to_string())?;
+        provider_base_url(&conn, &provider)
+    };
+    let success = if provider == "anthropic" {
+        anthropic_validate(&base, &api_key).await
+    } else {
+        !fetch_model_ids(&base, &api_key).await.unwrap_or_default().is_empty()
+    };
+    let error: Value = if success { Value::Null } else { json!("Invalid API key") };
+    Ok(json!({"success": success, "error": error}))
+}
+
+#[tauri::command]
+async fn settings_fetch_remote_models(payload: Option<Value>) -> Result<Value, String> {
+    let base = payload_str(&payload, "baseUrl").unwrap_or_default();
+    let api_key = payload_str(&payload, "apiKey").unwrap_or_default();
+    match fetch_model_ids(&base, &api_key).await {
+        Ok(ids) => Ok(json!({"models": ids, "error": Value::Null})),
+        Err(e) => Ok(json!({"models": [], "error": e})),
+    }
+}
+
+macro_rules! stub {
+    ($name:ident, $channel:literal) => {
+        #[tauri::command]
+        async fn $name(_payload: Option<Value>) -> Result<Value, String> {
+            Err(not_ported($channel))
+        }
+    };
+}
+
+stub!(chat_send, "chat:send");
+stub!(agent_run, "agent:run");
+stub!(agent_get_agents, "agent:getAgents");
+stub!(agent_create_agent, "agent:createAgent");
+stub!(agent_update_agent, "agent:updateAgent");
+stub!(agent_delete_agent, "agent:deleteAgent");
+stub!(agent_set_active_agent, "agent:setActiveAgent");
+stub!(agent_history, "agent:history");
+stub!(agent_clear_history, "agent:clearHistory");
+stub!(agent_strategy_loop, "agent:strategyLoop");
+stub!(news_get_graph, "news:getGraph");
+stub!(news_explain_node, "news:explainNode");
+stub!(files_upload, "files:upload");
+stub!(files_list, "files:list");
+stub!(files_get, "files:get");
+stub!(files_delete, "files:delete");
+stub!(portfolio_add_holding, "portfolio:addHolding");
+stub!(portfolio_get_holdings, "portfolio:getHoldings");
+stub!(portfolio_update_holding, "portfolio:updateHolding");
+stub!(portfolio_remove_holding, "portfolio:removeHolding");
+stub!(portfolio_add_transaction, "portfolio:addTransaction");
+stub!(portfolio_get_transactions, "portfolio:getTransactions");
+stub!(portfolio_fetch_prices, "portfolio:fetchPrices");
+stub!(portfolio_import_csv, "portfolio:importCsv");
+stub!(portfolio_resolve_ticker, "portfolio:resolveTicker");
+stub!(portfolio_resolve_asset, "portfolio:resolveAsset");
+stub!(portfolio_get_exchange_rates, "portfolio:getExchangeRates");
+stub!(benchmark_get_questions, "benchmark:getQuestions");
+stub!(benchmark_get_runs, "benchmark:getRuns");
+stub!(benchmark_save_run, "benchmark:saveRun");
+stub!(benchmark_run_question, "benchmark:runQuestion");
+stub!(market_quote, "market:quote");
+stub!(market_quotes, "market:quotes");
+stub!(market_chart, "market:chart");
+stub!(market_search, "market:search");
+stub!(market_indices, "market:indices");
+stub!(market_crypto, "market:crypto");
+stub!(market_crypto_chart, "market:cryptoChart");
+stub!(market_currencies, "market:currencies");
+stub!(market_stock_quote, "market:stockQuote");
+stub!(market_stock_detail, "market:stockDetail");
+stub!(market_stock_detail_enhanced, "market:stockDetailEnhanced");
+stub!(market_stock_news, "market:stockNews");
+stub!(market_coin_detail, "market:coinDetail");
+stub!(market_coin_chart, "market:coinChart");
+stub!(market_ai_search, "market:aiSearch");
+stub!(options_chain, "options:chain");
+stub!(options_price, "options:price");
+stub!(options_payoff, "options:payoff");
+stub!(alerts_list, "alerts:list");
+stub!(alerts_create, "alerts:create");
+stub!(alerts_delete, "alerts:delete");
+stub!(alerts_toggle, "alerts:toggle");
+stub!(alerts_check, "alerts:check");
+stub!(backtest_run, "backtest:run");
+stub!(backtest_run_portfolio, "backtest:runPortfolio");
+stub!(backtest_save, "backtest:save");
+stub!(backtest_get_saved, "backtest:getSaved");
+stub!(backtest_delete_saved, "backtest:deleteSaved");
+stub!(backtest_summarize, "backtest:summarize");
+stub!(backtest_optimize, "backtest:optimize");
+stub!(backtest_walkforward, "backtest:walkforward");
+stub!(backtest_analyze, "backtest:analyze");
+
+// ---------------------------------------------------------------------------
+// App bootstrap
+// ---------------------------------------------------------------------------
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&data_dir)?;
+            let db_path = data_dir.join("zenith.db");
+            let conn = Connection::open(&db_path)?;
+            init_db(&conn)?;
+            app.manage(DbState(Mutex::new(conn)));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            app_get_version,
+            settings_get_providers,
+            settings_save_key,
+            settings_get_setting,
+            settings_set_setting,
+            settings_get_mode,
+            settings_set_mode,
+            settings_clear_all,
+            settings_validate_key,
+            settings_get_models,
+            settings_test_connection,
+            settings_fetch_remote_models,
+            history_list,
+            history_messages,
+            history_search,
+            history_delete,
+            history_stats,
+            chat_send,
+            agent_run,
+            agent_get_agents,
+            agent_create_agent,
+            agent_update_agent,
+            agent_delete_agent,
+            agent_set_active_agent,
+            agent_history,
+            agent_clear_history,
+            agent_strategy_loop,
+            news_get_graph,
+            news_explain_node,
+            files_upload,
+            files_list,
+            files_get,
+            files_delete,
+            auth_register,
+            auth_login,
+            auth_logout,
+            auth_current_user,
+            auth_check_session,
+            auth_change_password,
+            auth_update_display_name,
+            portfolio_add_holding,
+            portfolio_get_holdings,
+            portfolio_update_holding,
+            portfolio_remove_holding,
+            portfolio_add_transaction,
+            portfolio_get_transactions,
+            portfolio_fetch_prices,
+            portfolio_import_csv,
+            portfolio_resolve_ticker,
+            portfolio_resolve_asset,
+            portfolio_get_exchange_rates,
+            benchmark_get_questions,
+            benchmark_get_runs,
+            benchmark_save_run,
+            benchmark_run_question,
+            market_quote,
+            market_quotes,
+            market_chart,
+            market_search,
+            market_indices,
+            market_crypto,
+            market_crypto_chart,
+            market_currencies,
+            market_stock_quote,
+            market_stock_detail,
+            market_stock_detail_enhanced,
+            market_stock_news,
+            market_coin_detail,
+            market_coin_chart,
+            market_ai_search,
+            options_chain,
+            options_price,
+            options_payoff,
+            alerts_list,
+            alerts_create,
+            alerts_delete,
+            alerts_toggle,
+            alerts_check,
+            backtest_run,
+            backtest_run_portfolio,
+            backtest_save,
+            backtest_get_saved,
+            backtest_delete_saved,
+            backtest_summarize,
+            backtest_optimize,
+            backtest_walkforward,
+            backtest_analyze,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Zenith Finance (Tauri)");
+}

@@ -1,0 +1,25 @@
+[package]
+name = "zenith-finance"
+version = "0.1.0"
+description = "Zenith Finance - Tauri desktop AI agent for finance research"
+authors = ["Zenith Finance"]
+edition = "2021"
+
+[lib]
+name = "zenith_finance_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+tauri-plugin-opener = "2"
+keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
+argon2 = "0.5"
+rand_core = { version = "0.6", features = ["getrandom"] }
+reqwest = { version = "0.12", features = ["json"] }
+uuid = { version = "1", features = ["v4"] }

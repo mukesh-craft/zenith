@@ -194,9 +194,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   checkSessionAction: async () => {
     if (!window.api) return
-    const user = await window.api.checkSession()
-    if (user) {
-      set({ currentUser: user, isAuthenticated: true })
+    try {
+      const user = await window.api.checkSession()
+      if (user) {
+        set({ currentUser: user, isAuthenticated: true })
+      }
+    } catch (err) {
+      console.error('checkSession failed:', err)
     }
   },
 

@@ -22,7 +22,7 @@ const Alerts = lazy(() => import('./pages/Alerts'))
 
 function LoadingSpinner() {
   return (
-    <div className="min-h-screen bg-ink flex items-center justify-center">
+    <div className="min-h-screen bg-ink flex items-center justify-center" role="status" aria-label="Loading">
       <div className="flex flex-col items-center gap-3">
         <div className="w-10 h-10 border-2 border-brass/30 border-t-brass rounded-full animate-spin" />
         <span className="text-[13px] text-fog font-body">Loading...</span>

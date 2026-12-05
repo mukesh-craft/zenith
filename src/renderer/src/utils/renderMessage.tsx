@@ -1,5 +1,10 @@
-import React from 'react'
-import { InteractiveChart } from '@/components/InteractiveChart'
+import React, { lazy, Suspense } from 'react'
+import { escapeHtml, isSafeHttpUrl } from './safeHtml'
+
+// Loaded on demand: chart.js only ships when an answer actually contains a chart.
+const InteractiveChart = lazy(() =>
+  import('@/components/InteractiveChart').then((m) => ({ default: m.InteractiveChart }))
+)
 
 interface Block {
   type: 'paragraph' | 'table' | 'blank' | 'code' | 'list' | 'heading' | 'svg' | 'chart' | 'math'
@@ -144,7 +149,8 @@ function parseTableRow(line: string): string[] {
 
 function renderMathBlock(expr: string, key: string): React.ReactNode {
   // Clean the expression
-  let cleanExpr = expr.replace(/^\${1,2}/g, '').replace(/\${1,2}$/g, '').trim()
+  // Escape first: only markup we generate ourselves (<strong>) may reach innerHTML.
+  let cleanExpr = escapeHtml(expr).replace(/^\${1,2}/g, '').replace(/\${1,2}$/g, '').trim()
   
   // Convert LaTeX to readable text
   cleanExpr = cleanExpr
@@ -273,7 +279,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
         remaining = remaining.slice(earliest + matchData[0].length)
         break
       case 'math-inline': {
-        let inlineExpr = matchData[1]
+        let inlineExpr = escapeHtml(matchData[1])
           .replace(/\\text\{([^}]+)\}/g, '$1')
           .replace(/\\mathbf\{([^}]+)\}/g, '<strong>$1</strong>')
           .replace(/\\times/g, '×')
@@ -310,15 +316,19 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
         break
       case 'link':
         parts.push(
-          <a
-            key={`${keyPrefix}-l-${keyIdx++}`}
-            href={matchData[2]}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-primary hover:text-primary/80 underline underline-offset-2 transition-colors"
-          >
-            {matchData[1]}
-          </a>
+          isSafeHttpUrl(matchData[2]) ? (
+            <a
+              key={`${keyPrefix}-l-${keyIdx++}`}
+              href={matchData[2]}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-primary hover:text-primary/80 underline underline-offset-2 transition-colors"
+            >
+              {matchData[1]}
+            </a>
+          ) : (
+            <span key={`${keyPrefix}-l-${keyIdx++}`} className="text-on-surface">{matchData[1]}</span>
+          )
         )
         remaining = remaining.slice(earliest + matchData[0].length)
         break
@@ -425,12 +435,14 @@ function renderBlocks(content: string): React.ReactNode[] {
       case 'svg':
         return (
           <div key={idx} className="my-3 flex justify-center">
-            <div dangerouslySetInnerHTML={{ __html: block.content || '' }} className="max-w-full overflow-x-auto" />
+            <pre className="max-w-full overflow-x-auto text-[11px] text-on-surface-variant">{block.content || ''}</pre>
           </div>
         )
       case 'chart':
         return block.chartData ? (
-          <InteractiveChart key={idx} data={block.chartData as any} />
+          <Suspense key={idx} fallback={<div className="py-6 text-center text-sm text-on-surface-variant">Loading chart…</div>}>
+            <InteractiveChart data={block.chartData as any} />
+          </Suspense>
         ) : null
       case 'math':
         return renderMathBlock(block.content || '', `math-${idx}`)

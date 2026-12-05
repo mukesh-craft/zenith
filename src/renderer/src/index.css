@@ -149,7 +149,6 @@ body {
 
 *, *::before, *::after {
   box-shadow: none !important;
-  outline: none !important;
 }
 
 input:focus, textarea:focus, select:focus, button:focus {
@@ -158,7 +157,17 @@ input:focus, textarea:focus, select:focus, button:focus {
   ring: none !important;
 }
 
+/* Keyboard focus must stay visible (WCAG 2.4.7): brass ring on :focus-visible only. */
 *:focus-visible {
-  outline: none !important;
-  box-shadow: none !important;
+  outline: 2px solid #C7A24A !important;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

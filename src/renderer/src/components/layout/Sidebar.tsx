@@ -32,6 +32,10 @@ export default function Sidebar() {
       style={{ width: hovered ? SIDEBAR_W : EDGE }}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
+      onFocus={() => setHovered(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) setHovered(false)
+      }}
     >
       <aside
         className="h-screen bg-sidebar-gradient border-r border-hairline flex flex-col items-center overflow-hidden"
@@ -44,7 +48,7 @@ export default function Sidebar() {
         <div className="w-full h-screen flex flex-col items-center py-4">
           {/* Brand — logo only */}
           <div className="mb-6 flex items-center justify-center">
-            <img src="/logo.jpeg" alt="Z" className="w-9 h-9 rounded-lg object-cover" />
+            <img src="/logo.jpeg" alt="Zenith Finance" className="w-9 h-9 rounded-lg object-cover" />
           </div>
 
           {/* Main Navigation — icons only */}
@@ -56,6 +60,8 @@ export default function Sidebar() {
                   key={item.id}
                   onClick={() => handleNav(item.id)}
                   title={item.label}
+                  aria-label={item.label}
+                  aria-current={isActive ? 'page' : undefined}
                   className={`
                     w-11 h-11 flex items-center justify-center rounded-[6px] transition-colors duration-150
                     ${isActive
@@ -64,7 +70,7 @@ export default function Sidebar() {
                     }
                   `}
                 >
-                  <span className="material-symbols-outlined" style={{ fontSize: 20 }}>{item.icon}</span>
+                  <span className="material-symbols-outlined" style={{ fontSize: 20 }} aria-hidden="true">{item.icon}</span>
                 </button>
               )
             })}
@@ -75,16 +81,19 @@ export default function Sidebar() {
             <button
               onClick={() => handleNav('support')}
               title="Support"
+              aria-label="Support"
+              aria-current={currentPage === 'support' ? 'page' : undefined}
               className="w-11 h-11 flex items-center justify-center rounded-[6px] text-fog hover:bg-white/[0.04] transition-colors duration-150"
             >
-              <span className="material-symbols-outlined" style={{ fontSize: 20 }}>help</span>
+              <span className="material-symbols-outlined" style={{ fontSize: 20 }} aria-hidden="true">help</span>
             </button>
             <button
               onClick={logoutAction}
               title="Log Out"
+              aria-label="Log Out"
               className="w-11 h-11 flex items-center justify-center rounded-[6px] text-fog hover:bg-white/[0.04] hover:text-loss transition-colors duration-150"
             >
-              <span className="material-symbols-outlined" style={{ fontSize: 20 }}>logout</span>
+              <span className="material-symbols-outlined" style={{ fontSize: 20 }} aria-hidden="true">logout</span>
             </button>
           </div>
         </div>

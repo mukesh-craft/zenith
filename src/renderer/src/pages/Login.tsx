@@ -14,7 +14,9 @@ export default function Login() {
   const [checkingSession, setCheckingSession] = useState(true)
 
   useEffect(() => {
-    checkSessionAction().then(() => setCheckingSession(false))
+    checkSessionAction()
+      .catch(() => {})
+      .finally(() => setCheckingSession(false))
   }, [])
 
   const handleSubmit = async (e: React.FormEvent) => {
