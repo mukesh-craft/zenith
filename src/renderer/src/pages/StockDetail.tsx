@@ -276,9 +276,6 @@ export default function StockDetail() {
         </div>
         <div className="text-right">
           <div className="text-[28px] text-ivory font-display font-bold tabular-nums">{displaySym}{fmt(price)}</div>
-          <div className={`text-[14px] font-body tabular-nums ${change != null && change >= 0 ? 'text-gain' : 'text-loss'}`}>
-            {change != null && change >= 0 ? '+' : ''}{fmt(change)} ({changePercent != null && changePercent >= 0 ? '+' : ''}{fmt(changePercent)}%)
-          </div>
         </div>
       </div>
 

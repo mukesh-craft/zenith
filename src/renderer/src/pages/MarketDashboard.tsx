@@ -494,9 +494,6 @@ export default function MarketDashboard() {
                   </button>
                   <div className="text-right">
                     <div className="text-[22px] text-ivory font-display font-bold tabular-nums">{formatPrice(selectedQuote.price, chartCurrency)}</div>
-                    <div className={`text-[13px] font-body tabular-nums ${selectedQuote.change >= 0 ? 'text-gain' : 'text-loss'}`}>
-                      {formatChange(selectedQuote.change)} ({selectedQuote.changePercent >= 0 ? '+' : ''}{selectedQuote.changePercent.toFixed(2)}%)
-                    </div>
                   </div>
                 </div>
               </div>
