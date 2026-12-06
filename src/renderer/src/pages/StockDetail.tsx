@@ -167,7 +167,7 @@ export default function StockDetail() {
     }
     if (!chartVals.length) return null
     const firstPt: any = chartData.find((d: any) => Number.isFinite(Number(isCrypto ? d.price : d.close)))
-    const base = Number(firstPt?.open ?? (isCrypto ? firstPt?.price : firstPt?.close))
+    const base = Number(firstPt?.prevClose ?? firstPt?.open ?? (isCrypto ? firstPt?.price : firstPt?.close))
     const last = chartVals[chartVals.length - 1]
     if (!base) return null
     return { points: last - base, pct: (last / base - 1) * 100 }

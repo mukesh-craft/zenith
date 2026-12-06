@@ -396,7 +396,7 @@ export default function MarketDashboard() {
       return { points: selectedQuote.change, pct: selectedQuote.changePercent }
     }
     const first = enhancedData[0] as any
-    const base = Number(first?.open ?? first?.close)
+    const base = Number(first?.prevClose ?? first?.open ?? first?.close)
     const last = enhancedData[enhancedData.length - 1]?.close
     if (!base || last == null) return null
     return { points: last - base, pct: (last / base - 1) * 100 }

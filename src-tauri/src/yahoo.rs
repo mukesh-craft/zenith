@@ -317,17 +317,27 @@ pub(crate) async fn get_chart(symbol: &str, range: &str, interval: &str) -> Vec<
         quote.and_then(|q| q.get(k)).and_then(|v| v.as_array()).map(|a| a.iter().map(|x| x.as_f64()).collect()).unwrap_or_default()
     };
     let (opens, highs, lows, closes, vols) = (arr("open"), arr("high"), arr("low"), arr("close"), arr("volume"));
+    let chart_prev_close = result.get("meta").and_then(|m| get_f(m, "chartPreviousClose"));
     let mut points = Vec::new();
     for (i, ts) in timestamps.iter().enumerate() {
         if let Some(Some(c)) = closes.get(i) {
-            points.push(json!({
+            let mut point = json!({
                 "timestamp": ts * 1000,
                 "open": opens.get(i).and_then(|x| *x).unwrap_or(*c),
                 "high": highs.get(i).and_then(|x| *x).unwrap_or(*c),
                 "low": lows.get(i).and_then(|x| *x).unwrap_or(*c),
                 "close": c,
                 "volume": vols.get(i).and_then(|x| *x).unwrap_or(0.0),
-            }));
+            });
+            // First point carries the pre-window close so UIs can compute
+            // exact period change vs the close before the visible range
+            // (Google Finance convention), instead of first-bar open/close.
+            if points.is_empty() {
+                if let Some(pc) = chart_prev_close {
+                    point["prevClose"] = json!(pc);
+                }
+            }
+            points.push(point);
         }
     }
     if points.is_empty() {
@@ -462,7 +472,24 @@ pub(crate) async fn get_stock_detail(symbol: &str) -> Option<Value> {
     let result = data.get("chart")?.get("result")?.get(0)?;
     let meta = result.get("meta")?;
     let price = get_f(meta, "regularMarketPrice").unwrap_or(0.0);
-    let prev_close = get_f(meta, "regularMarketPreviousClose").or_else(|| get_f(meta, "chartPreviousClose")).or_else(|| get_f(meta, "previousClose")).unwrap_or(0.0);
+    // Previous close = last completed daily bar before today's bar.
+    // (meta.chartPreviousClose is the close before the whole 5d window —
+    // using it made day change read ~0.00 for ^GSPC: 7297.07 - 7297.49.)
+    let closes_arr: Vec<f64> = result
+        .get("indicators")
+        .and_then(|i| i.get("quote"))
+        .and_then(|q| q.get(0))
+        .and_then(|q| q.get("close"))
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_f64()).filter(|c| *c > 0.0).collect())
+        .unwrap_or_default();
+    let mut prev_close = if closes_arr.len() >= 2 { closes_arr[closes_arr.len() - 2] } else { 0.0 };
+    if prev_close <= 0.0 {
+        prev_close = get_f(meta, "regularMarketPreviousClose")
+            .or_else(|| get_f(meta, "previousClose"))
+            .or_else(|| get_f(meta, "chartPreviousClose"))
+            .unwrap_or(0.0);
+    }
     let change = price - prev_close;
     let change_pct = if prev_close > 0.0 { change / prev_close * 100.0 } else { 0.0 };
 
