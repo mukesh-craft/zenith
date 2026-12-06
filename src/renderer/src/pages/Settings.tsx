@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useChatStore } from '@/state/useChatStore'
+import { isFreeModel, modelMatches } from '@/utils/modelSearch'
 
 export default function Settings() {
   const {
@@ -40,6 +41,8 @@ export default function Settings() {
   const [brokerMsg, setBrokerMsg] = useState('')
   const [brokerError, setBrokerError] = useState('')
   const [skills, setSkills] = useState<any[]>([])
+  const [modelQueryText, setModelQueryText] = useState('')
+  const [showModelList, setShowModelList] = useState(false)
   const [localOnly, setLocalOnly] = useState(false)
 
   const refreshBrokerStatus = async () => {
@@ -56,6 +59,7 @@ export default function Settings() {
     } catch {}
   }
   useEffect(() => { window.api?.memoryListSkills?.().then((s: any) => setSkills(Array.isArray(s) ? s : [])).catch(() => {}) }, [])
+  useEffect(() => { setModelQueryText(currentProvider?.models?.includes(selectedModel) ? selectedModel : '') }, [selectedProviderId])
 
   const currentProvider = customProviders.find((p) => p.id === selectedProviderId)
 
@@ -244,18 +248,32 @@ export default function Settings() {
           )}
 
           {currentProvider.models.length > 0 && (
-            <div className="mb-4">
+            <div className="mb-4 relative">
               <label className="block text-[13px] text-fog font-body mb-1.5">Select Model</label>
-              <select
-                value={currentProvider.models.includes(selectedModel) ? selectedModel : ''}
-                onChange={(e) => setSelectedModel(e.target.value)}
+              <input
+                value={modelQueryText}
+                onChange={(e) => { setModelQueryText(e.target.value); setShowModelList(true) }}
+                onFocus={() => setShowModelList(true)}
+                onBlur={() => setTimeout(() => setShowModelList(false), 150)}
+                placeholder="Search models — try free"
                 className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory font-body focus:border-brass focus:outline-none"
-              >
-                {!currentProvider.models.includes(selectedModel) && <option value="" disabled>Select a model...</option>}
-                {currentProvider.models.map((m) => <option key={m} value={m}>{m}</option>)}
-              </select>
+              />
+              {showModelList && (
+                <div className="mac-menu-popover absolute left-0 right-0 top-full z-50 mt-1 max-h-56 overflow-y-auto p-1">
+                  {currentProvider.models.filter((m: string) => modelMatches(modelQueryText, m)).map((m: string) => (
+                    <button key={m} onMouseDown={(e) => { e.preventDefault(); setSelectedModel(m); setModelQueryText(m); setShowModelList(false) }} className="mac-menu-item">
+                      <span className="flex-1 truncate text-left">{m}</span>
+                      {isFreeModel(m) && <span className="text-[9px] font-body px-1.5 py-px rounded-full bg-gain/15 text-gain border border-gain/30 shrink-0">FREE</span>}
+                    </button>
+                  ))}
+                  {currentProvider.models.filter((m: string) => modelMatches(modelQueryText, m)).length === 0 && (
+                    <p className="px-3 py-2 text-[12px] text-fog font-body">No models match your search.</p>
+                  )}
+                </div>
+              )}
             </div>
           )}
+
 
           <div className="mb-4">
             <label className="block text-[13px] text-fog font-body mb-1.5">

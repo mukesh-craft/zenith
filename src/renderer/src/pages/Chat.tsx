@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { useChatStore } from '@/state/useChatStore'
+import { isFreeModel, modelMatches } from '@/utils/modelSearch'
 import { RenderMessage } from '@/utils/renderMessage'
 
 const PHASE_LABELS: Record<string, { text: string; icon: string; color: string }> = {
@@ -317,6 +318,8 @@ export default function Chat() {
   const [keyBusy, setKeyBusy] = useState(false)
   const [keyError, setKeyError] = useState('')
   const [liveModels, setLiveModels] = useState<string[]>([])
+  const [liveModelObjs, setLiveModelObjs] = useState<any[]>([])
+  const [modelQuery, setModelQuery] = useState('')
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -374,12 +377,13 @@ export default function Chat() {
   }, [showModelMenu, showProviderMenu, keyEntryProvider])
 
   useEffect(() => {
+    if (showModelMenu) setModelQuery('')
     if (!showModelMenu || !selectedProviderId) return
     let cancelled = false
     window.api?.getModels?.(selectedProviderId).then((ms: any) => {
       if (cancelled) return
       const ids = (ms || []).map((m: any) => (typeof m === 'string' ? m : m.id)).filter(Boolean)
-      if (ids.length) { setLiveModels(ids); loadProviders?.() }
+      if (ids.length) { setLiveModels(ids); setLiveModelObjs(Array.isArray(ms) ? ms : []); loadProviders?.() }
     }).catch(() => {})
     return () => { cancelled = true }
   }, [showModelMenu, selectedProviderId])
@@ -387,6 +391,7 @@ export default function Chat() {
   const chooseProvider = useCallback(async (p: any) => {
     setSelectedProvider?.(p.id)
     setLiveModels(p.models || [])
+    setLiveModelObjs([])
     setInput('')
     if (textareaRef.current) textareaRef.current.style.height = 'auto'
     setShowProviderMenu(false)
@@ -412,12 +417,15 @@ export default function Chat() {
       }
       loadProviders?.()
       let ids: string[] = []
+      let modelObjs: any[] = []
       try {
         const ms = await window.api?.getModels?.(prov.id)
+        modelObjs = Array.isArray(ms) ? ms : []
         ids = (ms || []).map((m: any) => (typeof m === 'string' ? m : m.id)).filter(Boolean)
       } catch {}
       if (ids.length > 0) {
         setLiveModels(ids)
+        setLiveModelObjs(modelObjs)
         setKeyInput('')
         setKeyEntryProvider(null)
         setShowModelMenu(true)
@@ -676,8 +684,17 @@ export default function Chat() {
                       {showModelMenu && (
                         <div className="mac-menu-popover absolute bottom-full left-0 z-50 mb-2 max-h-[320px] w-72 overflow-y-auto" role="menu" aria-label="Select model">
                           <p className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-ash">{activeProvider?.name || selectedProviderId}</p>
+                          <div className="px-2 pb-1.5 sticky top-0 z-10" style={{ backgroundColor: 'rgba(40,40,42,0.97)' }}>
+                            <input value={modelQuery} onChange={(e) => setModelQuery(e.target.value)} placeholder="Search models — try free" className="w-full h-[28px] rounded-md border border-white/[0.12] bg-white/[0.06] px-2.5 text-[12px] text-ivory font-body outline-none focus:border-brass/60" />
+                          </div>
                           {(() => {
-                            const models: string[] = liveModels.length ? liveModels : (activeProvider?.models || [])
+                            const allModels: string[] = liveModels.length ? liveModels : (activeProvider?.models || [])
+                            const models: string[] = allModels.filter((id) => modelMatches(modelQuery, liveModelObjs.find((o: any) => o.id === id) || id))
+                            if (modelQuery.trim() && models.length === 0) {
+                              return (
+                                <div className="px-3 py-2 text-[12px] text-fog font-body">No models match your search.</div>
+                              )
+                            }
                             if (models.length === 0) {
                               return (
                                 <div className="px-3 py-2">
@@ -702,6 +719,7 @@ export default function Chat() {
                                 >
                                   <span className="w-4 shrink-0 text-accent" aria-hidden="true">{active && <span className="material-symbols-outlined text-[15px]">check</span>}</span>
                                   <span className="truncate">{m}</span>
+                                  {isFreeModel(liveModelObjs.find((o: any) => o.id === m) || m) && <span className="ml-2 text-[9px] font-body px-1.5 py-px rounded-full bg-gain/15 text-gain border border-gain/30 shrink-0">FREE</span>}
                                 </button>
                               )
                             })

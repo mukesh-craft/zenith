@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react'
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar, Cell } from 'recharts'
 import { RenderMessage } from '@/utils/renderMessage'
+import { isFreeModel, modelMatches } from '@/utils/modelSearch'
 
 
 interface Question {
@@ -122,6 +123,9 @@ export default function Benchmark() {
   const [state, setState] = useState<BenchmarkState>({ running: false, progress: 0, currentQuestion: '', currentIndex: 0, results: [] })
   const [selectedProvider, setSelectedProvider] = useState('')
   const [selectedModel, setSelectedModel] = useState('')
+  const [liveModelObjs, setLiveModelObjs] = useState<any[]>([])
+  const [modelQueryText, setModelQueryText] = useState('')
+  const [showModelList, setShowModelList] = useState(false)
   const [providers, setProviders] = useState<any[]>([])
   const [showResults, setShowResults] = useState(false)
   const [lastRunResult, setLastRunResult] = useState<any>(null)
@@ -150,6 +154,7 @@ export default function Benchmark() {
     window.api?.getModels?.(selectedProvider).then((ms: any) => {
       if (cancelled) return
       const ids = (ms || []).map((m: any) => (typeof m === 'string' ? m : m.id)).filter(Boolean)
+      setLiveModelObjs(Array.isArray(ms) ? ms : [])
       if (ids.length) setProviders(prev => prev.map(p => p.id === selectedProvider ? { ...p, models: ids } : p))
     }).catch(() => {})
     return () => { cancelled = true }
@@ -157,6 +162,8 @@ export default function Benchmark() {
 
   const providerModels: string[] = providers.find((p: any) => p.id === selectedProvider)?.models || []
   const effectiveModel = providerModels.includes(selectedModel) ? selectedModel : (providerModels[0] || selectedModel)
+  const modelOptions: any[] = liveModelObjs.length ? liveModelObjs : providerModels.map((id) => ({ id }))
+  useEffect(() => { setModelQueryText(effectiveModel || '') }, [effectiveModel])
 
   const categories = [...new Set(questions.map(q => q.category))]
   const filteredQuestions = questions.filter(q => {
@@ -334,11 +341,22 @@ export default function Benchmark() {
           </div>
           <div>
             <label className="text-[12px] text-ash font-body block mb-1">Model</label>
-            <select value={effectiveModel} onChange={e => { setSelectedModel(e.target.value); window.api?.setSetting('selectedModel', e.target.value).catch(() => {}) }} disabled={providerModels.length === 0} className="w-full bg-ink border border-hairline rounded px-3 pr-9 py-2 text-[13px] text-ivory font-body disabled:opacity-50">
-              {providerModels.length === 0 ? (
-                <option value="">No models loaded — save this provider's API key in Settings</option>
-              ) : providerModels.map(m => (<option key={m} value={m}>{m}</option>))}
-            </select>
+            <div className="relative">
+              <input value={modelQueryText} onChange={(e) => { setModelQueryText(e.target.value); setShowModelList(true) }} onFocus={() => setShowModelList(true)} onBlur={() => setTimeout(() => setShowModelList(false), 150)} disabled={providerModels.length === 0} placeholder={providerModels.length === 0 ? "No models loaded — save this provider's API key in Settings" : 'Search models — try free'} className="w-full bg-ink border border-hairline rounded px-3 py-2 text-[13px] text-ivory font-body disabled:opacity-50 outline-none focus:border-brass/60" />
+              {showModelList && providerModels.length > 0 && (
+                <div className="mac-menu-popover absolute left-0 right-0 top-full z-50 mt-1 max-h-56 overflow-y-auto p-1">
+                  {modelOptions.filter((o: any) => modelMatches(modelQueryText, o)).map((o: any) => (
+                    <button key={o.id} onMouseDown={(e) => { e.preventDefault(); setSelectedModel(o.id); setModelQueryText(o.id); window.api?.setSetting('selectedModel', o.id).catch(() => {}); setShowModelList(false) }} className="mac-menu-item">
+                      <span className="flex-1 truncate text-left">{o.id}</span>
+                      {isFreeModel(o) && <span className="text-[9px] font-body px-1.5 py-px rounded-full bg-gain/15 text-gain border border-gain/30 shrink-0">FREE</span>}
+                    </button>
+                  ))}
+                  {modelOptions.filter((o: any) => modelMatches(modelQueryText, o)).length === 0 && (
+                    <p className="px-3 py-2 text-[12px] text-fog font-body">No models match your search.</p>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
           <div>
             <label className="text-[12px] text-ash font-body block mb-1">Difficulty</label>

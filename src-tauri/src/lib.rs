@@ -249,6 +249,20 @@ fn effort_rank(id: &str) -> usize {
     }
 }
 
+/// Free-tier detection from the provider's own model metadata: local
+/// providers cost nothing; otherwise a :free id suffix or zero pricing
+/// on the advertised price fields marks the model free.
+fn model_is_free(provider: &str, obj: &Value) -> bool {
+    if matches!(provider, "ollama" | "lmstudio") { return true; }
+    let id = obj.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    if id.ends_with(":free") { return true; }
+    if let Some(p) = obj.get("pricing") {
+        let zero = |k: &str| p.get(k).and_then(|v| v.as_str()).map(|s| s == "0" || s == "0.00" || s == "0.000").unwrap_or(false);
+        if zero("prompt") && zero("completion") { return true; }
+        if zero("prompt") && p.get("completion").is_none() { return true; }
+    }
+    false
+}
 fn efforts_for_model_obj(provider: &str, obj: &Value) -> Vec<Value> {
     let opt = |id: &str, label: &str| json!({"id": id, "label": label});
     // Provider-advertised effort ladder, verbatim (e.g. OpenRouter
@@ -1024,7 +1038,7 @@ async fn settings_get_models(state: tauri::State<'_, DbState>, payload: Option<V
             let _ = conn.execute("UPDATE providers SET models = ?1 WHERE id = ?2", params![json!(ids).to_string(), provider]);
             persist_model_efforts(&conn, &provider, &efforts_map);
         }
-        return Ok(json!(ids.iter().map(|id| json!({"id": id, "name": id, "description": "", "efforts": efforts_for_model_obj(&provider, &json!({"id": id}))})).collect::<Vec<_>>()));
+        return Ok(json!(ids.iter().map(|id| json!({"id": id, "name": id, "description": "", "efforts": efforts_for_model_obj(&provider, &json!({"id": id})), "free": false})).collect::<Vec<_>>()));
     }
     let (base, api_key) = {
         let conn = state.0.lock().map_err(|e| e.to_string())?;
@@ -1036,20 +1050,24 @@ async fn settings_get_models(state: tauri::State<'_, DbState>, payload: Option<V
     let raw_items = fetch_models_raw(&base, &api_key).await.unwrap_or_default();
     let mut ids: Vec<String> = Vec::new();
     let mut efforts_map: Vec<(String, Vec<Value>)> = Vec::new();
+    let mut free_map: Vec<(String, bool)> = Vec::new();
     if provider == "ollama" {
         for item in &raw_items {
             if let Some(id) = item.get("id").and_then(|v| v.as_str()) { ids.push(id.to_string()); }
             else if let Some(s) = item.as_str() { ids.push(s.to_string()); }
         }
         if !ids.is_empty() { efforts_map = ollama_model_efforts(&base, &ids).await; }
+        free_map = ids.iter().map(|id| (id.clone(), true)).collect();
     } else {
         for item in &raw_items {
             if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
                 ids.push(id.to_string());
                 efforts_map.push((id.to_string(), efforts_for_model_obj(&provider, item)));
+                free_map.push((id.to_string(), model_is_free(&provider, item)));
             } else if let Some(s) = item.as_str() {
                 ids.push(s.to_string());
                 efforts_map.push((s.to_string(), efforts_for_model_obj(&provider, &json!({"id": s}))));
+                free_map.push((s.to_string(), model_is_free(&provider, &json!({"id": s}))));
             }
         }
     }
@@ -1063,7 +1081,8 @@ async fn settings_get_models(state: tauri::State<'_, DbState>, payload: Option<V
     }
     Ok(json!(ids.iter().map(|id| {
         let eff = efforts_map.iter().find(|(k, _)| k == id).map(|(_, v)| v.clone()).unwrap_or_else(|| vec![json!({"id": "default", "label": "Default"})]);
-        json!({"id": id, "name": id, "description": "", "efforts": eff})
+        let free = free_map.iter().find(|(k, _)| k == id).map(|(_, v)| *v).unwrap_or(false);
+        json!({"id": id, "name": id, "description": "", "efforts": eff, "free": free})
     }).collect::<Vec<_>>()))
 }
 
@@ -1436,5 +1455,20 @@ mod tests_efforts {
         assert_eq!(labels(&efforts_for_ollama_caps(&["completion".to_string(), "thinking".to_string()])), vec!["Low", "Medium", "High"]);
         assert_eq!(labels(&efforts_for_ollama_caps(&["completion".to_string()])), vec!["Default"]);
         assert_eq!(labels(&efforts_for_ollama_caps(&[])), vec!["Default"]);
+    }
+}
+
+#[cfg(test)]
+mod tests_free {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn free_detection_from_provider_metadata() {
+        assert!(model_is_free("openrouter", &json!({"id": "meta-llama/llama-3.3-70b-instruct:free"})));
+        assert!(model_is_free("openrouter", &json!({"id": "openai/gpt-5", "pricing": {"prompt": "0", "completion": "0"}})));
+        assert!(!model_is_free("openrouter", &json!({"id": "openai/gpt-5", "pricing": {"prompt": "0.000005", "completion": "0.00001"}})));
+        assert!(model_is_free("ollama", &json!({"id": "qwen2.5:0.5b"})));
+        assert!(!model_is_free("openai", &json!({"id": "gpt-5"})));
     }
 }

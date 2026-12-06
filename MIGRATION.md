@@ -719,3 +719,16 @@ real-server tests now seed a figure-bearing answer.
   current date/time (local date command with UTC fallback), so today,
   yesterday and relative dates resolve against the real clock.
   Skills/episodes are timestamped in SQLite (created_at/updated_at).
+
+## Searchable model choosers with provider free-tier tagging (2026-12-07)
+
+All three model pickers (Chat popover, Settings select, Benchmark
+select) are now searchable comboboxes sharing utils/modelSearch:
+every whitespace token of the query must match the model id/name or
+its attribute tags, so typing "free" lists exactly the provider's
+free models. Backend tags models at fetch time with a free flag from
+the provider's own metadata (zero pricing fields, :free id suffix,
+local providers always free) alongside the efforts enrichment, and
+the UI shows a FREE badge on tagged rows. Chat keeps the live fetched
+objects (with pricing flags) for filtering; Settings/Benchmark fall
+back to id heuristics (:free / free/ prefixes) for stored lists.
