@@ -19,3 +19,9 @@ export function cacheSet<T>(key: string, data: T): void {
     sessionStorage.setItem(PREFIX + key, JSON.stringify({ ts: Date.now(), data }))
   } catch {}
 }
+
+export function cacheInvalidate(key: string): void {
+  try {
+    sessionStorage.removeItem(PREFIX + key)
+  } catch {}
+}

@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, AreaChart, Area, XAxis, YAxis, CartesianGrid } from 'recharts'
 import { useChatStore } from '@/state/useChatStore'
-import { cacheGetStale, cacheSet } from '@/utils/pageCache'
+import { cacheGetStale, cacheSet, cacheInvalidate } from '@/utils/pageCache'
 import { getCurrencySymbol } from '@/utils/currency'
 
 
@@ -78,10 +78,10 @@ export default function Portfolio() {
     return () => { cancelled = true; if (tickerDebounceRef.current) clearTimeout(tickerDebounceRef.current) }
   }, [newTicker])
 
-  const loadHoldings = useCallback(async () => {
+  const loadHoldings = useCallback(async (force = false) => {
     try {
       const cached = cacheGetStale<EnrichedHolding[]>('portfolio-holdings')
-      if (cached) {
+      if (cached && !force) {
         setHoldings(cached.data)
         setLoading(false)
         if (cached.ageMs < 30_000) return
@@ -179,7 +179,7 @@ export default function Portfolio() {
 
       await window.api.addHolding(symbol, assetType, qty, price, currency)
       setNewTicker(''); setNewQty(''); setNewPrice(''); setResolvedInfo(null)
-      loadHoldings()
+      loadHoldings(true)
     } catch (e) {
       console.error(e)
       alert('Failed to add holding. Please try again.')
@@ -188,8 +188,14 @@ export default function Portfolio() {
   }
 
   const handleRemove = async (id: string) => {
-    await window.api.removeHolding(id)
-    loadHoldings()
+    try {
+      cacheInvalidate('portfolio-holdings')
+      await window.api.removeHolding(id)
+      await loadHoldings(true)
+    } catch (e) {
+      console.error(e)
+      alert('Failed to remove holding. Please try again.')
+    }
   }
 
   const handleImport = async () => {
@@ -197,7 +203,8 @@ export default function Portfolio() {
     const result = await window.api.importCsv(importText)
     setImportResult(result)
     if (result?.imported > 0) {
-      loadHoldings()
+      cacheInvalidate('portfolio-holdings')
+      loadHoldings(true)
     }
   }
 
@@ -274,7 +281,7 @@ export default function Portfolio() {
                 Updated {lastRefresh.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}
               </span>
             )}
-            <button onClick={loadHoldings} className="text-[11px] text-brass hover:text-ivory transition-colors">
+            <button onClick={() => loadHoldings(true)} className="text-[11px] text-brass hover:text-ivory transition-colors">
               Refresh
             </button>
           </div>
@@ -417,7 +424,7 @@ export default function Portfolio() {
           <option value="GBP">GBP (£)</option>
           <option value="JPY">JPY (¥)</option>
         </select>
-        <button onClick={loadHoldings} className="text-[11px] text-brass hover:text-ivory transition-colors">
+        <button onClick={() => loadHoldings(true)} className="text-[11px] text-brass hover:text-ivory transition-colors">
           Convert
         </button>
       </div>

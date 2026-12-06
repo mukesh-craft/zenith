@@ -24,9 +24,9 @@ pub(crate) enum AgentToolError {
     Msg(String),
 }
 
-type Sources = Arc<Mutex<Vec<Value>>>;
+pub(crate) type Sources = Arc<Mutex<Vec<Value>>>;
 
-fn new_sources() -> Sources { Arc::new(Mutex::new(Vec::new())) }
+pub(crate) fn new_sources() -> Sources { Arc::new(Mutex::new(Vec::new())) }
 
 type Attempts = Arc<Mutex<std::collections::HashSet<String>>>;
 
@@ -280,7 +280,7 @@ fn b64_decode(input: &str) -> Option<String> {
 
 async fn tool_web_search_bing(query: &str, sources: &Sources) -> Vec<Value> {
     let url = format!("https://www.bing.com/search?q={}", crate::yahoo::query_encode(query));
-    let Ok(html) = crate::yahoo::fetch_text(&url).await else { return Vec::new() };
+    let Ok(html) = crate::yahoo::fetch_text_timeout(&url, 6).await else { return Vec::new() };
     let mut results: Vec<Value> = Vec::new();
     let mut rest = html.as_str();
     while results.len() < 6 {
@@ -324,7 +324,7 @@ async fn tool_web_search_bing(query: &str, sources: &Sources) -> Vec<Value> {
 
 async fn tool_web_search_ddg_lite(query: &str, sources: &Sources) -> Vec<Value> {
     let url = format!("https://lite.duckduckgo.com/lite/?q={}", crate::yahoo::query_encode(query));
-    let Ok(html) = crate::yahoo::fetch_text(&url).await else {
+    let Ok(html) = crate::yahoo::fetch_text_timeout(&url, 6).await else {
         return Vec::new();
     };
     let mut results: Vec<Value> = Vec::new();
@@ -403,7 +403,7 @@ async fn tool_web_search(query: &str, sources: &Sources) -> Value {
     // DuckDuckGo HTML first (often bot-challenged), then Bing, then Google News RSS.
     let ddg_url = format!("https://html.duckduckgo.com/html/?q={}", crate::yahoo::query_encode(query));
     let mut results: Vec<Value> = Vec::new();
-    if let Ok(html) = crate::yahoo::fetch_text(&ddg_url).await {
+    if let Ok(html) = crate::yahoo::fetch_text_timeout(&ddg_url, 8).await {
         let mut rest = html.as_str();
         while results.len() < 6 {
             let Some(pos) = rest.find("result__a") else { break };
@@ -544,7 +544,7 @@ pub(crate) fn wrap_untrusted(kind: &str, body: String) -> String {
     )
 }
 
-async fn tool_fetch_page(url: &str, query: Option<&str>, sources: &Sources) -> Value {
+pub(crate) async fn tool_fetch_page(url: &str, query: Option<&str>, sources: &Sources) -> Value {
     if let Err(e) = guard_public_url(url).await {
         return json!({"error": e});
     }
@@ -1235,7 +1235,15 @@ pub(crate) async fn run_rig_chat(
         let mut reasoning_ms: i64 = 0;
         let mut last_reasoning_at: Option<std::time::Instant> = None;
         let mut needs_text_separator = false;
-        while let Some(item) = stream.next().await {
+        loop {
+            let item = match tokio::time::timeout(std::time::Duration::from_secs(30), stream.next()).await {
+                Ok(Some(it)) => it,
+                Ok(None) => break,
+                Err(_) => {
+                    stream_err = Some("model stopped responding (30s idle); trying next candidate".to_string());
+                    break;
+                }
+            };
             match item {
                 Ok(MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Reasoning { text, .. }))) => {
                     if let Some(prev) = last_reasoning_at.replace(std::time::Instant::now()) {

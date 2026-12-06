@@ -56,6 +56,14 @@ pub(crate) async fn fetch_json_timeout(url: &str, secs: u64) -> Result<Value, St
     resp.json().await.map_err(|e| e.to_string())
 }
 
+pub(crate) async fn fetch_text_timeout(url: &str, secs: u64) -> Result<String, String> {
+    let resp = client_timeout(secs)?.get(url).send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status().as_u16()));
+    }
+    resp.text().await.map_err(|e| e.to_string())
+}
+
 pub(crate) async fn fetch_text(url: &str) -> Result<String, String> {
     let resp = client()?.get(url).send().await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() { return Err(format!("HTTP {}", resp.status().as_u16())); }
@@ -161,7 +169,7 @@ pub(crate) async fn get_quote(symbol: &str) -> Option<Value> {
         // quoteSummary (crumb-authenticated) when available.
         if quote.get("marketCap").map(|v| v.is_null()).unwrap_or(true) {
             let url = format!("{}/v10/finance/quoteSummary/{}?modules=price,summaryDetail,defaultKeyStatistics", YAHOO_BASE, percent_encode(symbol));
-            if let Ok(detail) = fetch_yahoo_with_crumb(&url).await {
+            if let Ok(Ok(detail)) = tokio::time::timeout(Duration::from_secs(6), fetch_yahoo_with_crumb(&url)).await {
                 if let Some(res0) = detail.get("quoteSummary").and_then(|q| q.get("result")).and_then(|r| r.get(0)) {
                     let price_mod = res0.get("price").cloned().unwrap_or(json!({}));
                     let summary_mod = res0.get("summaryDetail").cloned().unwrap_or(json!({}));

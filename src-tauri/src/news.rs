@@ -396,10 +396,30 @@ pub(crate) async fn news_explain_node(state: tauri::State<'_, crate::DbState>, p
     let title = node.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let summary = node.get("summary").and_then(|v| v.as_str()).unwrap_or("").to_string();
     // Try the configured LLM first; fall back to a deterministic explanation.
+    // Read the actual source article (not just the headline/RSS summary) so
+    // the explanation is grounded in the full text.
+    let article_text: String = {
+        let url = node.get("url").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if url.starts_with("http") {
+            let sources = crate::agent::new_sources();
+            let title_q = title.clone();
+            match tokio::time::timeout(std::time::Duration::from_secs(12), crate::agent::tool_fetch_page(&url, Some(&title_q), &sources)).await {
+                Ok(v) => v.get("content").and_then(|x| x.as_str()).unwrap_or("").chars().take(6000).collect(),
+                Err(_) => String::new(),
+            }
+        } else {
+            String::new()
+        }
+    };
     let (pid, mdl, base, key, cands) = { let conn = state.0.lock().map_err(|e| e.to_string())?; let r = crate::llm::resolve_provider(&conn, None, None); let c = crate::llm::provider_models(&conn, &r.0); (r.0, r.1, r.2, r.3, c) };
     let llm_result = {
-        let needs: Vec<&str> = vec!["Explain this finance headline in 2-3 sentences in simple, plain English: what happened and why it matters. Do not repeat any sentence. Do not include HTML, links, or markup.", "Then list how it connects to each neighbouring headline with a one-line reason each.", "Reply with JSON only: {\"story\":\"...\",\"connections\":\"...\"}"];
-        let user = format!("Headline: {}\nSummary: {}\nNeighbours: {}", title, summary, neighbors.iter().map(|n| n.get("title").and_then(|v| v.as_str()).unwrap_or("")).collect::<Vec<_>>().join("; "));
+        let needs: Vec<&str> = vec!["Explain this finance headline in 2-3 sentences in simple, plain English: what happened and why it matters. Base your explanation mainly on the article text provided; if no article text is provided, use the headline and summary only and do not invent details. Do not repeat any sentence. Do not include HTML, links, or markup.", "Then list how it connects to each neighbouring headline with a one-line reason each.", "Reply with JSON only: {\"story\":\"...\",\"connections\":\"...\"}"];
+        let article_for_prompt = if article_text.is_empty() {
+            "(article text unavailable)".to_string()
+        } else {
+            article_text.clone()
+        };
+        let user = format!("Headline: {}\nSummary: {}\nArticle text:\n{}\nNeighbours: {}", title, summary, article_for_prompt, neighbors.iter().map(|n| n.get("title").and_then(|v| v.as_str()).unwrap_or("")).collect::<Vec<_>>().join("; "));
         let messages = vec![
             json!({"role": "system", "content": needs.join(" ")}),
             json!({"role": "user", "content": user}),
@@ -429,6 +449,9 @@ pub(crate) async fn news_explain_node(state: tauri::State<'_, crate::DbState>, p
     let connections = conn_lines.join("\n");
     let story = if !summary.is_empty() {
         summary
+    } else if !article_text.is_empty() {
+        let t: String = article_text.split_whitespace().collect::<Vec<_>>().join(" ");
+        t.chars().take(300).collect()
     } else {
         format!("{} (reported by {}).", title, node.get("source").and_then(|v| v.as_str()).unwrap_or("this source"))
     };
