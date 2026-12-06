@@ -100,11 +100,23 @@ const TIME_RANGES = [
   { label: '1D', range: '1d', interval: '5m' },
   { label: '5D', range: '5d', interval: '15m' },
   { label: '1M', range: '1mo', interval: '1d' },
-  { label: '3M', range: '3mo', interval: '1d' },
   { label: '6M', range: '6mo', interval: '1d' },
+  { label: 'YTD', range: 'ytd', interval: '1d' },
   { label: '1Y', range: '1y', interval: '1d' },
   { label: '5Y', range: '5y', interval: '1wk' },
+  { label: 'Max', range: 'max', interval: '1mo' },
 ]
+
+const RANGE_CAPTIONS: Record<string, string> = {
+  '1d': 'today',
+  '5d': 'past 5 days',
+  '1mo': 'past month',
+  '6mo': 'past 6 months',
+  ytd: 'year to date',
+  '1y': 'past year',
+  '5y': 'past 5 years',
+  max: 'all time',
+}
 
 function formatPrice(price: number, currency?: string): string {
   if (price == null || isNaN(price)) return '--'
@@ -368,6 +380,26 @@ export default function MarketDashboard() {
     }))
   }, [chartData, showSMA, showEMA, showBB])
 
+  const priceDomain = useMemo(() => {
+    const vals = enhancedData.map(d => d.close).filter(v => typeof v === 'number' && Number.isFinite(v))
+    if (!vals.length) return [0, 100] as [number, number]
+    const min = Math.min(...vals)
+    const max = Math.max(...vals)
+    const pad = (max - min) * 0.06 || Math.abs(max) * 0.01 || 1
+    return [min - pad, max + pad] as [number, number]
+  }, [enhancedData])
+
+  const periodStats = useMemo(() => {
+    const vals = enhancedData.map(d => d.close).filter(v => typeof v === 'number' && Number.isFinite(v) && v > 0)
+    if (vals.length < 2) return null
+    const first = vals[0]
+    const last = vals[vals.length - 1]
+    if (!first) return null
+    return { points: last - first, pct: (last / first - 1) * 100 }
+  }, [enhancedData])
+
+  const periodColor = periodStats ? (periodStats.pct >= 0 ? '#22c55e' : '#ef4444') : (selectedQuote != null && selectedQuote.change >= 0 ? '#22c55e' : '#ef4444')
+
   return (
     <div className="max-w-7xl mx-auto">
       <div className="flex items-center justify-between mb-6">
@@ -469,8 +501,8 @@ export default function MarketDashboard() {
                   </button>
                   <div className="text-right">
                     <div className="text-[22px] text-ivory font-display font-bold tabular-nums">{formatPrice(selectedQuote.price, chartCurrency)}</div>
-                    <div className={`text-[13px] font-body tabular-nums ${selectedQuote.change >= 0 ? 'text-gain' : 'text-loss'}`}>
-                      {formatChange(selectedQuote.change)}
+                    <div className={`text-[13px] font-body tabular-nums ${periodStats ? (periodStats.pct >= 0 ? 'text-gain' : 'text-loss') : (selectedQuote.change >= 0 ? 'text-gain' : 'text-loss')}`}>
+                      {periodStats ? formatChange(periodStats.points) + ' (' + (periodStats.pct >= 0 ? '+' : '') + periodStats.pct.toFixed(2) + '%)' + (RANGE_CAPTIONS[selectedRange] ? ' · ' + RANGE_CAPTIONS[selectedRange] : '') : formatChange(selectedQuote.change)}
                     </div>
                   </div>
                 </div>
@@ -515,6 +547,12 @@ export default function MarketDashboard() {
                     data={enhancedData}
                     margin={{ top: 5, right: 5, left: 5, bottom: 5 }}
                   >
+                    <defs>
+                      <linearGradient id="mktPriceFill" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor={periodColor} stopOpacity={0.28} />
+                        <stop offset="100%" stopColor={periodColor} stopOpacity={0} />
+                      </linearGradient>
+                    </defs>
                     <CartesianGrid strokeDasharray="3 3" stroke="#222" vertical={false} />
                     <XAxis
                       dataKey="timestamp"
@@ -528,19 +566,17 @@ export default function MarketDashboard() {
                       tick={{ fontSize: 10, fill: '#6b7280' }}
                       axisLine={false}
                       tickLine={false}
-                      minTickGap={40}
+                      minTickGap={60} tickMargin={10}
                     />
                     <YAxis
                       yAxisId="price"
-                      domain={['auto', 'auto']}
+                      domain={priceDomain}
+                      tickCount={5}
                       tick={{ fontSize: 10, fill: '#6b7280' }}
                       axisLine={false}
                       tickLine={false}
-                      tickFormatter={(v: number) => {
-                        if (Math.abs(v) >= 1000) return `${(v / 1000).toFixed(1)}k`
-                        return v.toFixed(0)
-                      }}
-                      width={50}
+                      tickFormatter={(v: number) => v.toLocaleString('en-US', { maximumFractionDigits: Math.abs(v) >= 100 ? 0 : 2 })}
+                      width={56}
                     />
                     <YAxis
                       yAxisId="vol"
@@ -551,6 +587,7 @@ export default function MarketDashboard() {
                       width={0}
                     />
                     <Tooltip
+                      cursor={{ stroke: '#525252', strokeDasharray: '4 4' }}
                       content={({ active, payload }) => {
                         if (!active || !payload || payload.length === 0) return null
                         const raw = payload.find((p) => p.dataKey === 'close') || payload[0]
@@ -589,7 +626,7 @@ export default function MarketDashboard() {
                     {showBB && (
                       <Area
                         yAxisId="price"
-                        type="monotone"
+                        type="linear"
                         dataKey="bbUpper"
                         stroke="none"
                         fill="#89ceff"
@@ -603,7 +640,7 @@ export default function MarketDashboard() {
                     {showBB && (
                       <Area
                         yAxisId="price"
-                        type="monotone"
+                        type="linear"
                         dataKey="bbLower"
                         stroke="none"
                         fill="#1a1a1a"
@@ -615,20 +652,22 @@ export default function MarketDashboard() {
                       />
                     )}
                     {showEMA && (
-                      <Line yAxisId="price" type="monotone" dataKey="ema50" stroke="#f59e0b" strokeWidth={1.5} dot={false} isAnimationActive={false} />
+                      <Line yAxisId="price" type="linear" dataKey="ema50" stroke="#f59e0b" strokeWidth={1.5} dot={false} isAnimationActive={false} />
                     )}
                     {showSMA && (
-                      <Line yAxisId="price" type="monotone" dataKey="sma20" stroke="#8b5cf6" strokeWidth={1.5} dot={false} isAnimationActive={false} />
+                      <Line yAxisId="price" type="linear" dataKey="sma20" stroke="#8b5cf6" strokeWidth={1.5} dot={false} isAnimationActive={false} />
                     )}
-                    <Line
+                    <Area
                       yAxisId="price"
-                      type="monotone"
+                      type="linear"
                       dataKey="close"
-                      stroke={selectedQuote.change >= 0 ? '#22c55e' : '#ef4444'}
+                      stroke={periodColor}
                       strokeWidth={2}
+                      fill="url(#mktPriceFill)"
+                      fillOpacity={1}
                       dot={false}
                       isAnimationActive={false}
-                      activeDot={{ r: 5, fill: selectedQuote.change >= 0 ? '#22c55e' : '#ef4444', stroke: '#1a1a1a', strokeWidth: 2 }}
+                      activeDot={{ r: 5, fill: periodColor, stroke: '#1a1a1a', strokeWidth: 2 }}
                     />
                     {showVolume && (
                       <Bar yAxisId="vol" dataKey="volume" fill="#3b4252" opacity={0.5} isAnimationActive={false} />

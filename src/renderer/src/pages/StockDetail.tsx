@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { ComposedChart, Line, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts'
+import { ComposedChart, Area, Line, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts'
 import { useChatStore } from '@/state/useChatStore'
 import { getCurrencySymbol } from '@/utils/currency'
 
@@ -8,11 +8,23 @@ const TIME_RANGES = [
   { label: '1D', range: '1d', interval: '5m', coinDays: 1 },
   { label: '5D', range: '5d', interval: '15m', coinDays: 7 },
   { label: '1M', range: '1mo', interval: '1d', coinDays: 30 },
-  { label: '3M', range: '3mo', interval: '1d', coinDays: 90 },
   { label: '6M', range: '6mo', interval: '1d', coinDays: 180 },
+  { label: 'YTD', range: 'ytd', interval: '1d', coinDays: Math.max(1, Math.ceil((Date.now() - new Date(new Date().getFullYear(), 0, 1).getTime()) / 86400000)) },
   { label: '1Y', range: '1y', interval: '1d', coinDays: 365 },
   { label: '5Y', range: '5y', interval: '1wk', coinDays: 1825 },
+  { label: 'Max', range: 'max', interval: '1mo', coinDays: 3650 },
 ]
+
+const RANGE_CAPTIONS: Record<string, string> = {
+  '1d': 'today',
+  '5d': 'past 5 days',
+  '1mo': 'past month',
+  '6mo': 'past 6 months',
+  ytd: 'year to date',
+  '1y': 'past year',
+  '5y': 'past 5 years',
+  max: 'all time',
+}
 
 function fmt(val?: number, decimals = 2): string {
   if (val == null || isNaN(val)) return '—'
@@ -140,6 +152,23 @@ export default function StockDetail() {
   const change = isCrypto ? coinData?.change24h : stockData?.change
   const changePercent = isCrypto ? coinData?.changePercent24h : stockData?.changePercent
   const displaySym = isCrypto ? '$' : getCurrencySymbol(stockData?.currency)
+  const chartVals = chartData.map((d: any) => Number(isCrypto ? d.price : d.close)).filter((v: number) => Number.isFinite(v))
+  const priceDomain: [number, number] = (() => {
+    if (!chartVals.length) return [0, 100]
+    const min = Math.min(...chartVals)
+    const max = Math.max(...chartVals)
+    const pad = (max - min) * 0.06 || Math.abs(max) * 0.01 || 1
+    return [min - pad, max + pad]
+  })()
+  const periodStats = (() => {
+    const vals = chartVals.filter(v => v > 0)
+    if (vals.length < 2) return null
+    const first = vals[0]
+    const last = vals[vals.length - 1]
+    if (!first) return null
+    return { points: last - first, pct: (last / first - 1) * 100 }
+  })()
+  const periodColor = periodStats ? (periodStats.pct >= 0 ? '#22c55e' : '#ef4444') : (change != null && change >= 0 ? '#22c55e' : '#ef4444')
 
   useEffect(() => {
     if (!symbol) return
@@ -254,8 +283,8 @@ export default function StockDetail() {
         </div>
         <div className="text-right">
           <div className="text-[28px] text-ivory font-display font-bold tabular-nums">{displaySym}{fmt(price)}</div>
-          <div className={`text-[14px] font-body tabular-nums ${change != null && change >= 0 ? 'text-gain' : 'text-loss'}`}>
-            {change != null && change >= 0 ? '+' : ''}{fmt(change)} ({changePercent != null && changePercent >= 0 ? '+' : ''}{fmt(changePercent)}%)
+          <div className={`text-[14px] font-body tabular-nums ${periodStats ? (periodStats.pct >= 0 ? 'text-gain' : 'text-loss') : (change != null && change >= 0 ? 'text-gain' : 'text-loss')}`}>
+            {periodStats ? (periodStats.points >= 0 ? '+' : '') + fmt(periodStats.points) + ' (' + (periodStats.pct >= 0 ? '+' : '') + fmt(periodStats.pct) + '%)' + (RANGE_CAPTIONS[selectedRange] ? ' · ' + RANGE_CAPTIONS[selectedRange] : '') : (change != null && change >= 0 ? '+' : '') + fmt(change) + ' (' + (changePercent != null && changePercent >= 0 ? '+' : '') + fmt(changePercent) + '%)'}
           </div>
         </div>
       </div>
@@ -281,6 +310,12 @@ export default function StockDetail() {
           {chartData.length > 0 ? (
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart data={chartData} margin={{ top: 5, right: 5, left: 5, bottom: 5 }}>
+                <defs>
+                  <linearGradient id="sdPriceFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor={periodColor} stopOpacity={0.28} />
+                    <stop offset="100%" stopColor={periodColor} stopOpacity={0} />
+                  </linearGradient>
+                </defs>
                 <CartesianGrid strokeDasharray="3 3" stroke="#222" vertical={false} />
                 <XAxis
                   dataKey="timestamp"
@@ -294,17 +329,19 @@ export default function StockDetail() {
                   tick={{ fontSize: 10, fill: '#6b7280' }}
                   axisLine={false}
                   tickLine={false}
-                  minTickGap={40}
+                  minTickGap={60} tickMargin={10}
                 />
                 <YAxis
-                  domain={['auto', 'auto']}
+                  domain={priceDomain}
+                  tickCount={5}
                   tick={{ fontSize: 10, fill: '#6b7280' }}
                   axisLine={false}
                   tickLine={false}
-                  tickFormatter={(v: number) => v >= 1000 ? `${(v / 1000).toFixed(1)}k` : v.toFixed(0)}
-                  width={50}
+                  tickFormatter={(v: number) => v.toLocaleString('en-US', { maximumFractionDigits: Math.abs(v) >= 100 ? 0 : 2 })}
+                  width={56}
                 />
                 <Tooltip
+                  cursor={{ stroke: '#525252', strokeDasharray: '4 4' }}
                   content={({ active, payload }) => {
                     if (!active || !payload || payload.length === 0) return null
                     const raw = payload[0]
@@ -327,13 +364,16 @@ export default function StockDetail() {
                     )
                   }}
                 />
-                <Line
-                  type="monotone"
+                <Area
+                  type="linear"
                   dataKey={isCrypto ? 'price' : 'close'}
-                  stroke={change != null && change >= 0 ? '#22c55e' : '#ef4444'}
+                  stroke={periodColor}
                   strokeWidth={2}
+                  fill="url(#sdPriceFill)"
+                  fillOpacity={1}
                   dot={false}
-                  activeDot={{ r: 5, fill: change != null && change >= 0 ? '#22c55e' : '#ef4444', stroke: '#1a1a1a', strokeWidth: 2 }}
+                  isAnimationActive={false}
+                  activeDot={{ r: 5, fill: periodColor, stroke: '#1a1a1a', strokeWidth: 2 }}
                 />
               </ComposedChart>
             </ResponsiveContainer>
