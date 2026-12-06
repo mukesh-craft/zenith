@@ -4,10 +4,21 @@
 use serde_json::{json, Value};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use tauri::State;
 
 pub(crate) const YAHOO_BASE: &str = "https://query1.finance.yahoo.com";
 pub(crate) const YAHOO_BASE2: &str = "https://query2.finance.yahoo.com";
 
+/// Local-Only mode gate for Yahoo market-data commands: when enabled,
+/// external market APIs are disabled outright (the enforced sole-mode
+/// proof for Yahoo; internal fetch helpers check the static flag too).
+pub(crate) fn ensure_market_allowed(state: &State<'_, crate::DbState>) -> Result<(), String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    if crate::llm::local_only_enabled(&conn) {
+        return Err("Market data is disabled in Local-Only mode (Yahoo is an external API). Turn off Local-Only in Settings to re-enable live quotes.".to_string());
+    }
+    Ok(())
+}
 const WORLD_INDICES: &[(&str, &str)] = &[
     ("^GSPC", "S&P 500"), ("^DJI", "Dow Jones"), ("^IXIC", "NASDAQ"),
     ("^NSEI", "NIFTY 50"), ("^NSEBANK", "NIFTY Bank"), ("^BSESN", "SENSEX"),
@@ -136,6 +147,7 @@ fn urlencoding_crumb(s: &str) -> String {
 // --- Quotes / charts ---
 
 pub(crate) async fn get_quote(symbol: &str) -> Option<Value> {
+    if crate::llm::local_only_active() { return None; }
     let url = format!("{}/v8/finance/chart/{}?interval=1d&range=5d", YAHOO_BASE, percent_encode(symbol));
     if let Ok(data) = fetch_json(&url).await {
         let result = data.get("chart")?.get("result")?.get(0)?;
@@ -312,6 +324,7 @@ async fn nasdaq_chart(symbol: &str, range: &str) -> Vec<Value> {
 }
 
 pub(crate) async fn get_chart(symbol: &str, range: &str, interval: &str) -> Vec<Value> {
+    if crate::llm::local_only_active() { return Vec::new(); }
     // No remapping: tabs/tools must get exactly the period they ask for
     // (1d used to silently load 5d data and 5d a month of it, which also
     // poisoned period-change calculations in the UI).
@@ -866,20 +879,23 @@ pub(crate) async fn get_stock_news(query: &str) -> Vec<Value> {
 // --- Tauri commands: market ---
 
 #[tauri::command]
-pub(crate) async fn market_quote(payload: Option<Value>) -> Result<Value, String> {
+pub(crate) async fn market_quote(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    ensure_market_allowed(&state)?;
     let symbol = payload.as_ref().and_then(|p| p.get("symbol")).and_then(|v| v.as_str()).unwrap_or("");
     Ok(get_quote(symbol).await.unwrap_or(Value::Null))
 }
 
 #[tauri::command]
-pub(crate) async fn market_quotes(payload: Option<Value>) -> Result<Value, String> {
+pub(crate) async fn market_quotes(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    ensure_market_allowed(&state)?;
     let symbols: Vec<String> = payload.as_ref().and_then(|p| p.get("symbols")).and_then(|v| v.as_array())
         .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
     Ok(json!(get_quotes_concurrent(symbols).await))
 }
 
 #[tauri::command]
-pub(crate) async fn market_chart(payload: Option<Value>) -> Result<Value, String> {
+pub(crate) async fn market_chart(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    ensure_market_allowed(&state)?;
     let symbol = payload.as_ref().and_then(|p| p.get("symbol")).and_then(|v| v.as_str()).unwrap_or("");
     let range = payload.as_ref().and_then(|p| p.get("range")).and_then(|v| v.as_str()).unwrap_or("1mo");
     let interval = payload.as_ref().and_then(|p| p.get("interval")).and_then(|v| v.as_str()).unwrap_or("1d");
@@ -887,13 +903,15 @@ pub(crate) async fn market_chart(payload: Option<Value>) -> Result<Value, String
 }
 
 #[tauri::command]
-pub(crate) async fn market_search(payload: Option<Value>) -> Result<Value, String> {
+pub(crate) async fn market_search(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    ensure_market_allowed(&state)?;
     let q = payload.as_ref().and_then(|p| p.get("query")).and_then(|v| v.as_str()).unwrap_or("");
     Ok(json!(search_symbols(q).await))
 }
 
 #[tauri::command]
-pub(crate) async fn market_indices() -> Result<Value, String> {
+pub(crate) async fn market_indices(state: State<'_, crate::DbState>) -> Result<Value, String> {
+    ensure_market_allowed(&state)?;
     let symbols: Vec<String> = WORLD_INDICES.iter().map(|(s, _)| s.to_string()).collect();
     let quotes = get_quotes_concurrent(symbols).await;
     let order = |sym: &str| WORLD_INDICES.iter().position(|(s, _)| s == &sym).unwrap_or(999);
@@ -911,12 +929,14 @@ pub(crate) async fn market_indices() -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub(crate) async fn market_crypto() -> Result<Value, String> {
+pub(crate) async fn market_crypto(state: State<'_, crate::DbState>) -> Result<Value, String> {
+    ensure_market_allowed(&state)?;
     Ok(json!(get_crypto_quotes().await))
 }
 
 #[tauri::command]
-pub(crate) async fn market_crypto_chart(payload: Option<Value>) -> Result<Value, String> {
+pub(crate) async fn market_crypto_chart(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    ensure_market_allowed(&state)?;
     let coin_id = payload.as_ref().and_then(|p| p.get("coinId")).and_then(|v| v.as_str()).unwrap_or("bitcoin");
     let days = payload.as_ref().and_then(|p| p.get("days")).and_then(|v| v.as_f64()).unwrap_or(30.0) as i64;
     let url = format!("https://api.coingecko.com/api/v3/coins/{}/market_chart?vs_currency=usd&days={}", percent_encode(coin_id), days);
@@ -945,25 +965,29 @@ pub(crate) async fn market_crypto_chart(payload: Option<Value>) -> Result<Value,
 }
 
 #[tauri::command]
-pub(crate) async fn market_currencies() -> Result<Value, String> {
+pub(crate) async fn market_currencies(state: State<'_, crate::DbState>) -> Result<Value, String> {
+    ensure_market_allowed(&state)?;
     let symbols: Vec<String> = WORLD_CURRENCIES.iter().map(|(s, _)| s.to_string()).collect();
     Ok(json!(get_quotes_concurrent(symbols).await))
 }
 
 #[tauri::command]
-pub(crate) async fn market_stock_quote(payload: Option<Value>) -> Result<Value, String> {
+pub(crate) async fn market_stock_quote(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    ensure_market_allowed(&state)?;
     let symbol = payload.as_ref().and_then(|p| p.get("symbol")).and_then(|v| v.as_str()).unwrap_or("");
     Ok(get_quote(symbol).await.unwrap_or(Value::Null))
 }
 
 #[tauri::command]
-pub(crate) async fn market_stock_detail(payload: Option<Value>) -> Result<Value, String> {
+pub(crate) async fn market_stock_detail(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    ensure_market_allowed(&state)?;
     let symbol = payload.as_ref().and_then(|p| p.get("symbol")).and_then(|v| v.as_str()).unwrap_or("");
     Ok(get_stock_detail(symbol).await.unwrap_or(Value::Null))
 }
 
 #[tauri::command]
-pub(crate) async fn market_stock_detail_enhanced(payload: Option<Value>) -> Result<Value, String> {
+pub(crate) async fn market_stock_detail_enhanced(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    ensure_market_allowed(&state)?;
     let symbol = payload.as_ref().and_then(|p| p.get("symbol")).and_then(|v| v.as_str()).unwrap_or("");
     let detail = get_stock_detail(symbol).await.unwrap_or_else(|| json!({"symbol": symbol}));
     let meta: &[(&str, &str, &str)] = &[
@@ -993,14 +1017,16 @@ pub(crate) async fn market_stock_detail_enhanced(payload: Option<Value>) -> Resu
 }
 
 #[tauri::command]
-pub(crate) async fn market_stock_news(payload: Option<Value>) -> Result<Value, String> {
+pub(crate) async fn market_stock_news(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    ensure_market_allowed(&state)?;
     let symbol = payload.as_ref().and_then(|p| p.get("symbol")).and_then(|v| v.as_str()).unwrap_or("");
     let name = payload.as_ref().and_then(|p| p.get("name")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(symbol);
     Ok(json!(get_stock_news(name).await))
 }
 
 #[tauri::command]
-pub(crate) async fn market_coin_detail(payload: Option<Value>) -> Result<Value, String> {
+pub(crate) async fn market_coin_detail(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    ensure_market_allowed(&state)?;
     let coin_id = payload.as_ref().and_then(|p| p.get("coinId")).and_then(|v| v.as_str()).unwrap_or("bitcoin");
     let url = format!("https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids={}&order=market_cap_desc&per_page=1&page=1&sparkline=false&price_change_percentage=7d,30d,1y", percent_encode(coin_id));
     if let Ok(data) = fetch_json(&url).await {
@@ -1032,13 +1058,15 @@ pub(crate) async fn market_coin_detail(payload: Option<Value>) -> Result<Value, 
 }
 
 #[tauri::command]
-pub(crate) async fn market_coin_chart(payload: Option<Value>) -> Result<Value, String> {
+pub(crate) async fn market_coin_chart(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    ensure_market_allowed(&state)?;
     // Shares the crypto chart implementation.
-    market_crypto_chart(payload).await
+    market_crypto_chart(state, payload).await
 }
 
 #[tauri::command]
-pub(crate) async fn options_chain(payload: Option<Value>) -> Result<Value, String> {
+pub(crate) async fn options_chain(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    ensure_market_allowed(&state)?;
     let symbol = payload.as_ref().and_then(|p| p.get("symbol")).and_then(|v| v.as_str()).unwrap_or("");
     let expiration = payload.as_ref().and_then(|p| p.get("expiration")).and_then(|v| v.as_str()).map(|s| s.to_string());
 
@@ -1247,4 +1275,23 @@ fn parse_date_only(s: &str) -> Option<i64> {
     let m: u32 = parts[1].parse().ok()?;
     let d: u32 = parts[2].parse().ok()?;
     Some(days_from_civil(y, m, d) * 86400)
+}
+
+#[cfg(test)]
+mod tests_local_only {
+    use super::*;
+
+    #[test]
+    fn yahoo_fetch_blocked_when_local_only_static_on() {
+        use std::sync::atomic::Ordering;
+        let mut blocked = false;
+        for _ in 0..5 {
+            crate::llm::LOCAL_ONLY_ACTIVE.store(true, Ordering::SeqCst);
+            let q = futures::executor::block_on(get_quote("AAPL"));
+            let c = futures::executor::block_on(get_chart("AAPL", "5d", "1d"));
+            if q.is_none() && c.is_empty() { blocked = true; break; }
+        }
+        crate::llm::LOCAL_ONLY_ACTIVE.store(false, Ordering::SeqCst);
+        assert!(blocked, "Yahoo fetch helpers must return nothing in Local-Only mode");
+    }
 }

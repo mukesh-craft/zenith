@@ -40,11 +40,21 @@ export default function Settings() {
   const [brokerMsg, setBrokerMsg] = useState('')
   const [brokerError, setBrokerError] = useState('')
   const [skills, setSkills] = useState<any[]>([])
+  const [localOnly, setLocalOnly] = useState(false)
 
   const refreshBrokerStatus = async () => {
     try { setBrokerStatus(await window.api.brokerStatus()) } catch {}
   }
   useEffect(() => { refreshBrokerStatus() }, [])
+  useEffect(() => { window.api?.getSetting?.('localOnlyMode').then((v: any) => setLocalOnly(v === 'true' || v === '1')).catch(() => {}) }, [])
+  const toggleLocalOnly = async (on: boolean) => {
+    setLocalOnly(on)
+    try {
+      if (on) await window.api.localAutodetect()
+      await window.api.setSetting('localOnlyMode', on ? 'true' : 'false')
+      if (on) window.location.reload()
+    } catch {}
+  }
   useEffect(() => { window.api?.memoryListSkills?.().then((s: any) => setSkills(Array.isArray(s) ? s : [])).catch(() => {}) }, [])
 
   const currentProvider = customProviders.find((p) => p.id === selectedProviderId)
@@ -150,6 +160,13 @@ export default function Settings() {
           </button>
           <span className="text-[11px] text-ash font-body">Local models run 100% on-device — no API key needed. Cloud providers are opt-in.</span>
         </div>
+        <label className="flex items-center gap-2.5 mb-4 cursor-pointer select-none">
+          <input type="checkbox" checked={localOnly} onChange={(e) => toggleLocalOnly(e.target.checked)} className="accent-brass h-4 w-4" />
+          <span>
+            <span className="text-[13px] text-ivory font-body font-medium block">Local-Only Mode</span>
+            <span className="text-[11px] text-ash font-body block">Only Ollama / LM Studio on this Mac. Cloud providers and Yahoo market data are disabled.</span>
+          </span>
+        </label>
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2">
           {customProviders.map((p) => (
             <button

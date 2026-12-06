@@ -209,7 +209,8 @@ pub(crate) fn portfolio_get_transactions(state: State<'_, crate::DbState>, paylo
 }
 
 #[tauri::command]
-pub(crate) async fn portfolio_fetch_prices(payload: Option<Value>) -> Result<Value, String> {
+pub(crate) async fn portfolio_fetch_prices(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    crate::yahoo::ensure_market_allowed(&state)?;
     let tickers: Vec<Value> = payload.as_ref().and_then(|p| p.get("tickers")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
     let mut set = tokio::task::JoinSet::new();
     for t in &tickers {

@@ -561,3 +561,25 @@ complete through Rig+proxy against live Ollama. Cloud reasoning_effort
 on the Rig path remains unapplied (no setter exists); the claim stays
 corrected in EffortConfig docs. Proxy threads stop via AtomicBool at
 every run_rig_chat return path.
+
+## Enforced Local-Only mode (2026-12-06)
+
+localOnlyMode setting (Settings toggle + TopBar lock pill) makes
+local-only the enforced sole operating mode, not just a default:
+- resolve_provider forces ollama/lmstudio (overriding any cloud
+  selection, with model snapped to the local provider list) unless the
+  caller passed an explicit per-call override (e.g. Benchmark).
+- Yahoo is disabled at every layer: all 15 market_* commands and
+  portfolio_fetch_prices return a Local-Only error via
+  ensure_market_allowed, and the internal get_quote/get_chart fetch
+  helpers consult a process-wide static flag (refreshed from DB at
+  startup and on every localOnlyMode setting change) so agent tools
+  and portfolio pricing also stop cold. News/web content retrieval
+  and the user's own broker API remain user-initiated and untouched.
+- Proven end-to-end: ignored real-server test presets a Google
+  selection + Local-Only on, then asserts resolution returns
+  ollama/qwen, Yahoo fetch returns nothing, and a Rig agent run with
+  Hermes skill injection completes against the real local server.
+  Unit tests cover forcing, explicit-override respect, static-flag
+  refresh, and Yahoo blocking. Live Kite sync remains pending the
+  user's own credentials (Settings -> Broker Connection).

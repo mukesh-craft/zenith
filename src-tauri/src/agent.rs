@@ -1741,3 +1741,60 @@ mod tests_local_proxy_real {
         }
     }
 }
+
+#[cfg(test)]
+mod tests_local_only_e2e {
+    use super::*;
+
+    fn run_async<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(f)
+    }
+
+    /// Enforced Local-Only mode e2e against the real local server: with a
+    /// cloud provider preselected in settings, Local-Only must force the
+    /// local provider in resolve_provider, disable the Yahoo fetch path,
+    /// and complete a Rig agent run (with Hermes skill injection) purely
+    /// against the local model. Ignored by default; run explicitly:
+    ///   cargo test real_ollama_local_only -- --ignored --nocapture
+    #[test]
+    #[ignore = "requires a running local Ollama server with a pulled model"]
+    fn real_ollama_local_only_mode_forces_local_path() {
+        let _guard = crate::llm::real_ollama_gate::lock();
+        let model_name = std::env::var("ZENITH_OLLAMA_MODEL").unwrap_or_else(|_| "qwen2.5:0.5b".to_string());
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::init_db(&conn).unwrap();
+        conn.execute("INSERT INTO settings (key, value) VALUES ('selectedProvider', 'google'), ('selectedModel', 'gemini-2.0-flash'), ('localOnlyMode', 'true') ON CONFLICT(key) DO UPDATE SET value = excluded.value", []).unwrap();
+        conn.execute("UPDATE providers SET models = ?1 WHERE id = 'ollama'", rusqlite::params![serde_json::json!([model_name.clone()]).to_string()]).unwrap();
+        crate::memory::record_episode(&conn, Some("u1"), "Compute SIP returns for RELIANCE portfolio monthly", &["market_quote".to_string(), "calculate".to_string()], "success", "").unwrap();
+        let skills = crate::memory::recall_skills(&conn, Some("u1"), "SIP returns RELIANCE portfolio", 3);
+        let skills_text = crate::memory::format_skills_for_prompt(&skills);
+        assert!(skills_text.contains("calculate"));
+        let (pid, mdl, base, key) = crate::llm::resolve_provider(&conn, None, None);
+        assert_eq!(pid, "ollama", "Local-Only must override the cloud selection");
+        assert_eq!(mdl, model_name);
+        crate::llm::refresh_local_only_static(&conn);
+        assert!(crate::llm::local_only_active());
+        let model = build_model(&pid, &mdl, &base, &key).unwrap();
+        let preamble = format!("You are Zenith, a finance assistant. Answer concisely with concrete numbers.\n\n{}", skills_text);
+        let agent = AgentBuilder::new(model).preamble(preamble).build();
+        let dbg = run_async(async {
+            let yahoo_blocked = crate::yahoo::get_quote("AAPL").await.is_none();
+            let mut stream = agent.prompt("Compute SIP returns: 10000 monthly for 10 years at 12% annual return. Give the future value.").max_turns(10).stream();
+            let mut out = String::new();
+            while let Some(item) = stream.next().await {
+                if let Ok(MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Text { text: t, .. }))) = item { out.push_str(&t); }
+            }
+            if out.trim().is_empty() {
+                if let Ok(resp) = agent.prompt("Compute SIP returns: 10000 monthly for 10 years at 12% annual return. Give the future value.").max_turns(10).await {
+                    out = resp.output().to_string();
+                }
+            }
+            (out, yahoo_blocked)
+        });
+        conn.execute("UPDATE settings SET value = 'false' WHERE key = 'localOnlyMode'", []).unwrap();
+        crate::llm::refresh_local_only_static(&conn);
+        assert!(!crate::llm::local_only_active());
+        assert!(dbg.1, "Yahoo fetch must be disabled in Local-Only mode");
+        assert!(dbg.0.chars().any(|c| c.is_ascii_digit()) && dbg.0.len() > 20, "local-only Rig reply must be substantive: {}", &dbg.0[..dbg.0.len().min(300)]);
+    }
+}

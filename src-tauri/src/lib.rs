@@ -621,6 +621,9 @@ fn settings_set_setting(state: tauri::State<'_, DbState>, payload: Option<Value>
         params![key, value],
     )
     .map_err(|e| e.to_string())?;
+    if key.ends_with("localOnlyMode") {
+        crate::llm::refresh_local_only_static(&conn);
+    }
     Ok(true)
 }
 
@@ -1070,6 +1073,7 @@ pub fn run() {
             let db_path = data_dir.join("zenith.db");
             let conn = Connection::open(&db_path)?;
             init_db(&conn)?;
+            crate::llm::refresh_local_only_static(&conn);
             app.manage(DbState(Mutex::new(conn)));
             {
                 let handle = app.handle().clone();

@@ -16,6 +16,25 @@ fn scoped_setting(conn: &Connection, key: &str) -> Option<String> {
     crate::db_setting(conn, key)
 }
 
+/// Local-Only mode (persisted setting): only Ollama/LM Studio on this Mac
+/// may be used; cloud providers and Yahoo market data are disabled.
+/// Enforced in resolve_provider (LLM) and at the Yahoo command/fetch layer.
+pub(crate) fn local_only_enabled(conn: &Connection) -> bool {
+    scoped_setting(conn, "localOnlyMode").map(|v| v.trim() == "true" || v.trim() == "1").unwrap_or(false)
+}
+
+pub(crate) static LOCAL_ONLY_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Refresh the process-wide fast-path flag consulted by Yahoo fetch helpers
+/// that have no DB handle (agent tools, portfolio pricing).
+pub(crate) fn refresh_local_only_static(conn: &Connection) {
+    LOCAL_ONLY_ACTIVE.store(local_only_enabled(conn), std::sync::atomic::Ordering::SeqCst);
+}
+
+pub(crate) fn local_only_active() -> bool {
+    LOCAL_ONLY_ACTIVE.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 pub(crate) fn resolve_provider(conn: &Connection, provider_override: Option<&str>, model_override: Option<&str>) -> (String, String, String, String) {
     let provider_id = provider_override.map(|s| s.to_string())
         .filter(|s| !s.is_empty())
@@ -31,6 +50,23 @@ pub(crate) fn resolve_provider(conn: &Connection, provider_override: Option<&str
             if let Ok(arr) = serde_json::from_str::<Value>(&models_json) {
                 if let Some(first) = arr.as_array().and_then(|a| a.first()).and_then(|v| v.as_str()) { model = first.to_string(); }
             }
+        }
+    }
+    // Local-Only mode enforcement: an explicit cloud selection is overridden
+    // by the local provider (never the reverse). Explicit per-call overrides
+    // (e.g. Benchmark) are respected - they are the user testing that model.
+    let mut provider_id = provider_id;
+    if provider_override.is_none() && local_only_enabled(conn) && !matches!(provider_id.as_str(), "ollama" | "lmstudio") {
+        let has_ollama = conn.query_row("SELECT COUNT(*) FROM providers WHERE id = 'ollama'", [], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0;
+        provider_id = if has_ollama { "ollama".to_string() } else { "lmstudio".to_string() };
+        let local_models: Vec<String> = conn.query_row("SELECT models FROM providers WHERE id = ?1", rusqlite::params![provider_id], |r| r.get::<_, String>(0))
+            .optional().ok().flatten()
+            .and_then(|j| serde_json::from_str::<Value>(&j).ok())
+            .and_then(|v| v.as_array().cloned())
+            .map(|a| a.iter().filter_map(|m| m.as_str().map(|s| s.to_string())).collect())
+            .unwrap_or_default();
+        if !local_models.is_empty() && !local_models.contains(&model) {
+            model = local_models[0].clone();
         }
     }
     // Stale-model guard: a saved model belonging to a *different* provider
@@ -544,5 +580,42 @@ pub(crate) mod real_ollama_gate {
     /// one model at a time reliably; parallel suites contend and flake.
     pub(crate) fn lock() -> MutexGuard<'static, ()> {
         LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[cfg(test)]
+mod tests_local_only {
+    use super::*;
+
+    fn temp_conn() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::init_db(&conn).unwrap();
+        conn
+    }
+
+    #[test]
+    fn local_only_forces_ollama_over_cloud_selection() {
+        let conn = temp_conn();
+        conn.execute("UPDATE providers SET models = ?1 WHERE id = 'ollama'", rusqlite::params![json!(["qwen2.5:0.5b"]).to_string()]).unwrap();
+        set_scoped_setting(&conn, None, "selectedProvider", "google").unwrap();
+        set_scoped_setting(&conn, None, "selectedModel", "gemini-2.0-flash").unwrap();
+        // Control: without Local-Only, the cloud selection resolves as-is.
+        let (pid0, _, _, _) = resolve_provider(&conn, None, None);
+        assert_eq!(pid0, "google");
+        set_scoped_setting(&conn, None, "localOnlyMode", "true").unwrap();
+        assert!(local_only_enabled(&conn));
+        let (pid, model, base, _) = resolve_provider(&conn, None, None);
+        assert_eq!(pid, "ollama", "Local-Only must force the local provider");
+        assert_eq!(model, "qwen2.5:0.5b");
+        assert!(base.contains("11434"), "local base url: {}", base);
+        // Explicit per-call override (e.g. Benchmark) is still respected.
+        let (pid2, _, _, _) = resolve_provider(&conn, Some("google"), Some("gemini-2.0-flash"));
+        assert_eq!(pid2, "google");
+        // Static fast-path flag follows the DB setting.
+        refresh_local_only_static(&conn);
+        assert!(local_only_active());
+        set_scoped_setting(&conn, None, "localOnlyMode", "false").unwrap();
+        refresh_local_only_static(&conn);
+        assert!(!local_only_active());
     }
 }

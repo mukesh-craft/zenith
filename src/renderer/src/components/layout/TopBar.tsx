@@ -37,9 +37,11 @@ export default function TopBar() {
   const menuRef = useRef<HTMLDivElement>(null)
   const [effort, setEffort] = useState('medium')
   const [browserOpen, setBrowserOpen] = useState(false)
+  const [localOnly, setLocalOnly] = useState(false)
 
   useEffect(() => {
     window.api?.getSetting?.('reasoningEffort').then((v: any) => { if (v) setEffort(String(v)) }).catch(() => {})
+    window.api?.getSetting?.('localOnlyMode').then((v: any) => setLocalOnly(v === 'true' || v === '1')).catch(() => {})
   }, [])
 
   const pickEffort = (tier: string) => {
@@ -112,6 +114,13 @@ export default function TopBar() {
           onKeyDown={(e) => { if (e.key === 'Enter') setCurrentPage('history') }}
         />
       </div>
+
+      {localOnly && (
+        <span className="hidden md:inline-flex items-center gap-1 text-[11px] text-brass border border-brass/40 bg-brass/10 rounded-full px-2 py-[3px] font-body shrink-0" title="Local-Only mode: only Ollama/LM Studio on this Mac; cloud providers and Yahoo disabled">
+          <span className="material-symbols-outlined" style={{ fontSize: 12 }} aria-hidden="true">lock</span>
+          Local only
+        </span>
+      )}
 
       <div className="mac-segmented hidden md:inline-flex shrink-0" role="group" aria-label="Reasoning effort">
         {EFFORT_TIERS.map((t) => (
