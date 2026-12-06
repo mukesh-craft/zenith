@@ -21,12 +21,6 @@ const PHASE_LABELS: Record<string, { text: string; icon: string; color: string }
   tool: { text: 'Using tools…', icon: 'build', color: 'text-accent' },
 }
 
-const QUICK_ACTIONS = [
-  { tag: 'IDX', title: 'Deep dive into NSE indices', text: 'Deep dive into NSE indices: levels vs 52-week range, 1M/3M/1Y returns, what drove today (news, India VIX, breadth, FII/DII flows), valuation context, key risks, and what to watch next.' },
-  { tag: 'CMP', title: 'Compare ICICI Bank & HDFC Bank', text: 'Compare ICICI Bank & HDFC Bank: prices and 1Y returns, valuation (P/E, PEG if available), fundamentals (ROE, NIM, GNPA if available), recent news drivers, and key risks for each.' },
-  { tag: 'CAP', title: 'Explain market capitalisation', text: 'Explain Market Capitalisation' },
-  { tag: 'GLD', title: 'Analyze gold performance', text: 'Analyze gold performance: 1M/3M/1Y returns vs 52-week range, drivers (dollar, real yields, central-bank buying, geopolitics), and key risks.' },
-]
 
 function formatTime(d: Date): string {
   return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
@@ -477,74 +471,8 @@ export default function Chat() {
 
   const phaseInfo = agentPhase ? (PHASE_LABELS[agentPhase] || PHASE_LABELS.thinking) : null
 
-  return (
-    <div className="flex h-[calc(100dvh-84px)] min-h-0 bg-black">
-      <input ref={fileInputRef} type="file" className="hidden" accept=".csv,.json,.txt,.md,.tsv" multiple onChange={handleFileChange} />
-
-      <div className="flex min-w-0 flex-1">
-        <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex h-[44px] shrink-0 items-center gap-2 border-b border-white/[0.08] px-3">
-            <h1 className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ivory">{currentConversation?.title || 'New Session'}</h1>
-            {phaseInfo && isStreaming && (
-              <span className="flex shrink-0 items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 text-[11px] text-fog">
-                <span className={'material-symbols-outlined animate-spin text-[13px] ' + phaseInfo.color} aria-hidden="true">{phaseInfo.icon}</span>
-                {phaseInfo.text}
-              </span>
-            )}
-          </div>
-
-          {!hasMessages && !isStreaming ? (
-            <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-8">
-              <div className="w-full max-w-[680px]">
-                <div className="mb-6 flex flex-col items-center text-center">
-                  <img src="/logo.png" alt="Zenith" className="mb-4 h-12 w-12 rounded-[12px] shadow-[0_12px_32px_rgba(0,0,0,0.5)]" />
-                  <h2 className="text-[22px] font-semibold tracking-tight text-ivory">How can I help?</h2>
-                  <p className="mt-1 text-[13px] text-fog">Live indices, sector comparisons, and portfolio research — with sources.</p>
-                </div>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {QUICK_ACTIONS.map((action, i) => (
-                    <button
-                      key={i}
-                      onClick={() => { setInput(action.text); textareaRef.current?.focus() }}
-                      className="group rounded-xl border border-white/[0.08] bg-white/[0.03] p-3.5 text-left transition-colors hover:border-accent/40 hover:bg-white/[0.06]"
-                    >
-                      <span className="mb-2 inline-block rounded bg-accent/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-wide text-accent">{action.tag}</span>
-                      <span className="block text-[13px] font-medium leading-snug text-ivory">{action.title}</span>
-                      <span className="mt-1 line-clamp-2 block text-[12px] leading-snug text-ash">{action.text}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="flex-1 overflow-y-auto px-4 py-5">
-              <div className="mx-auto w-full max-w-[760px]">
-                {messages.map((msg: any, idx: number) => (
-                  <MessageItem key={msg.id} msg={msg} isLastAssistant={idx === messages.length - 1} onRegenerate={regenerateLast} />
-                ))}
-                {isStreaming && (streamingContent || streamingReasoning || (streamingToolCalls && streamingToolCalls.length > 0)) && (
-                  <div className="mb-6">
-                    <div className="mb-2 flex items-center gap-2">
-                      <img src="/logo.png" alt="" className="h-5 w-5 rounded-[5px] object-cover" />
-                      <span className="text-[13px] font-semibold text-ivory font-body">Zenith</span>
-                    </div>
-                    <TurnActivity reasoning={streamingReasoning} toolCalls={streamingToolCalls} live />
-                    {streamingContent && (
-                      <div className="text-[14px] leading-[1.65] text-ivory/95 font-body">
-                        <RenderMessage content={streamingContent} />
-                        <span className="ml-0.5 inline-block h-[14px] w-[7px] animate-pulse rounded-[2px] bg-accent/80 align-[-2px]" aria-hidden="true" />
-                      </div>
-                    )}
-                  </div>
-                )}
-                <div ref={messagesEndRef} />
-              </div>
-            </div>
-          )}
-
-          <div className="shrink-0 px-3 pb-3 pt-1 md:px-4">
-            <div className="mx-auto w-full max-w-[760px]">
-              <form onSubmit={handleSubmit} className="relative">
+  const composerForm = (
+<form onSubmit={handleSubmit} className="relative">
                 <div ref={providerMenuRef} className="contents">
                   {slashOpen && (
                     <div className="mac-menu-popover absolute bottom-full left-3 z-50 mb-2 w-80 py-1" role="menu" aria-label="Slash commands">
@@ -593,7 +521,7 @@ export default function Chat() {
                     </div>
                   )}
                 </div>
-                <div className="rounded-[24px] border border-white/[0.1] bg-[#141415] px-3 pb-2 pt-3 transition-all duration-150 focus-within:border-accent/60 focus-within:ring-[3px] focus-within:ring-accent/25">
+                <div className="rounded-[14px] border border-white/[0.1] bg-[#141415] px-3 pb-2 pt-3 transition-all duration-150 focus-within:border-accent/60 focus-within:ring-[3px] focus-within:ring-accent/25">
                   {attachedFileIds.length > 0 && (
                     <div className="mb-2 flex flex-wrap gap-1.5">
                       {attachedFileIds.map((id: string) => {
@@ -613,12 +541,13 @@ export default function Chat() {
                   )}
                   <textarea
                     ref={textareaRef}
+                    autoFocus
                     value={input}
                     onChange={handleInput}
                     onKeyDown={handleKeyDown}
                     rows={1}
                     className="chatbox-textarea max-h-[200px] min-h-[44px] w-full resize-none px-1.5 text-[14px] text-ivory outline-none placeholder:text-ash font-body"
-                    placeholder={attachedFileIds.length > 0 ? 'Ask about your data…' : 'Ask Zenith…' }
+                    placeholder={attachedFileIds.length > 0 ? 'Ask about your data…' : 'Ask anything, / for commands…'}
                     disabled={isStreaming}
                   />
                   <div className="flex items-center gap-1 pt-1">
@@ -640,9 +569,9 @@ export default function Chat() {
                         aria-expanded={showModelMenu}
                         aria-label="Select model"
                         title={modelLabel}
-                        className="flex h-7 max-w-[220px] shrink-0 items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.06] px-2.5 text-[12px] text-ivory transition-colors hover:bg-white/[0.1]"
+                        className="flex h-7 max-w-[260px] shrink-0 items-center gap-1 rounded-md px-1.5 text-[13px] text-fog transition-colors hover:text-ivory"
                       >
-                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+                        
                         <span className="truncate">{modelLabel}</span>
                         <span className="material-symbols-outlined shrink-0 text-[14px] text-fog" aria-hidden="true">expand_more</span>
                       </button>
@@ -709,16 +638,14 @@ export default function Chat() {
                     >
                       <span className="material-symbols-outlined text-[18px]" aria-hidden="true">public</span>
                     </button>
-                    <button type="button" aria-label="Voice input" title="Voice input" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-fog transition-colors hover:bg-white/[0.08] hover:text-ivory">
-                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">mic</span>
-                    </button>
+                    
                     {isStreaming ? (
                       <button
                         type="button"
                         onClick={() => cancelStreaming?.()}
                         aria-label="Stop generating"
                         title="Stop generating"
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-loss/90 text-white transition-[filter] hover:brightness-110 active:brightness-90"
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-loss/90 text-white transition-[filter] hover:brightness-110 active:brightness-90"
                       >
                         <span className="material-symbols-outlined text-[18px]" aria-hidden="true">stop</span>
                       </button>
@@ -728,7 +655,7 @@ export default function Chat() {
                         disabled={!input.trim()}
                         aria-label="Send message"
                         title="Send message"
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-white transition-[filter] hover:brightness-110 active:brightness-90 disabled:opacity-30"
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-white/[0.14] text-ivory transition-colors hover:bg-white/[0.22] disabled:opacity-30"
                       >
                         <span className="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_upward</span>
                       </button>
@@ -736,12 +663,80 @@ export default function Chat() {
                   </div>
                 </div>
               </form>
+  )
+
+  return (
+    <div className="flex h-[calc(100dvh-84px)] min-h-0 bg-black">
+      <input ref={fileInputRef} type="file" className="hidden" accept=".csv,.json,.txt,.md,.tsv" multiple onChange={handleFileChange} />
+
+      <div className="flex min-w-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col">
+          {(hasMessages || isStreaming) && (
+          <div className="flex h-[44px] shrink-0 items-center gap-2 border-b border-white/[0.08] px-3">
+            <h1 className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ivory">{currentConversation?.title || 'New Session'}</h1>
+            {phaseInfo && isStreaming && (
+              <span className="flex shrink-0 items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 text-[11px] text-fog">
+                <span className={'material-symbols-outlined animate-spin text-[13px] ' + phaseInfo.color} aria-hidden="true">{phaseInfo.icon}</span>
+                {phaseInfo.text}
+              </span>
+            )}
+          </div>
+          )}
+
+          {!hasMessages && !isStreaming ? (
+            <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-8">
+              <div className="mb-10 select-none pointer-events-none font-display font-black leading-none tracking-[0.06em] text-[clamp(64px,11vw,124px)] text-white/[0.07]" aria-hidden="true">
+                zenith
+              </div>
+              <div className="w-full max-w-[720px]">
+                {composerForm}
+                <div className="mt-3 flex items-center justify-between px-1">
+                  <span className="flex items-center gap-2 text-[12px] text-ash font-body">
+                    <img src="/logo.png" alt="" className="h-4 w-4 rounded-[4px] object-cover" />
+                    Zenith
+                  </span>
+                  <span className="text-[12px] text-ash font-body">{activeProvider?.name || ''}</span>
+                </div>
+              </div>
+            </div>
+          ) : (
+            
+<div className="flex-1 overflow-y-auto px-4 py-5">
+              <div className="mx-auto w-full max-w-[760px]">
+                {messages.map((msg: any, idx: number) => (
+                  <MessageItem key={msg.id} msg={msg} isLastAssistant={idx === messages.length - 1} onRegenerate={regenerateLast} />
+                ))}
+                {isStreaming && (streamingContent || streamingReasoning || (streamingToolCalls && streamingToolCalls.length > 0)) && (
+                  <div className="mb-6">
+                    <div className="mb-2 flex items-center gap-2">
+                      <img src="/logo.png" alt="" className="h-5 w-5 rounded-[5px] object-cover" />
+                      <span className="text-[13px] font-semibold text-ivory font-body">Zenith</span>
+                    </div>
+                    <TurnActivity reasoning={streamingReasoning} toolCalls={streamingToolCalls} live />
+                    {streamingContent && (
+                      <div className="text-[14px] leading-[1.65] text-ivory/95 font-body">
+                        <RenderMessage content={streamingContent} />
+                        <span className="ml-0.5 inline-block h-[14px] w-[7px] animate-pulse rounded-[2px] bg-accent/80 align-[-2px]" aria-hidden="true" />
+                      </div>
+                    )}
+                  </div>
+                )}
+                <div ref={messagesEndRef} />
+              </div>
+            </div>
+          )}
+
+          {(hasMessages || isStreaming) && (
+          <div className="shrink-0 px-3 pb-3 pt-1 md:px-4">
+            <div className="mx-auto w-full max-w-[760px]">
+              {composerForm}
               <div className="mt-2 flex items-center justify-between gap-3 px-1 text-[11px] text-ash">
                 <span>Enter to send · Shift+Enter for a new line</span>
                 <span className="truncate">Zenith can make mistakes. Verify important financial data.</span>
               </div>
             </div>
           </div>
+          )}
         </div>
 
       </div>
