@@ -235,7 +235,7 @@ const MessageItem = React.memo(({ msg, isLastAssistant, onRegenerate }: { msg: a
   return (
     <div className="mb-6 group">
       <div className="mb-2 flex items-center gap-2">
-        <img src="/logo.png" alt="" className="h-5 w-5 rounded-[5px] object-cover" />
+        <img src="/logo.png" alt="" className="h-5 w-5 aspect-square shrink-0" />
         <span className="text-[13px] font-semibold text-ivory font-body">Zenith</span>
         <span className="text-[11px] text-ash font-body">{formatTime(ts)}</span>
       </div>
@@ -766,7 +766,7 @@ export default function Chat() {
                 {composerForm}
                 <div className="mt-3 flex items-center justify-between px-1">
                   <span className="flex items-center gap-2 text-[12px] text-ash font-body">
-                    <img src="/logo.png" alt="" className="h-4 w-4 rounded-[4px] object-cover" />
+                    <img src="/logo.png" alt="" className="h-4 w-4 aspect-square shrink-0" />
                     Zenith
                   </span>
                   <span className="text-[12px] text-ash font-body">{activeProvider?.name || ''}</span>
@@ -783,7 +783,7 @@ export default function Chat() {
                 {isStreaming && (streamingContent || streamingReasoning || (streamingToolCalls && streamingToolCalls.length > 0)) && (
                   <div className="mb-6">
                     <div className="mb-2 flex items-center gap-2">
-                      <img src="/logo.png" alt="" className="h-5 w-5 rounded-[5px] object-cover" />
+                      <img src="/logo.png" alt="" className="h-5 w-5 aspect-square shrink-0" />
                       <span className="text-[13px] font-semibold text-ivory font-body">Zenith</span>
                     </div>
                     <TurnActivity reasoning={streamingReasoning} toolCalls={streamingToolCalls} live />

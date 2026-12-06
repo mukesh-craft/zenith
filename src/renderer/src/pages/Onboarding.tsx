@@ -65,7 +65,7 @@ export default function Onboarding() {
       <div className="w-full max-w-lg">
         {/* Logo */}
         <div className="flex justify-center mb-8">
-          <img src="/logo.png" alt="Zenith Finance" className="h-16 w-16 rounded-[14px] shadow-[0_12px_32px_rgba(0,0,0,0.5)]" />
+          <img src="/logo.png" alt="Zenith Finance" className="h-16 w-16 aspect-square drop-shadow-[0_12px_28px_rgba(0,0,0,0.5)]" />
         </div>
 
         <div className="text-center mb-8">

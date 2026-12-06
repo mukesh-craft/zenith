@@ -57,8 +57,8 @@ export default function Sidebar() {
       <div className="h-[52px] shrink-0" aria-hidden="true" />
 
       <div className="flex items-center gap-2 px-4 pb-4">
-        <img src="/logo.png" alt="Zenith Finance" className="h-6 w-6 rounded-[6px] object-cover" />
-        <span className="text-[13px] font-semibold text-ivory tracking-[-0.01em]">Zenith Finance</span>
+        <img src="/logo.png" alt="Zenith Finance" className="h-6 w-6 shrink-0 aspect-square" />
+        <span className="font-display text-[15px] font-bold leading-none tracking-[-0.02em] text-ivory">Zenith Finance</span>
       </div>
 
       <nav className="flex-1 overflow-y-auto px-2 pb-2" aria-label="Primary">
