@@ -196,7 +196,7 @@ function TurnActivity({ reasoning, toolCalls, thinkingMs, live }: {
             </div>
             {t.svg && (
               <div
-                className="mb-2 ml-[26px] max-w-[560px] overflow-hidden rounded-xl [&>svg]:h-auto [&>svg]:w-full"
+                className="mb-2 ml-[26px] max-w-[560px] overflow-hidden rounded-xl bg-[#101012] [&>svg]:h-auto [&>svg]:w-full"
                 dangerouslySetInnerHTML={{ __html: t.svg }}
               />
             )}

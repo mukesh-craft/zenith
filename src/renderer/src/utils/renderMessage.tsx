@@ -480,7 +480,7 @@ function renderBlocks(content: string): React.ReactNode[] {
         return (
           <div
             key={idx}
-            className="my-3 flex justify-center [&>svg]:h-auto [&>svg]:max-w-full"
+            className="my-3 flex justify-center rounded-xl bg-[#101012] p-2 [&>svg]:h-auto [&>svg]:max-w-full"
             dangerouslySetInnerHTML={{ __html: safeSvg }}
           />
         )

@@ -35,6 +35,8 @@ interface Api {
 
   // Agent status
   onAgentStatus: (callback: (status: { phase: string; message: string; detail?: string; ts: number; name?: string; status?: string; callId?: string; durationMs?: number }) => void) => void
+  onAgentConfirmRequest: (callback: (req: { id: string; tool: string; detail: string }) => void) => void
+  respondAgentConfirm: (id: string, approved: boolean) => Promise<boolean>
   removeAgentStatusListener: () => void
 
   // Dashboard command agent

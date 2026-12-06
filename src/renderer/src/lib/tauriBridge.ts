@@ -16,6 +16,7 @@ function call<T>(command: string, payload?: Payload): Promise<T> {
 
 const streamUnlisteners: UnlistenFn[] = []
 const agentUnlisteners: UnlistenFn[] = []
+const confirmUnlisteners: UnlistenFn[] = []
 
 const api: Api = {
   // Chat
@@ -73,6 +74,10 @@ const api: Api = {
   removeAgentStatusListener: () => {
     agentUnlisteners.splice(0).forEach((u) => u())
   },
+  onAgentConfirmRequest: (callback) => {
+    listen<any>('agent-confirm-request', (e) => callback(e.payload)).then((u) => confirmUnlisteners.push(u))
+  },
+  respondAgentConfirm: (id, approved) => call('agent_confirm_response', { id, approved }),
 
   // Dashboard command agent
   runAgent: (command, mode) => call('agent_run', { command, mode }),

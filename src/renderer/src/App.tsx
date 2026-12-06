@@ -39,6 +39,19 @@ function App() {
   const checkSessionAction = useChatStore((s) => s.checkSessionAction)
   const [ready, setReady] = useState(false)
   const [checkingAuth, setCheckingAuth] = useState(true)
+  const [confirmReq, setConfirmReq] = useState<{ id: string; tool: string; detail: string } | null>(null)
+
+  useEffect(() => {
+    const api: any = (window as any).api
+    if (!api?.onAgentConfirmRequest) return
+    api.onAgentConfirmRequest((req: any) => setConfirmReq(req))
+  }, [])
+
+  const answerConfirm = (approved: boolean) => {
+    const req = confirmReq
+    setConfirmReq(null)
+    if (req) (window as any).api?.respondAgentConfirm?.(req.id, approved)?.catch?.(() => {})
+  }
 
   useEffect(() => {
     const init = async () => {
@@ -111,6 +124,25 @@ function App() {
         </main>
       </div>
       <MobileNav />
+      {confirmReq && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4" role="alertdialog" aria-label="Agent action confirmation">
+          <div className="w-full max-w-sm rounded-2xl border border-white/[0.12] bg-[#141415] p-5 shadow-2xl">
+            <div className="mb-1 flex items-center gap-2">
+              <span className="material-symbols-outlined text-[20px] text-accent" aria-hidden="true">shield</span>
+              <h2 className="text-[15px] font-semibold text-ivory">Allow the agent to continue?</h2>
+            </div>
+            <p className="text-[13px] leading-relaxed text-fog font-body">
+              The agent wants to run <span className="font-mono text-ivory">{confirmReq.tool}</span>
+              {confirmReq.detail ? <> — <span className="text-ivory">{confirmReq.detail}</span></> : null}.
+            </p>
+            <p className="mt-1 text-[11px] text-ash font-body">It times out and is denied automatically after 2 minutes.</p>
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button onClick={() => answerConfirm(false)} className="rounded-full border border-white/[0.12] px-4 py-2 text-[13px] text-fog transition-colors hover:bg-white/[0.08] hover:text-ivory">Deny</button>
+              <button onClick={() => answerConfirm(true)} autoFocus className="rounded-full bg-accent px-4 py-2 text-[13px] font-medium text-white transition-[filter] hover:brightness-110">Allow</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

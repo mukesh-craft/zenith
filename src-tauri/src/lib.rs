@@ -970,6 +970,61 @@ fn browser_close(app: tauri::AppHandle) -> Result<bool, String> {
     Ok(true)
 }
 
+pub(crate) struct ConfirmState(pub std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<bool>>>);
+
+#[tauri::command]
+fn agent_confirm_response(state: tauri::State<'_, ConfirmState>, payload: Option<Value>) -> bool {
+    let id = payload_str(&payload, "id").unwrap_or_default();
+    let approved = payload.as_ref().and_then(|p| p.get("approved")).and_then(|v| v.as_bool()).unwrap_or(false);
+    if let Ok(mut map) = state.0.lock() {
+        if let Some(tx) = map.remove(&id) {
+            let _ = tx.send(approved);
+            return true;
+        }
+    }
+    false
+}
+
+/// Ask the user to approve a mutating agent action (human-in-the-loop gate).
+/// Emits an agent-confirm-request event; the UI answers via the
+/// agent_confirm_response command. Denies on timeout (120s).
+pub(crate) async fn confirm_with_user(app: &tauri::AppHandle, tool: &str, detail: &str) -> bool {
+    use tauri::Emitter as _;
+    use tauri::Manager as _;
+    let id = uuid::Uuid::new_v4().to_string();
+    let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+    {
+        let state = app.state::<ConfirmState>();
+        let inserted = match state.0.lock() {
+            Ok(mut map) => {
+                map.insert(id.clone(), tx);
+                true
+            }
+            Err(_) => false,
+        };
+        if !inserted {
+            return false;
+        }
+    }
+    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+    let _ = app.emit("agent-confirm-request", json!({"id": id, "tool": tool, "detail": detail, "ts": ts}));
+    let approved = match tokio::time::timeout(std::time::Duration::from_secs(120), rx).await {
+        Ok(Ok(b)) => b,
+        _ => false,
+    };
+    {
+        let state = app.state::<ConfirmState>();
+        let done = match state.0.lock() {
+            Ok(mut map) => {
+                map.remove(&id);
+            }
+            Err(_) => {}
+        };
+        done
+    }
+    approved
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -982,12 +1037,14 @@ pub fn run() {
             let conn = Connection::open(&db_path)?;
             init_db(&conn)?;
             app.manage(DbState(Mutex::new(conn)));
+            app.manage(ConfirmState(std::sync::Mutex::new(std::collections::HashMap::new())));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             app_get_version,
             browser_open,
             browser_close,
+            agent_confirm_response,
             settings_get_providers,
             settings_save_key,
             settings_get_setting,

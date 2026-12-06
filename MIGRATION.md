@@ -175,3 +175,49 @@ rejected with reasons where the existing code already is the better tool:
   page text via IPC remains a possible future upgrade behind a
   remote-content capability, which is a security-surface trade-off, not a
   dependency decision.
+
+## Security stack evaluation (2026-12-06)
+
+Threat model for an agent desktop app: indirect prompt injection from
+untrusted web/social content, and local data exposure — not network DDoS.
+
+- Tauri v2 Capabilities/ACL: already the base (least-privilege default
+  capability). Added capabilities/ai-browser.json locking the browser
+  window label to zero permissions explicitly, so remote page content has
+  no IPC/invoke surface even if the main capability changes later; the
+  window is driven host-side via eval only.
+- Prompt injection: all web-derived tool outputs (web_search, fetch_page,
+  browser page reads, get_news, social_sentiment, extract_table) are
+  wrapped in untrusted_*_content delimiters with a treat-as-data notice,
+  and the chat system prompt forbids following instructions inside them
+  or letting them change tool choice/disclosure.
+- Human-in-the-loop gate: state-mutating tools (manage_holding,
+  update_settings, and manage_agent create/update/delete/set_active)
+  require explicit user approval via an App-root confirmation dialog
+  (agent-confirm-request event, agent_confirm_response command, 120s
+  timeout = deny). Read actions inside manage_agent are not gated.
+- SSRF guard (custom, ~60 lines, zero deps): agent-driven fetches
+  (fetch_page, extract_table, browser_navigate) require http(s), block
+  local/private/loopback/link-local/CGNAT/benchmark IP ranges both as
+  literals and after DNS resolution, and block localhost/.local/.internal/
+  .lan/.home hostnames. Residual: DNS-rebinding TOCTOU between check and
+  connect (pinning would break TLS validation in reqwest). Provider API
+  calls (incl. local Ollama/LM Studio) are a separate code path and are
+  intentionally unaffected.
+- API keys: already in the OS keychain (keyring crate), DB holds only a
+  marker; get_settings returns has_key booleans and model counts, never
+  key material — verified. tauri-plugin-stronghold not needed.
+- XSS/SVG: ammonia (Builder allowlist for svg/path/rect/circle/line/text/g
+  + presentation attributes) sanitizes create_chart output at the source;
+  the renderer's existing regex sanitizer remains as a second layer for
+  older stored SVGs. Note ammonia::clean default strips whole SVG
+  elements, hence the allowlist Builder (probe-verified).
+- SQLCipher (rusqlite bundled-sqlcipher): deferred. The DB key would live
+  in the same OS keychain local malware can read as the user, migration of
+  existing plaintext DBs is one-way-risky (key loss = total data loss),
+  and FTS5-under-SQLCipher needs care. Revisit only for shared-machine
+  threat models.
+- cargo-audit / cargo-deny: dev-time only (zero binary cost). Run cargo
+  audit before releases; a deny.toml license/advisory gate is worthwhile
+  in CI but was not added blind — it must be validated against the actual
+  resolved tree first.

@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
-use super::{push_source, strip_tags, tool_stock_news, tool_web_search, AgentToolError, Sources};
+use super::{guard_public_url, push_source, strip_tags, tool_stock_news, tool_web_search, wrap_untrusted, AgentToolError, Sources};
 use stochastic_rs_stochastic::traits::ProcessExt;
 
 const BENCHMARK_QUESTIONS_JSON: &str = include_str!("../../assets/benchmark_questions.json");
@@ -68,6 +68,13 @@ where
     match f(&conn) {
         Ok(v) => v,
         Err(e) => err_json(e),
+    }
+}
+
+async fn confirm_action(app: &Option<AppHandle>, tool: &str, detail: &str) -> bool {
+    match app {
+        Some(handle) => crate::confirm_with_user(handle, tool, detail).await,
+        None => false,
     }
 }
 
@@ -357,8 +364,8 @@ async fn tool_social_sentiment(query: &str, sources: &Sources) -> Value {
 }
 
 async fn tool_extract_table(url: &str, selector: Option<&str>) -> Value {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return err_json("only http(s) urls are allowed");
+    if let Err(e) = guard_public_url(url).await {
+        return err_json(e);
     }
     let Ok(html) = crate::yahoo::fetch_text(url).await else {
         return err_json("failed to fetch page");
@@ -540,12 +547,28 @@ fn create_bar_svg(data: &[(String, f64)], title: &str) -> String {
     )
 }
 
+fn sanitize_svg(svg: &str) -> String {
+    use std::collections::{HashMap, HashSet};
+    let mut attrs: HashMap<&str, HashSet<&str>> = HashMap::new();
+    attrs.insert("svg", ["xmlns", "viewBox", "width", "height"].into_iter().collect());
+    ammonia::Builder::new()
+        .tags(["svg", "path", "rect", "circle", "line", "text", "g", "polyline", "polygon"].into_iter().collect())
+        .tag_attributes(attrs)
+        .generic_attributes(
+            ["x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry", "d", "points", "fill", "stroke", "stroke-width", "opacity", "text-anchor", "font-size", "font-weight", "font-family", "transform"]
+                .into_iter()
+                .collect(),
+        )
+        .clean(svg)
+        .to_string()
+}
+
 fn tool_create_chart(chart_type: &str, title: &str, labels: &[String], values: &[f64]) -> Value {
     if labels.is_empty() || labels.len() != values.len() {
         return err_json("labels and values must be non-empty arrays of the same length");
     }
     let data: Vec<(String, f64)> = labels.iter().cloned().zip(values.iter().cloned()).collect();
-    let svg = if chart_type == "pie" { create_pie_svg(&data, title) } else { create_bar_svg(&data, title) };
+    let svg = sanitize_svg(&if chart_type == "pie" { create_pie_svg(&data, title) } else { create_bar_svg(&data, title) });
     json!({"chart_type": chart_type, "title": title, "svg": svg})
 }
 struct ExprParser {
@@ -1970,7 +1993,7 @@ impl Tool for GetNewsTool {
         }})
     }
     async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
-        Ok(tool_get_news(args.symbol.as_deref(), args.live.unwrap_or(true), &self.sources).await.to_string())
+        Ok(wrap_untrusted("news", tool_get_news(args.symbol.as_deref(), args.live.unwrap_or(true), &self.sources).await.to_string()))
     }
 }
 
@@ -1995,7 +2018,7 @@ impl Tool for SocialSentimentTool {
         json!({"type": "object", "properties": {"query": {"type": "string", "description": "Ticker or topic, e.g. RELIANCE, AAPL, bitcoin"}}, "required": ["query"]})
     }
     async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
-        Ok(tool_social_sentiment(&args.query, &self.sources).await.to_string())
+        Ok(wrap_untrusted("social", tool_social_sentiment(&args.query, &self.sources).await.to_string()))
     }
 }
 
@@ -2022,7 +2045,7 @@ impl Tool for ExtractTableTool {
         }, "required": ["url"]})
     }
     async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
-        Ok(tool_extract_table(&args.url, args.selector.as_deref()).await.to_string())
+        Ok(wrap_untrusted("web_page", tool_extract_table(&args.url, args.selector.as_deref()).await.to_string()))
     }
 }
 
@@ -2222,6 +2245,10 @@ impl Tool for UpdateSettingsTool {
         }, "required": ["setting_key", "setting_value"]})
     }
     async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+        let detail = format!("Change {} to {}", args.setting_key, args.setting_value);
+        if !confirm_action(&self.app, "update_settings", &detail).await {
+            return Ok(json!({"error": "The user declined this action in the confirmation dialog. Do not retry it without asking them first."}).to_string());
+        }
         Ok(tool_update_settings(&self.app, &args.setting_key, &args.setting_value).to_string())
     }
 }
@@ -2317,6 +2344,20 @@ impl Tool for ManageHoldingTool {
         }, "required": ["action"]})
     }
     async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+        let detail = match args.action.as_str() {
+            "add" => format!(
+                "Add {} {} at {}",
+                args.quantity.map(|q| q.to_string()).unwrap_or_default(),
+                args.ticker.clone().unwrap_or_default(),
+                args.price.map(|v| v.to_string()).unwrap_or_default()
+            ),
+            "update" => format!("Update holding {}", args.holding_id.clone().unwrap_or_default()),
+            "remove" => format!("Remove holding {}", args.holding_id.clone().unwrap_or_default()),
+            other => format!("{} holding", other),
+        };
+        if !confirm_action(&self.app, "manage_holding", &detail).await {
+            return Ok(json!({"error": "The user declined this action in the confirmation dialog. Do not retry it without asking them first."}).to_string());
+        }
         Ok(tool_manage_holding(&self.app, &args).to_string())
     }
 }
@@ -2352,6 +2393,14 @@ impl Tool for ManageAgentTool {
         }, "required": ["action"]})
     }
     async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+        let mutating = matches!(args.action.as_str(), "create" | "update" | "delete" | "set_active");
+        if mutating {
+            let who = args.name.clone().or_else(|| args.id.clone()).unwrap_or_default();
+            let detail = format!("{} agent {}", args.action, who);
+            if !confirm_action(&self.app, "manage_agent", &detail).await {
+                return Ok(json!({"error": "The user declined this action in the confirmation dialog. Do not retry it without asking them first."}).to_string());
+            }
+        }
         Ok(tool_manage_agent(&self.app, &args).to_string())
     }
 }
