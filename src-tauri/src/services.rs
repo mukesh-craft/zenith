@@ -492,20 +492,23 @@ pub(crate) async fn agent_run(app: AppHandle, state: State<'_, crate::DbState>, 
         prompt
     };
     let (pid, mdl, base, key, cands) = { let conn = lock_conn(&state)?; let r = llm::resolve_provider(&conn, None, None); let c = llm::provider_models(&conn, &r.0); (r.0, r.1, r.2, r.3, c) };
+    let mut rig_activities: Vec<Value> = Vec::new();
+    let mut rig_reasoning = String::new();
+    let mut rig_thinking_ms: i64 = 0;
     let rig_result = crate::agent::run_rig_chat(app.clone(), &pid, &base, &key, &mdl, &cands, &system_prompt, Vec::new(), &command_text).await;
     let result = match rig_result {
-        Ok((content, _sources, used_model)) if !content.trim().is_empty() => Ok((content, pid.clone(), used_model)),
+        Ok((content, _sources, used_model, reasoning, activities, thinking_ms)) if !content.trim().is_empty() => { rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; Ok((content, pid.clone(), used_model)) }
         _ => llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, vec![json!({"role": "system", "content": system_prompt}), json!({"role": "user", "content": command_text.clone()})], 0.4, 4096).await,
     };
     match result {
         Ok((content, provider_id, model)) => {
             let conn = lock_conn(&state)?;
             let _ = conn.execute(
-                "INSERT INTO agent_commands (id, command, response, model, provider, tool_calls) VALUES (?1, ?2, ?3, ?4, ?5, 0)",
-                params![uid(), command_text, content, model, provider_id],
+                "INSERT INTO agent_commands (id, command, response, model, provider, tool_calls) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![uid(), command_text, content, model, provider_id, rig_activities.len() as i64],
             );
             let _ = system_prompt;
-            Ok(json!({"content": content, "toolCalls": []}))
+            Ok(json!({"content": content, "toolCalls": rig_activities, "reasoning": rig_reasoning, "thinkingMs": rig_thinking_ms}))
         }
         Err(e) => Ok(json!({"content": "", "toolCalls": [], "error": e})),
     }
@@ -984,9 +987,10 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
             _ => None,
         }
     }).collect();
+    let (mut rig_reasoning, mut rig_activities, mut rig_thinking_ms): (String, Vec<Value>, i64) = (String::new(), Vec::new(), 0);
     let agent_result = crate::agent::run_rig_chat(app.clone(), &pid, &base, &key, &mdl, &cands, &preamble, rig_history, &prompt_text).await;
     let agent_result: Result<(String, String, String), String> = match agent_result {
-        Ok((content, sources, used_model)) if !content.trim().is_empty() => { tool_sources = sources; Ok((content, pid.clone(), used_model)) }
+        Ok((content, sources, used_model, reasoning, activities, thinking_ms)) if !content.trim().is_empty() => { tool_sources = sources; rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; Ok((content, pid.clone(), used_model)) }
         Ok(_) => Err("empty agent response".to_string()),
         Err(e) => Err(e),
     };
@@ -1023,8 +1027,8 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
     {
         let conn = lock_conn(&state)?;
         conn.execute(
-            "INSERT INTO messages (id, conversation_id, role, content) VALUES (?1, ?2, 'assistant', ?3)",
-            params![message_id, conversation_id, full_response],
+            "INSERT INTO messages (id, conversation_id, role, content, reasoning, tool_calls, thinking_ms) VALUES (?1, ?2, 'assistant', ?3, ?4, ?5, ?6)",
+            params![message_id, conversation_id, full_response, rig_reasoning, json!(rig_activities).to_string(), rig_thinking_ms],
         ).map_err(|e| e.to_string())?;
         let _ = conn.execute("UPDATE conversations SET updated_at = datetime('now') WHERE id = ?1", params![conversation_id]);
     }
@@ -1043,7 +1047,9 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
         "messageId": message_id,
         "content": full_response,
         "sources": tool_sources,
-        "toolCalls": [],
+        "toolCalls": rig_activities,
+        "reasoning": rig_reasoning,
+        "thinkingMs": rig_thinking_ms,
         "confidence": 0.5,
     }))
 }

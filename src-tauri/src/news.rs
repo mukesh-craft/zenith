@@ -233,6 +233,15 @@ async fn fetch_live_articles() -> Vec<Value> {
     }).collect()
 }
 
+pub(crate) async fn fetch_all_articles(live: bool) -> Vec<Value> {
+    if live {
+        let a = fetch_live_articles().await;
+        if a.is_empty() { seed_articles() } else { a }
+    } else {
+        seed_articles()
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn news_get_graph(state: tauri::State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
     let live = payload.as_ref().and_then(|p| p.get("live")).and_then(|v| v.as_bool()).unwrap_or(true);

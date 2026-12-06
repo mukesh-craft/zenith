@@ -21,12 +21,6 @@ const PHASE_LABELS: Record<string, { text: string; icon: string; color: string }
   tool: { text: 'Using tools…', icon: 'build', color: 'text-accent' },
 }
 
-function dedupeSteps(log: { phase: string; message: string; detail?: string }[]) {
-  const seen = new Map<string, { phase: string; message: string; detail?: string }>()
-  for (const e of log) seen.set(e.phase + ':' + e.message, e)
-  return Array.from(seen.values()).slice(-6)
-}
-
 const QUICK_ACTIONS = [
   { tag: 'IDX', title: 'Deep dive into NSE indices', text: 'Deep dive into NSE indices: levels vs 52-week range, 1M/3M/1Y returns, what drove today (news, India VIX, breadth, FII/DII flows), valuation context, key risks, and what to watch next.' },
   { tag: 'CMP', title: 'Compare ICICI Bank & HDFC Bank', text: 'Compare ICICI Bank & HDFC Bank: prices and 1Y returns, valuation (P/E, PEG if available), fundamentals (ROE, NIM, GNPA if available), recent news drivers, and key risks for each.' },
@@ -55,35 +49,162 @@ function sessionWhen(d: Date): string {
   return d.toLocaleDateString([], { month: 'short', day: 'numeric' })
 }
 
-const MessageItem = React.memo(({ msg, isLastUserMsg, isStreaming, agentLog }: {
-  msg: any
-  isLastUserMsg: boolean
-  isStreaming: boolean
-  agentLog: any[]
-}) => {
-  const showAgentLog = isLastUserMsg && isStreaming && agentLog.length > 0
+const TOOL_LABELS: Record<string, string> = {
+  market_quote: 'Market quote',
+  market_chart: 'Price history',
+  research_symbol: 'Research',
+  web_search: 'Web search',
+  fetch_page: 'Fetched page',
+  get_news: 'News',
+  stock_news: 'News',
+  get_ratios: 'Fundamentals',
+  social_sentiment: 'Social sentiment',
+  extract_table: 'Extracted tables',
+  create_chart: 'Created chart',
+  calculate: 'Calculated',
+  simulate_stock: 'Monte Carlo simulation',
+  analyze_uploaded_file: 'Analyzed file',
+  get_settings: 'Settings',
+  update_settings: 'Updated settings',
+  get_conversation_history: 'Conversation history',
+  get_portfolio: 'Portfolio',
+  manage_holding: 'Portfolio holdings',
+  manage_agent: 'Agents',
+  run_benchmark: 'Benchmark',
+  run_backtest: 'Backtest',
+  analyze_backtest: 'Backtest analysis',
+  run_strategy_loop: 'Strategy loop',
+}
+
+const TOOL_ICONS: Record<string, string> = {
+  market_quote: 'payments',
+  market_chart: 'show_chart',
+  research_symbol: 'science',
+  web_search: 'search',
+  fetch_page: 'public',
+  get_news: 'newspaper',
+  stock_news: 'newspaper',
+  get_ratios: 'account_balance',
+  social_sentiment: 'forum',
+  extract_table: 'table',
+  create_chart: 'bar_chart',
+  calculate: 'calculate',
+  simulate_stock: 'insights',
+  analyze_uploaded_file: 'description',
+  get_settings: 'settings',
+  update_settings: 'tune',
+  get_conversation_history: 'history',
+  get_portfolio: 'wallet',
+  manage_holding: 'wallet',
+  manage_agent: 'smart_toy',
+  run_benchmark: 'leaderboard',
+  run_backtest: 'science',
+  analyze_backtest: 'analytics',
+  run_strategy_loop: 'hub',
+}
+
+function fmtDuration(ms: number): string {
+  if (!ms || ms < 0) return ''
+  if (ms < 1000) return (ms / 1000).toFixed(1) + 's'
+  const s = ms / 1000
+  if (s < 60) return s.toFixed(1).replace(/\.0$/, '') + 's'
+  const m = Math.floor(s / 60)
+  const rem = Math.round(s % 60)
+  return m + 'm ' + rem + 's'
+}
+
+function toolDetail(args: any): string {
+  if (!args || typeof args !== 'object') return ''
+  const pick = ['symbol', 'ticker', 'query', 'url', 'name', 'file_id', 'expression', 'formula']
+  for (const k of pick) {
+    const v = args[k]
+    if (typeof v === 'string' && v) {
+      if (k === 'url') {
+        try { return new URL(v).hostname } catch { return v }
+      }
+      return args.action && (k === 'symbol' || k === 'ticker') ? args.action + ' ' + v : v
+    }
+    if (typeof v === 'number') return String(v)
+  }
+  if (Array.isArray(args.symbols) && args.symbols.length) return args.symbols.join(', ')
+  if (args.action) return String(args.action)
+  return ''
+}
+
+function TurnActivity({ reasoning, toolCalls, thinkingMs, live }: {
+  reasoning?: string
+  toolCalls?: any[]
+  thinkingMs?: number
+  live?: boolean
+}) {
+  const calls: any[] = toolCalls || []
+  const showThought = !!live || !!(reasoning && reasoning.trim()) || !!thinkingMs
+  if (!showThought && calls.length === 0) return null
+  const thoughtLabel = live
+    ? 'Thinking…'
+    : thinkingMs
+      ? 'Thought for ' + fmtDuration(thinkingMs)
+      : 'Thought'
+  return (
+    <div className="mb-3">
+      {showThought && (
+        <details open={!!live && !!reasoning} className="group mb-1.5">
+          <summary className="flex cursor-pointer list-none items-center gap-2 px-2 py-1 text-[12.5px] text-ash transition-colors hover:text-fog [&::-webkit-details-marker]:hidden">
+            <span className={'material-symbols-outlined text-[15px] ' + (live ? 'animate-pulse text-accent' : '')} aria-hidden="true">psychology</span>
+            <span className="font-body">{thoughtLabel}</span>
+            {reasoning && (
+              <span className="material-symbols-outlined text-[14px] transition-transform group-open:rotate-180" aria-hidden="true">expand_more</span>
+            )}
+          </summary>
+          {reasoning && (
+            <div className="ml-[26px] max-h-56 overflow-y-auto whitespace-pre-wrap border-l border-white/10 py-1 pl-3 text-[12.5px] italic leading-relaxed text-fog">
+              {reasoning}
+            </div>
+          )}
+        </details>
+      )}
+      {calls.map((t: any, i: number) => {
+        const status = t.status || 'done'
+        const detail = toolDetail(t.arguments)
+        return (
+          <div key={t.id || i}>
+            <div className="flex items-center gap-2 rounded-md px-2 py-[5px] text-[12.5px] transition-colors hover:bg-white/[0.03]">
+              <span className="material-symbols-outlined shrink-0 text-[15px] text-ash" aria-hidden="true">
+                {TOOL_ICONS[t.name] || 'build'}
+              </span>
+              <span className="shrink-0 font-body text-fog">{TOOL_LABELS[t.name] || String(t.name || 'Tool').replace(/_/g, ' ')}</span>
+              {detail && <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ash">{detail}</span>}
+              {!detail && <span className="flex-1" />}
+              {status === 'running' ? (
+                <span className="material-symbols-outlined shrink-0 animate-spin text-[14px] text-accent" aria-hidden="true">sync</span>
+              ) : status === 'error' ? (
+                <span className="material-symbols-outlined shrink-0 text-[14px] text-loss" aria-hidden="true">error</span>
+              ) : (
+                <span className="material-symbols-outlined shrink-0 text-[14px] text-accent/70" aria-hidden="true">check</span>
+              )}
+              {t.durationMs ? <span className="w-10 shrink-0 text-right font-mono text-[11px] text-ash">{fmtDuration(t.durationMs)}</span> : null}
+            </div>
+            {t.svg && (
+              <div
+                className="mb-2 ml-[26px] max-w-[560px] overflow-hidden rounded-xl [&>svg]:h-auto [&>svg]:w-full"
+                dangerouslySetInnerHTML={{ __html: t.svg }}
+              />
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+const MessageItem = React.memo(({ msg }: { msg: any }) => {
   if (msg.role === 'user') {
     return (
-      <React.Fragment>
-        <div className="flex justify-end mb-5">
-          <div className="max-w-[78%] rounded-[18px] rounded-br-md border border-white/[0.08] bg-white/[0.06] px-3.5 py-2.5">
-            <p className="whitespace-pre-wrap text-[14px] leading-relaxed text-ivory font-body">{msg.content}</p>
-          </div>
+      <div className="flex justify-end mb-5">
+        <div className="max-w-[78%] rounded-[18px] rounded-br-md border border-white/[0.08] bg-white/[0.06] px-3.5 py-2.5">
+          <p className="whitespace-pre-wrap text-[14px] leading-relaxed text-ivory font-body">{msg.content}</p>
         </div>
-        {showAgentLog && (
-          <div className="mb-5 space-y-1">
-            {dedupeSteps(agentLog).map((e, i) => (
-              <div key={i} className="flex items-center gap-2 rounded-lg border border-white/[0.06] bg-white/[0.03] px-3 py-2 text-[12px] text-fog">
-                <span className={'material-symbols-outlined text-[14px] ' + ((PHASE_LABELS[e.phase] || PHASE_LABELS.price).color)} aria-hidden="true">
-                  {(PHASE_LABELS[e.phase] || PHASE_LABELS.price).icon}
-                </span>
-                <span className="font-body truncate">{e.message}</span>
-                {e.detail && <span className="truncate font-mono text-[11px] text-ash">— {e.detail}</span>}
-              </div>
-            ))}
-          </div>
-        )}
-      </React.Fragment>
+      </div>
     )
   }
   const ts = msg.timestamp instanceof Date ? msg.timestamp : new Date(msg.timestamp)
@@ -94,6 +215,7 @@ const MessageItem = React.memo(({ msg, isLastUserMsg, isStreaming, agentLog }: {
         <span className="text-[13px] font-semibold text-ivory font-body">Zenith</span>
         <span className="text-[11px] text-ash font-body">{formatTime(ts)}</span>
       </div>
+      <TurnActivity reasoning={msg.reasoning} toolCalls={msg.toolCalls} thinkingMs={msg.thinkingMs} />
       <div className="text-[14px] leading-[1.65] text-ivory/95 font-body">
         <RenderMessage content={msg.content} />
       </div>
@@ -136,16 +258,16 @@ export default function Chat() {
     setSelectedProvider,
     setSelectedModel,
     loadProviders,
+    streamingReasoning,
+    streamingToolCalls,
   } = useChatStore() as any
 
   const [input, setInput] = useState('')
   const [agentPhase, setAgentPhase] = useState<string | null>(null)
-  const [agentLog, setAgentLog] = useState<{ phase: string; message: string; detail?: string; ts: number }[]>([])
   const [uploading, setUploading] = useState(false)
   const [analysisMode, setAnalysisMode] = useState<'expert' | 'novice'>('expert')
   const [browserOpen, setBrowserOpen] = useState(false)
   const [showModelMenu, setShowModelMenu] = useState(false)
-  const [reasoningText, setReasoningText] = useState('')
   const [liveModels, setLiveModels] = useState<string[]>([])
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -160,25 +282,19 @@ export default function Chat() {
       scrollRaf.current = null
       messagesEndRef.current?.scrollIntoView({ behavior: 'auto' })
     })
-  }, [currentConversation?.messages, streamingContent])
+  }, [currentConversation?.messages, streamingContent, streamingReasoning, streamingToolCalls])
 
   useEffect(() => {
     if (!isStreaming) { setAgentPhase(null); return }
     setAgentPhase('thinking')
-    setAgentLog([])
-    setReasoningText('')
   }, [isStreaming])
 
   useEffect(() => {
     if (!window.api?.onAgentStatus) return
     const handler = (e: { phase: string; message: string; detail?: string; ts: number }) => {
       setAgentPhase(e.phase)
-      setAgentLog((prev) => [...prev.slice(-24), e])
     }
     window.api.onAgentStatus(handler)
-    if (window.api?.onReasoning) {
-      window.api.onReasoning((t: string) => setReasoningText((prev) => prev + t))
-    }
     return () => {
       if (window.api?.removeAgentStatusListener) window.api.removeAgentStatusListener()
     }
@@ -303,30 +419,21 @@ export default function Chat() {
             <div className="flex-1 overflow-y-auto px-4 py-5">
               <div className="mx-auto w-full max-w-[760px]">
                 {messages.map((msg: any, idx: number) => (
-                  <MessageItem
-                    key={msg.id}
-                    msg={msg}
-                    isLastUserMsg={msg.role === 'user' && idx === messages.length - 1}
-                    isStreaming={isStreaming}
-                    agentLog={agentLog}
-                  />
+                  <MessageItem key={msg.id} msg={msg} />
                 ))}
-                {isStreaming && streamingContent && (
+                {isStreaming && (streamingContent || streamingReasoning || (streamingToolCalls && streamingToolCalls.length > 0)) && (
                   <div className="mb-6">
                     <div className="mb-2 flex items-center gap-2">
                       <img src="/logo.png" alt="" className="h-5 w-5 rounded-[5px] object-cover" />
                       <span className="text-[13px] font-semibold text-ivory font-body">Zenith</span>
                     </div>
-                    {reasoningText && (
-                      <details open className="mb-3 rounded-lg border border-white/[0.06] bg-white/[0.03] px-3 py-2">
-                        <summary className="cursor-pointer text-[11px] font-medium uppercase tracking-wide text-ash">Thinking</summary>
-                        <p className="mt-1.5 max-h-44 overflow-y-auto whitespace-pre-wrap text-[12px] italic leading-relaxed text-fog">{reasoningText}</p>
-                      </details>
+                    <TurnActivity reasoning={streamingReasoning} toolCalls={streamingToolCalls} live />
+                    {streamingContent && (
+                      <div className="text-[14px] leading-[1.65] text-ivory/95 font-body">
+                        <RenderMessage content={streamingContent} />
+                        <span className="ml-0.5 inline-block h-[14px] w-[7px] animate-pulse rounded-[2px] bg-accent/80 align-[-2px]" aria-hidden="true" />
+                      </div>
                     )}
-                    <div className="text-[14px] leading-[1.65] text-ivory/95 font-body">
-                      <RenderMessage content={streamingContent} />
-                      <span className="ml-0.5 inline-block h-[14px] w-[7px] animate-pulse rounded-[2px] bg-accent/80 align-[-2px]" aria-hidden="true" />
-                    </div>
                   </div>
                 )}
                 <div ref={messagesEndRef} />

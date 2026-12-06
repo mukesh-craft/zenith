@@ -23,6 +23,9 @@ const api: Api = {
   onReasoning: (callback) => {
     listen<string>('chat-reasoning', (e) => callback(e.payload)).then((u) => streamUnlisteners.push(u))
   },
+  onToolActivity: (callback) => {
+    listen<any>('chat-tool-activity', (e) => callback(e.payload)).then((u) => streamUnlisteners.push(u))
+  },
   onStreamChunk: (callback) => {
     listen<string>('chat-chunk', (e) => callback(e.payload)).then((u) => streamUnlisteners.push(u))
   },

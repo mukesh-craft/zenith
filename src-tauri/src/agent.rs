@@ -15,6 +15,9 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 
+pub(crate) mod extra_tools;
+
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AgentToolError {
     #[error("{0}")]
@@ -376,6 +379,8 @@ async fn tool_research_symbol(symbol: &str, sources: &Sources) -> Value {
 #[derive(Deserialize)]
 pub(crate) struct SymbolArgs { symbol: String }
 #[derive(Deserialize)]
+pub(crate) struct SymbolActionArgs { symbol: String, action: Option<String>, name: Option<String> }
+#[derive(Deserialize)]
 pub(crate) struct ChartArgs { symbol: String, range: Option<String> }
 #[derive(Deserialize)]
 pub(crate) struct QueryArgs { query: String }
@@ -387,15 +392,18 @@ pub(crate) struct MarketQuoteTool { sources: Sources }
 impl Tool for MarketQuoteTool {
     const NAME: &'static str = "market_quote";
     type Error = AgentToolError;
-    type Args = SymbolArgs;
+    type Args = SymbolActionArgs;
     type Output = String;
     fn description(&self) -> String {
         "Get the live quote (price, change, currency) for a Yahoo Finance symbol, e.g. AAPL, RELIANCE.NS, or an index like ^NSEI.".to_string()
     }
     fn parameters(&self) -> Value {
-        json!({"type": "object", "properties": {"symbol": {"type": "string"}}, "required": ["symbol"]})
+        json!({"type": "object", "properties": {"symbol": {"type": "string"}, "action": {"type": "string", "enum": ["quote", "news"], "description": "quote (default) or news"}, "name": {"type": "string", "description": "Optional company name for news"}}, "required": ["symbol"]})
     }
     async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+        if args.action.as_deref() == Some("news") {
+            return Ok(tool_stock_news(&args.symbol, &self.sources).await.to_string());
+        }
         Ok(tool_market_quote(&args.symbol).await.to_string())
     }
 }
@@ -461,24 +469,6 @@ impl Tool for FetchPageTool {
 }
 
 #[derive(Clone)]
-pub(crate) struct StockNewsTool { sources: Sources }
-impl Tool for StockNewsTool {
-    const NAME: &'static str = "stock_news";
-    type Error = AgentToolError;
-    type Args = SymbolArgs;
-    type Output = String;
-    fn description(&self) -> String {
-        "Get recent news headlines for a company/ticker from Google News RSS.".to_string()
-    }
-    fn parameters(&self) -> Value {
-        json!({"type": "object", "properties": {"symbol": {"type": "string"}}, "required": ["symbol"]})
-    }
-    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
-        Ok(tool_stock_news(&args.symbol, &self.sources).await.to_string())
-    }
-}
-
-#[derive(Clone)]
 pub(crate) struct ResearchSymbolTool { sources: Sources }
 impl Tool for ResearchSymbolTool {
     const NAME: &'static str = "research_symbol";
@@ -513,6 +503,33 @@ fn emit_status(app: &AppHandle, phase: &str, message: &str) {
     let _ = app.emit("agent-status", json!({"phase": phase, "message": message, "detail": "", "ts": ts}));
 }
 
+fn emit_activity(app: &AppHandle, call_id: &str, name: &str, arguments: &Value, status: &str, duration_ms: i64) {
+    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+    let _ = app.emit("chat-tool-activity", json!({"callId": call_id, "name": name, "arguments": arguments, "status": status, "durationMs": duration_ms, "ts": ts}));
+}
+
+fn collect_texts(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Object(m) => {
+            for (k, val) in m {
+                if k == "text" {
+                    if let Some(t) = val.as_str() {
+                        out.push(t.to_string());
+                    }
+                } else {
+                    collect_texts(val, out);
+                }
+            }
+        }
+        Value::Array(a) => {
+            for x in a {
+                collect_texts(x, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Run the Rig agent with streaming. Tries candidate models in order until
 /// one produces a completed answer. No artificial token budget is set —
 /// the provider/model decides its output limit, and the agent loop runs
@@ -527,7 +544,7 @@ pub(crate) async fn run_rig_chat(
     preamble: &str,
     history: Vec<Message>,
     prompt: &str,
-) -> Result<(String, Vec<Value>, String), String> {
+) -> Result<(String, Vec<Value>, String, String, Vec<Value>, i64), String> {
     let mut ordered: Vec<String> = Vec::new();
     for m in std::iter::once(first_model.to_string()).chain(candidates.iter().cloned()) {
         if !m.is_empty() && !ordered.contains(&m) { ordered.push(m); }
@@ -542,26 +559,55 @@ pub(crate) async fn run_rig_chat(
             Ok(m) => m,
             Err(e) => { last_err = e; continue; }
         };
-        let agent = AgentBuilder::new(model)
+        let mut builder = AgentBuilder::new(model)
             .preamble(preamble.to_string())
             .tool(MarketQuoteTool { sources: sources.clone() })
             .tool(MarketChartTool { sources: sources.clone() })
             .tool(WebSearchTool { sources: sources.clone() })
             .tool(FetchPageTool { sources: sources.clone(), app: Some(app.clone()) })
-            .tool(StockNewsTool { sources: sources.clone() })
+            .tool(extra_tools::GetNewsTool { sources: sources.clone() })
             .tool(ResearchSymbolTool { sources: sources.clone() })
-            .build();
+            .tool(extra_tools::GetRatiosTool)
+            .tool(extra_tools::SocialSentimentTool { sources: sources.clone() })
+            .tool(extra_tools::ExtractTableTool)
+            .tool(extra_tools::CreateChartTool)
+            .tool(extra_tools::CalculateTool)
+            .tool(extra_tools::SimulateStockTool)
+            .tool(extra_tools::AnalyzeUploadedFileTool { app: Some(app.clone()) })
+            .tool(extra_tools::GetSettingsTool { app: Some(app.clone()) })
+            .tool(extra_tools::UpdateSettingsTool { app: Some(app.clone()) })
+            .tool(extra_tools::GetConversationHistoryTool { app: Some(app.clone()) })
+            .tool(extra_tools::GetPortfolioTool { app: Some(app.clone()) })
+            .tool(extra_tools::ManageHoldingTool { app: Some(app.clone()) })
+            .tool(extra_tools::ManageAgentTool { app: Some(app.clone()) })
+            .tool(extra_tools::RunBenchmarkTool { app: Some(app.clone()) })
+            .tool(extra_tools::RunBacktestTool { app: Some(app.clone()) })
+            .tool(extra_tools::AnalyzeBacktestTool)
+            .tool(extra_tools::RunStrategyLoopTool);
+        if provider_id == "google" {
+            builder = builder.provider_option(rig::providers::gemini::extension::GeminiOptions::new().include_thoughts(true));
+        }
+        let agent = builder.build();
         emit_status(&app, "thinking", "Thinking…");
         let mut stream = agent.prompt(prompt).history(&history).max_turns(25).stream();
         let mut final_text = String::new();
         let mut emitted_any_text = false;
         let mut stream_err: Option<String> = None;
+        let run_start = std::time::Instant::now();
+        let mut reasoning_all = String::new();
+        let mut activities: Vec<Value> = Vec::new();
+        let mut activity_starts: std::collections::HashMap<String, std::time::Instant> = std::collections::HashMap::new();
+        let mut first_text_ms: Option<i64> = None;
         while let Some(item) = stream.next().await {
             match item {
                 Ok(MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Reasoning { text, .. }))) => {
+                    reasoning_all.push_str(&text);
                     let _ = app.emit("chat-reasoning", text.clone());
                 }
                 Ok(MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Text { text, .. }))) => {
+                    if first_text_ms.is_none() {
+                        first_text_ms = Some(run_start.elapsed().as_millis() as i64);
+                    }
                     let _ = app.emit("chat-chunk", text.clone());
                     final_text.push_str(&text);
                     emitted_any_text = true;
@@ -571,11 +617,55 @@ pub(crate) async fn run_rig_chat(
                         emit_status(&app, "tool", &format!("Calling {}", name));
                     }
                 }
-                Ok(MultiTurnStreamItem::ToolCall { tool_call }) => {
-                    emit_status(&app, "tool", &format!("Calling {}", tool_call.function.name));
+                Ok(MultiTurnStreamItem::ToolCall { tool_call }) | Ok(MultiTurnStreamItem::ToolExecutionStarted { tool_call }) => {
+                    let key = format!("{:?}", tool_call.id);
+                    let name = tool_call.function.name.to_string();
+                    let arguments = Value::Object(tool_call.function.arguments.clone());
+                    if !activities.iter().any(|a| a.get("id").and_then(|v| v.as_str()) == Some(key.as_str())) {
+                        activities.push(json!({"id": key, "name": name, "arguments": arguments.clone(), "status": "running", "durationMs": 0}));
+                        activity_starts.insert(key.clone(), std::time::Instant::now());
+                    }
+                    emit_activity(&app, &key, &name, &arguments, "running", 0);
+                    emit_status(&app, "tool", &format!("Running {}", name));
                 }
-                Ok(MultiTurnStreamItem::ToolExecutionStarted { tool_call }) => {
-                    emit_status(&app, "tool", &format!("Running {}", tool_call.function.name));
+                Ok(MultiTurnStreamItem::ToolResult { tool_result }) => {
+                    let key = format!("{:?}", tool_result.call);
+                    let name = tool_result.name.to_string();
+                    let duration_ms = activity_starts.get(&key).map(|t| t.elapsed().as_millis() as i64).unwrap_or(0);
+                    let status = if tool_result.is_error { "error" } else { "done" };
+                    let content_val = serde_json::to_value(&tool_result.content).unwrap_or(Value::Null);
+                    let mut texts: Vec<String> = Vec::new();
+                    collect_texts(&content_val, &mut texts);
+                    let preview: String = texts.first().map(|t| t.chars().take(240).collect()).unwrap_or_default();
+                    let mut svg: Option<String> = None;
+                    if name == "create_chart" {
+                        for t in &texts {
+                            if let Ok(parsed) = serde_json::from_str::<Value>(t) {
+                                if let Some(sv) = parsed.get("svg").and_then(|v| v.as_str()) {
+                                    svg = Some(sv.to_string());
+                                }
+                            }
+                        }
+                    }
+                    let apply = |a: &mut Value| {
+                        a["status"] = json!(status);
+                        a["durationMs"] = json!(duration_ms);
+                        if !preview.is_empty() {
+                            a["resultPreview"] = json!(preview);
+                        }
+                        if let Some(sv) = &svg {
+                            a["svg"] = json!(sv);
+                        }
+                    };
+                    if let Some(a) = activities.iter_mut().find(|a| a.get("id").and_then(|v| v.as_str()) == Some(key.as_str())) {
+                        apply(a);
+                    } else {
+                        let mut rec = json!({"id": key, "name": name, "arguments": {}, "status": status, "durationMs": duration_ms});
+                        apply(&mut rec);
+                        activities.push(rec);
+                    }
+                    emit_activity(&app, &key, &name, &json!({}), status, duration_ms);
+                    emit_status(&app, "tool", &format!("{} {}", if status == "error" { "Failed" } else { "Ran" }, name));
                 }
                 Ok(MultiTurnStreamItem::FinalResponse(resp)) => {
                     final_text = resp.output().to_string();
@@ -589,12 +679,24 @@ pub(crate) async fn run_rig_chat(
         }
         if !final_text.trim().is_empty() {
             let collected = sources.lock().map(|g| g.clone()).unwrap_or_default();
-            return Ok((final_text, collected, model_name.clone()));
+            let thinking_ms = first_text_ms.unwrap_or_else(|| run_start.elapsed().as_millis() as i64);
+            for a in activities.iter_mut() {
+                if a.get("status").and_then(|v| v.as_str()) == Some("running") {
+                    a["status"] = json!("done");
+                }
+            }
+            return Ok((final_text, collected, model_name.clone(), reasoning_all, activities, thinking_ms));
         }
         if emitted_any_text {
             // Partial text already streamed to the UI; keep it rather than retrying.
             let collected = sources.lock().map(|g| g.clone()).unwrap_or_default();
-            return Ok((final_text, collected, model_name.clone()));
+            let thinking_ms = first_text_ms.unwrap_or_else(|| run_start.elapsed().as_millis() as i64);
+            for a in activities.iter_mut() {
+                if a.get("status").and_then(|v| v.as_str()) == Some("running") {
+                    a["status"] = json!("done");
+                }
+            }
+            return Ok((final_text, collected, model_name.clone(), reasoning_all, activities, thinking_ms));
         }
         last_err = stream_err.unwrap_or_else(|| "empty response from model".to_string());
     }

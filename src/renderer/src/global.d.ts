@@ -4,6 +4,7 @@ interface Api {
   onStreamChunk: (callback: (chunk: string) => void) => void
   onStreamEnd: (callback: () => void) => void
   onReasoning: (callback: (text: string) => void) => void
+  onToolActivity: (callback: (activity: any) => void) => void
   removeStreamListeners: () => void
 
   // History
@@ -33,7 +34,7 @@ interface Api {
   deleteFile: (id: string) => Promise<boolean>
 
   // Agent status
-  onAgentStatus: (callback: (status: { phase: string; message: string; detail?: string; ts: number }) => void) => void
+  onAgentStatus: (callback: (status: { phase: string; message: string; detail?: string; ts: number; name?: string; status?: string; callId?: string; durationMs?: number }) => void) => void
   removeAgentStatusListener: () => void
 
   // Dashboard command agent

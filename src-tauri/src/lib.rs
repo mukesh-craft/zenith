@@ -397,6 +397,27 @@ fn init_db(conn: &Connection) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
 
+    // Transcript persistence: reasoning + tool activity per assistant message.
+    {
+        let mut cols: Vec<String> = Vec::new();
+        if let Ok(mut stmt) = conn.prepare("PRAGMA table_info(messages)") {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) {
+                for r in rows.flatten() {
+                    cols.push(r);
+                }
+            }
+        }
+        for (name, ddl) in [
+            ("reasoning", "TEXT NOT NULL DEFAULT ''"),
+            ("tool_calls", "TEXT NOT NULL DEFAULT '[]'"),
+            ("thinking_ms", "INTEGER NOT NULL DEFAULT 0"),
+        ] {
+            if !cols.iter().any(|c| c == name) {
+                let _ = conn.execute(&format!("ALTER TABLE messages ADD COLUMN {} {}", name, ddl), []);
+            }
+        }
+    }
+
     // Managed/NIM mode removed (upstream model retired): drop any legacy row.
     let _ = conn.execute("DELETE FROM providers WHERE id = 'nim'", []);
     // Clear stale managed-mode selections from earlier builds.
@@ -587,7 +608,7 @@ fn history_messages(state: tauri::State<'_, DbState>, payload: Option<Value>) ->
     let conv_id = payload_str(&payload, "conversationId").unwrap_or_default();
     let conn = state.0.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
-        .prepare("SELECT id, conversation_id, role, content, created_at FROM messages WHERE conversation_id = ?1 ORDER BY created_at ASC, rowid ASC")
+        .prepare("SELECT id, conversation_id, role, content, created_at, COALESCE(reasoning,''), COALESCE(tool_calls,'[]'), COALESCE(thinking_ms,0) FROM messages WHERE conversation_id = ?1 ORDER BY created_at ASC, rowid ASC")
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map(params![conv_id], |row| {
@@ -597,11 +618,37 @@ fn history_messages(state: tauri::State<'_, DbState>, payload: Option<Value>) ->
                 "role": row.get::<_, String>(2)?,
                 "content": row.get::<_, String>(3)?,
                 "created_at": row.get::<_, String>(4)?,
+                "reasoning": row.get::<_, String>(5)?,
+                "tool_calls": serde_json::from_str::<Value>(&row.get::<_, String>(6)?).unwrap_or(json!([])),
+                "thinking_ms": row.get::<_, i64>(7)?,
             }))
         })
         .map_err(|e| e.to_string())?;
-    let mut out = Vec::new();
-    for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+    let mut out: Vec<Value> = Vec::new();
+    for r in rows {
+        out.push(r.map_err(|e| e.to_string())?);
+    }
+    drop(stmt);
+    for m in out.iter_mut() {
+        let mid = m.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let mut sstmt = match conn.prepare("SELECT url, title, excerpt FROM sources WHERE message_id = ?1 ORDER BY rowid ASC") {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let srows = sstmt.query_map(params![mid], |row| {
+            Ok(json!({
+                "url": row.get::<_, String>(0)?,
+                "title": row.get::<_, String>(1)?,
+                "excerpt": row.get::<_, String>(2)?,
+            }))
+        });
+        if let Ok(srows) = srows {
+            let sources: Vec<Value> = srows.flatten().collect();
+            if !sources.is_empty() {
+                m["sources"] = json!(sources);
+            }
+        }
+    }
     Ok(json!(out))
 }
 

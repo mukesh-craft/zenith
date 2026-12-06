@@ -9,6 +9,8 @@ export interface Message {
   sources?: Source[]
   toolCalls?: ToolCallInfo[]
   confidence?: number
+  reasoning?: string
+  thinkingMs?: number
   timestamp: Date
   attachedFileIds?: string[]
 }
@@ -29,8 +31,13 @@ export interface Source {
 }
 
 export interface ToolCallInfo {
+  id?: string
   name: string
-  arguments: Record<string, unknown>
+  arguments?: Record<string, unknown>
+  status?: 'running' | 'done' | 'error'
+  durationMs?: number
+  resultPreview?: string
+  svg?: string
 }
 
 export interface Conversation {
@@ -67,6 +74,8 @@ interface ChatState {
   conversations: Conversation[]
   isStreaming: boolean
   streamingContent: string
+  streamingReasoning: string
+  streamingToolCalls: ToolCallInfo[]
   mode: 'managed' | 'byok'
   selectedProviderId: string
   selectedModel: string
@@ -128,6 +137,9 @@ function mapBackendMessage(backend: any): Message {
     id: backend.id, role: backend.role, content: backend.content,
     sources: backend.sources?.map((s: any) => ({ url: s.url, title: s.title, excerpt: s.excerpt })),
     confidence: backend.confidence,
+    reasoning: backend.reasoning || undefined,
+    toolCalls: backend.tool_calls || backend.toolCalls,
+    thinkingMs: backend.thinking_ms ?? backend.thinkingMs,
     timestamp: new Date(backend.created_at),
   }
 }
@@ -140,6 +152,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   conversations: [],
   isStreaming: false,
   streamingContent: '',
+  streamingReasoning: '',
+  streamingToolCalls: [],
   mode: 'byok',
   selectedProviderId: 'openai',
   selectedModel: 'gpt-4o',
@@ -240,7 +254,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   updateCustomProvider: (id, updates) =>
     set((state) => ({ customProviders: state.customProviders.map((p) => p.id === id ? { ...p, ...updates } : p) })),
 
-  startStreaming: () => set({ isStreaming: true, streamingContent: '' }),
+  startStreaming: () => set({ isStreaming: true, streamingContent: '', streamingReasoning: '', streamingToolCalls: [] }),
   appendStreamingContent: (content) => set((state) => ({ streamingContent: state.streamingContent + content })),
   endStreaming: () => set({ isStreaming: false }),
 
@@ -265,23 +279,52 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
 
     get().startStreaming()
+    const sendStartedAt = Date.now()
 
     let streamContent = ''
     window.api.onStreamChunk((chunk) => { streamContent += chunk; get().appendStreamingContent(chunk) })
+    if ((window.api as any)?.onReasoning) {
+      ;(window.api as any).onReasoning((t: string) => set((st) => ({ streamingReasoning: st.streamingReasoning + t })))
+    }
+    if ((window.api as any)?.onToolActivity) {
+      ;(window.api as any).onToolActivity((a: any) => {
+        set((st) => {
+          const list = [...st.streamingToolCalls]
+          const idx = list.findIndex((x) => x.id && a.callId && x.id === a.callId)
+          const incoming: any = { id: a.callId, name: a.name, arguments: a.arguments, status: a.status, durationMs: a.durationMs }
+          if (idx >= 0) {
+            const prev: any = list[idx]
+            list[idx] = {
+              ...prev,
+              ...incoming,
+              arguments: incoming.arguments && Object.keys(incoming.arguments).length ? incoming.arguments : prev.arguments,
+            }
+          } else {
+            list.push(incoming)
+          }
+          return { streamingToolCalls: list }
+        })
+      })
+    }
 
   let pendingResult: any = null
   let appended = false
-  const appendAssistant = (finalContent: string, sources?: any, confidence?: any) => {
+  const appendAssistant = (finalContent: string, sources?: any, confidence?: any, extra?: { reasoning?: string; toolCalls?: any[]; thinkingMs?: number }) => {
     if (appended) return
     appended = true
+    const st = get() as any
     const assistantMessage: Message = {
       id: crypto.randomUUID(),
       role: 'assistant',
       content: finalContent,
       sources,
       confidence,
+      reasoning: extra?.reasoning ?? (st.streamingReasoning || undefined),
+      toolCalls: extra?.toolCalls ?? (st.streamingToolCalls.length ? st.streamingToolCalls : undefined),
+      thinkingMs: extra?.thinkingMs ?? (sendStartedAt ? Date.now() - sendStartedAt : undefined),
       timestamp: new Date(),
     }
+    set({ streamingReasoning: '', streamingToolCalls: [] })
     const current = get().currentConversation
     if (current) set({ currentConversation: { ...current, messages: [...current.messages, assistantMessage], updatedAt: new Date() } })
     get().endStreaming()
@@ -289,7 +332,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     window.api.removeStreamListeners()
   }
   window.api.onStreamEnd(() => {
-    appendAssistant(streamContent || 'No response received from the AI provider. Please check your API key and try again.', pendingResult?.sources, pendingResult?.confidence)
+    appendAssistant(streamContent || 'No response received from the AI provider. Please check your API key and try again.', pendingResult?.sources, pendingResult?.confidence, { reasoning: pendingResult?.reasoning, toolCalls: pendingResult?.toolCalls, thinkingMs: pendingResult?.thinkingMs })
   })
 
     try {
@@ -305,7 +348,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         const withId = now.id ? now : { ...now, id: (result as any).conversationId }
         const patchedMessages = withId.messages.map((m, i) =>
           i === withId.messages.length - 1 && m.role === 'assistant'
-            ? { ...m, sources: (result as any).sources || m.sources, confidence: (result as any).confidence ?? m.confidence }
+            ? { ...m, sources: (result as any).sources || m.sources, confidence: (result as any).confidence ?? m.confidence, reasoning: (result as any).reasoning || m.reasoning, toolCalls: (result as any).toolCalls?.length ? (result as any).toolCalls : m.toolCalls, thinkingMs: (result as any).thinkingMs ?? m.thinkingMs }
             : m
         )
         set({ currentConversation: { ...withId, messages: patchedMessages } })
@@ -313,7 +356,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       // Fallback: if the chat-end event was missed (listener registration race),
       // append the assistant message from the invoke result so it always shows.
       if (!appended && result && (result as any).content) {
-        appendAssistant((result as any).content, (result as any).sources, (result as any).confidence)
+        appendAssistant((result as any).content, (result as any).sources, (result as any).confidence, { reasoning: (result as any).reasoning, toolCalls: (result as any).toolCalls, thinkingMs: (result as any).thinkingMs })
         const after = get().currentConversation
         if (after && !after.id && (result as any).conversationId) {
           set({ currentConversation: { ...after, id: (result as any).conversationId } })
