@@ -120,16 +120,32 @@ pub(crate) fn record_episode(conn: &Connection, user_id: Option<&str>, task: &st
     }
     let tools_json = json!(unique_tools).to_string();
     let success = outcome == "success";
-    let existing: Option<String> = conn.query_row(
-        "SELECT id FROM skills WHERE name = ?1 AND trigger = ?2 AND user_id IS ?3",
-        params![name, trigger, user_id],
-        |r| r.get::<_, String>(0),
-    ).optional().map_err(|e| e.to_string())?;
+    // Dedup key: the same ticker/topic reinforces ONE skill across phrasings
+    // (merged trigger), so repeated chats on a topic compound its strength
+    // instead of proliferating near-identical skills.
+    let existing: Option<(String, String)> = if !tickers.is_empty() {
+        conn.query_row(
+            "SELECT id, trigger FROM skills WHERE user_id IS ?1 AND instr(trigger, ?2) > 0 ORDER BY success_count DESC, updated_at DESC LIMIT 1",
+            params![user_id, tickers[0]],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        ).optional().map_err(|e| e.to_string())?
+    } else {
+        conn.query_row(
+            "SELECT id, trigger FROM skills WHERE name = ?1 AND trigger = ?2 AND user_id IS ?3",
+            params![name, trigger, user_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        ).optional().map_err(|e| e.to_string())?
+    };
     match existing {
-        Some(id) => {
+        Some((id, existing_trigger)) => {
+            let mut merged: Vec<String> = existing_trigger.split_whitespace().map(|s| s.to_string()).collect();
+            for w in trigger.split_whitespace() {
+                if !merged.iter().any(|m| m.eq_ignore_ascii_case(w)) { merged.push(w.to_string()); }
+            }
+            let merged_trigger = merged.iter().take(16).cloned().collect::<Vec<_>>().join(" ");
             conn.execute(
-                "UPDATE skills SET success_count = success_count + ?1, failure_count = failure_count + ?2, procedure = CASE WHEN length(?3) > length(procedure) THEN ?3 ELSE procedure END, tools = ?4, updated_at = datetime('now') WHERE id = ?5",
-                params![if success { 1 } else { 0 }, if success { 0 } else { 1 }, procedure, tools_json, id],
+                "UPDATE skills SET trigger = ?6, success_count = success_count + ?1, failure_count = failure_count + ?2, procedure = CASE WHEN length(?3) > length(procedure) THEN ?3 ELSE procedure END, tools = ?4, updated_at = datetime('now') WHERE id = ?5",
+                params![if success { 1 } else { 0 }, if success { 0 } else { 1 }, procedure, tools_json, id, merged_trigger],
             ).map_err(|e| e.to_string())?;
         }
         None => {
@@ -150,7 +166,7 @@ pub(crate) fn recall_skills(conn: &Connection, user_id: Option<&str>, query: &st
     if terms.is_empty() { return Vec::new(); }
     let fts_query = terms.iter().map(|t| format!("\"{}\"", t)).collect::<Vec<_>>().join(" OR ");
     let mut stmt = match conn.prepare(
-        "SELECT s.id, s.name, s.trigger, s.procedure, s.tools, s.success_count, s.failure_count FROM skills_fts f JOIN skills s ON s.rowid = f.rowid WHERE skills_fts MATCH ?1 AND (s.user_id IS ?2 OR s.user_id IS NULL) AND s.success_count >= s.failure_count ORDER BY bm25(skills_fts), s.success_count DESC LIMIT ?3",
+        "SELECT s.id, s.name, s.trigger, s.procedure, s.tools, s.success_count, s.failure_count, s.updated_at FROM skills_fts f JOIN skills s ON s.rowid = f.rowid WHERE skills_fts MATCH ?1 AND (s.user_id IS ?2 OR s.user_id IS NULL) AND s.success_count >= s.failure_count ORDER BY bm25(skills_fts), s.success_count DESC LIMIT ?3",
     ) {
         Ok(s) => s,
         Err(_) => return Vec::new(),
@@ -164,6 +180,7 @@ pub(crate) fn recall_skills(conn: &Connection, user_id: Option<&str>, query: &st
             "tools": r.get::<_, String>(4)?,
             "success_count": r.get::<_, i64>(5)?,
             "failure_count": r.get::<_, i64>(6)?,
+            "updated_at": r.get::<_, String>(7)?,
         }))
     });
     match rows {
@@ -175,11 +192,13 @@ pub(crate) fn recall_skills(conn: &Connection, user_id: Option<&str>, query: &st
 /// Format recalled skills for injection into an agent system prompt.
 pub(crate) fn format_skills_for_prompt(skills: &[Value]) -> String {
     if skills.is_empty() { return String::new(); }
-    let mut out = String::from("Learned finance knowledge from past sessions on this device (may be stale — verify live prices and figures before relying on it):");
+    let mut out = String::from("Learned finance knowledge from past sessions on this device, each stamped with when it was recorded. Stored prices, valuations and figures are HISTORICAL and change daily — never quote them as current; always re-fetch live data for present-day values and use memory only for context (past research, conclusions, preferences):");
     for s in skills {
         let name = s.get("name").and_then(|v| v.as_str()).unwrap_or("");
         let procedure = s.get("procedure").and_then(|v| v.as_str()).unwrap_or("");
-        out.push_str(&format!("\n- {}\n{}", name, procedure));
+        let updated = s.get("updated_at").and_then(|v| v.as_str()).unwrap_or("");
+        let stamp = if updated.len() >= 10 { &updated[..10] } else { updated };
+        out.push_str(&format!("\n- {} (recorded {})\n{}", name, stamp, procedure));
     }
     out
 }
@@ -281,5 +300,33 @@ mod tests {
         let conn = temp_db();
         let v = recall_skills(&conn, Some("u1"), "OR NEAR( \"unbalanced AND *", 3);
         assert!(v.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tests_reinforce {
+    use super::*;
+
+    fn temp_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::init_db(&conn).unwrap();
+        conn
+    }
+
+    #[test]
+    fn same_ticker_different_phrasings_reinforce_one_skill() {
+        let conn = temp_db();
+        let tools = vec!["research_symbol".to_string()];
+        record_episode(&conn, Some("u1"), "RELIANCE valuation P/E today", &tools, "success", "", "RELIANCE trades at P/E 28.5 with revenue growth of 11%.").unwrap();
+        record_episode(&conn, Some("u1"), "Is RELIANCE overvalued versus peers", &tools, "success", "", "RELIANCE peers trade at lower EV/EBITDA multiples than RELIANCE today.").unwrap();
+        let (n, successes, trigger): (i64, i64, String) = conn.query_row("SELECT COUNT(*), COALESCE(SUM(success_count), 0), COALESCE(MAX(trigger), '') FROM skills", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!(n, 1, "same ticker must reinforce one skill, trigger={}", trigger);
+        assert_eq!(successes, 2);
+        assert!(trigger.contains("overvalued"), "merged trigger keeps both phrasings: {}", trigger);
+        // Recall formatting stamps the recorded date for staleness framing.
+        let skills = recall_skills(&conn, Some("u1"), "RELIANCE valuation", 3);
+        let text = format_skills_for_prompt(&skills);
+        assert!(text.contains("recorded 20"), "dated recall expected: {}", text);
+        assert!(text.contains("HISTORICAL"), "anti-stale instruction expected: {}", text);
     }
 }

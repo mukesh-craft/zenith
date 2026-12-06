@@ -703,3 +703,19 @@ the findings with a may-be-stale warning so live data is re-verified.
 Settings card relabeled accordingly. Tests updated: finance findings
 distill/recall/dedupe, non-finance sessions create no skill, and the
 real-server tests now seed a figure-bearing answer.
+
+## Every-chat memory, dated skills, present-day grounding (2026-12-06)
+
+- record_episode now runs after every chat turn and every agent_run
+  (including failures, which previously recorded nothing on the agent
+  path), so memory compounds session by session.
+- Same-ticker reinforcement: dedup keys on the first ticker (merged
+  trigger across phrasings) instead of exact name+trigger, so repeated
+  chats on a topic strengthen one skill rather than proliferating.
+- Staleness framing: recall carries each skill's recorded date and the
+  injected prompt states stored prices/figures are HISTORICAL and must
+  never be quoted as current - live data must be re-fetched for today.
+- Present-day grounding: chat and agent system prompts now include the
+  current date/time (local date command with UTC fallback), so today,
+  yesterday and relative dates resolve against the real clock.
+  Skills/episodes are timestamped in SQLite (created_at/updated_at).

@@ -595,7 +595,10 @@ pub(crate) async fn agent_run(app: AppHandle, state: State<'_, crate::DbState>, 
         let uid = crate::session_user_id(&conn);
         let skills = crate::memory::recall_skills(&conn, uid.as_deref(), &command_text, 3);
         let extra = crate::memory::format_skills_for_prompt(&skills);
-        if extra.is_empty() { system_prompt } else { format!("{}\n\n{}", system_prompt, extra) }
+        let mut sp2 = system_prompt;
+        sp2.push_str(&format!("\n\nCurrent date and time: {}. Stored prices/figures from memory are historical and must not be quoted as current; re-fetch live data for today.", current_datetime_label()));
+        if !extra.is_empty() { sp2.push_str(&format!("\n\n{}", extra)); }
+        sp2
     };
     let effort = { let conn = lock_conn(&state)?; llm::effort_from_setting(&conn) };
     let mut rig_activities: Vec<Value> = Vec::new();
@@ -622,7 +625,14 @@ pub(crate) async fn agent_run(app: AppHandle, state: State<'_, crate::DbState>, 
             let _ = system_prompt;
             Ok(json!({"content": content, "toolCalls": rig_activities, "reasoning": rig_reasoning, "thinkingMs": rig_thinking_ms}))
         }
-        Err(e) => Ok(json!({"content": "", "toolCalls": [], "error": e})),
+        Err(e) => {
+            // Record every run, including failures, so memory learns from errors too.
+            if let Ok(conn) = lock_conn(&state) {
+                let uid = crate::session_user_id(&conn);
+                let _ = crate::memory::record_episode(&conn, uid.as_deref(), &command_text, &[], "failure", &e, "");
+            }
+            Ok(json!({"content": "", "toolCalls": [], "error": e}))
+        }
     }
 }
 
@@ -1076,6 +1086,19 @@ pub(crate) async fn market_ai_search(state: State<'_, crate::DbState>, payload: 
 /// re-checks its own answer (numbers, claims, completeness) and either
 /// confirms it unchanged or returns a corrected final answer. Any failure
 /// keeps the current answer - verification can only improve, never break.
+/// Today's date/time for prompt grounding, so the model treats stored
+/// memory prices as historical and knows what 'today' means. Local time
+/// via /bin/date on macOS, UTC fallback otherwise.
+fn current_datetime_label() -> String {
+    if let Ok(out) = std::process::Command::new("date").arg("+%A, %B %d, %Y, %I:%M %p %Z").output() {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() { return s; }
+        }
+    }
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    format!("{} UTC", &crate::yahoo::iso_from_ts(secs)[..16])
+}
 async fn verify_and_revise(pid: &str, base: &str, key: &str, mdl: &str, cands: &[String], effort: crate::llm::EffortConfig, user_prompt: &str, answer: String) -> String {
     let mut current = answer;
     for _ in 0..effort.verify_passes {
@@ -1169,7 +1192,10 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
             let skills = crate::memory::recall_skills(&conn, uid.as_deref(), &prompt_text, 3);
             crate::memory::format_skills_for_prompt(&skills)
         };
-        if extra.is_empty() { preamble } else { format!("{}\n\n{}", preamble, extra) }
+        let mut p = preamble;
+        p.push_str(&format!("\n\nCurrent date and time: {}. Stored prices/figures from memory are historical and must not be quoted as current; re-fetch live data for today.", current_datetime_label()));
+        if !extra.is_empty() { p.push_str(&format!("\n\n{}", extra)); }
+        p
     };
     let rig_history: Vec<rig::message::Message> = convo.iter().take(convo.len().saturating_sub(1)).filter_map(|m| {
         let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("");
@@ -1307,5 +1333,17 @@ mod tests_e2e_local {
         ));
         assert!(!revised.trim().is_empty(), "verification pass must return an answer");
         eprintln!("OLLAMA-VERIFY revised[:200]={}", &revised[..revised.len().min(200)]);
+    }
+}
+
+#[cfg(test)]
+mod tests_datetime {
+    use super::*;
+
+    #[test]
+    fn current_datetime_label_is_human_readable() {
+        let label = current_datetime_label();
+        assert!(label.contains("2026"), "label should carry the current year: {}", label);
+        assert!(label.contains(',') || label.contains('-'), "label should be date-like: {}", label);
     }
 }
