@@ -92,6 +92,73 @@ fn xml_link(block: &str) -> String {
 }
 
 fn parse_feed(xml: &str, source_name: &str, category: &str) -> Vec<Value> {
+    let parsed = crate::yahoo::parse_rss_items(xml);
+    let mut items: Vec<Value> = Vec::new();
+    let mut n = 0;
+    for it in &parsed {
+        if n >= 4 {
+            break;
+        }
+        let title_raw = crate::yahoo::decode_entities(it.get("title").and_then(|v| v.as_str()).unwrap_or(""));
+        if title_raw.trim().is_empty() {
+            continue;
+        }
+        let dash = title_raw.rfind(" - ");
+        let title = match dash {
+            Some(i) if i > 0 => title_raw[..i].trim().to_string(),
+            _ => title_raw,
+        };
+        let lower = title.to_lowercase();
+        if !FINANCE_HINTS.iter().any(|h| lower.contains(h)) {
+            continue;
+        }
+        let mut link = it.get("link").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if link.is_empty() {
+            link = it.get("guid").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        }
+        if link.is_empty() {
+            link = source_name.to_string();
+        }
+        let pub_raw = {
+            let p = it.get("pubDate").and_then(|v| v.as_str()).unwrap_or("");
+            if !p.is_empty() {
+                p.to_string()
+            } else {
+                let u = it.get("updated").and_then(|v| v.as_str()).unwrap_or("");
+                if !u.is_empty() {
+                    u.to_string()
+                } else {
+                    it.get("published").and_then(|v| v.as_str()).unwrap_or("").to_string()
+                }
+            }
+        };
+        let ts = crate::yahoo::parse_rfc2822(&crate::yahoo::decode_entities(&pub_raw));
+        let tickers = extract_tickers(&title);
+        let sector = classify_sector(&title, &tickers);
+        let id = format!("{}{}", category.chars().next().unwrap_or('x'), (items.len() * 7919 + title.len() * 31 + ts as usize % 99991));
+        let summary_raw = crate::yahoo::decode_entities(it.get("description").and_then(|v| v.as_str()).unwrap_or(""));
+        let summary: String = summary_raw.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect();
+        items.push(json!({
+            "id": format!("{}-{}", id, n),
+            "title": title,
+            "url": link,
+            "source": source_name,
+            "summary": summary,
+            "publishedAt": if ts > 0 { crate::yahoo::iso_from_ts(ts) } else { String::new() },
+            "tickers": tickers,
+            "sector": sector,
+            "sentiment": "neu",
+        }));
+        n += 1;
+    }
+    if items.is_empty() {
+        // Legacy string-scan fallback for malformed feeds.
+        return parse_feed_legacy(xml, source_name, category);
+    }
+    items
+}
+
+fn parse_feed_legacy(xml: &str, source_name: &str, category: &str) -> Vec<Value> {
     let mut items = Vec::new();
     let mut rest = xml;
     let mut n = 0;

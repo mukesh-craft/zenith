@@ -357,54 +357,53 @@ async fn tool_extract_table(url: &str, selector: Option<&str>) -> Value {
     let Ok(html) = crate::yahoo::fetch_text(url).await else {
         return err_json("failed to fetch page");
     };
-    let lower = html.to_lowercase();
-    let mut blocks: Vec<(String, String)> = Vec::new();
-    let mut rest = 0usize;
-    while let Some(rel) = lower[rest..].find("<table") {
-        let start = rest + rel;
-        let Some(gt_rel) = lower[start..].find('>') else { break };
-        let open_tag = lower[start..start + gt_rel].to_string();
-        let inner_start = start + gt_rel + 1;
-        let Some(end_rel) = lower[inner_start..].find("</table>") else { break };
-        blocks.push((open_tag, html[inner_start..inner_start + end_rel].to_string()));
-        rest = inner_start + end_rel + 8;
-    }
-    if blocks.is_empty() {
+    let doc = scraper::Html::parse_document(&html);
+    let Ok(table_sel) = scraper::Selector::parse("table") else {
+        return json!({"url": url, "tables": [], "message": "No tables found on this page."});
+    };
+    let mut tables: Vec<scraper::ElementRef> = doc.select(&table_sel).collect();
+    if tables.is_empty() {
         return json!({"url": url, "tables": [], "message": "No tables found on this page."});
     }
-    let chosen: Vec<String> = match selector.map(|s| s.to_lowercase()).filter(|s| !s.is_empty()) {
-        Some(sel) => {
-            let matched: Vec<String> = blocks.iter().filter(|(tag, _)| tag.contains(&sel)).map(|(_, inner)| inner.clone()).collect();
-            if matched.is_empty() { blocks.iter().take(5).map(|(_, i)| i.clone()).collect() } else { matched.into_iter().take(5).collect() }
+    if let Some(sel) = selector.map(|x| x.trim()).filter(|x| !x.is_empty()) {
+        let mut chosen: Vec<scraper::ElementRef> = Vec::new();
+        if let Ok(css) = scraper::Selector::parse(sel) {
+            chosen = doc.select(&css).filter(|e| e.value().name() == "table").collect();
         }
-        None => blocks.iter().take(5).map(|(_, i)| i.clone()).collect(),
-    };
+        if chosen.is_empty() {
+            let hint = sel.to_lowercase();
+            chosen = tables
+                .iter()
+                .filter(|t| {
+                    let cls = t.value().attr("class").unwrap_or("").to_lowercase();
+                    let id = t.value().attr("id").unwrap_or("").to_lowercase();
+                    cls.contains(&hint) || id.contains(&hint)
+                })
+                .cloned()
+                .collect();
+        }
+        if !chosen.is_empty() {
+            tables = chosen;
+        }
+    }
+    let row_sel = scraper::Selector::parse("tr").unwrap();
+    let cell_sel = scraper::Selector::parse("td, th").unwrap();
     let mut extracted: Vec<String> = Vec::new();
-    for (idx, table_html) in chosen.iter().enumerate() {
+    for (idx, table) in tables.iter().take(5).enumerate() {
         let mut rows: Vec<Vec<String>> = Vec::new();
-        for row_part in table_html.split("<tr").skip(1) {
-            let mut cells: Vec<String> = Vec::new();
-            let mut segs: Vec<String> = Vec::new();
-            let mut cur = String::new();
-            let mut chars = row_part.char_indices().peekable();
-            while let Some((i, c)) = chars.next() {
-                if c == '<' {
-                    let low_tail: String = row_part[i..].chars().take(4).collect::<String>().to_lowercase();
-                    if low_tail.starts_with("<td") || low_tail.starts_with("<th") {
-                        segs.push(std::mem::take(&mut cur));
-                        for (_, c2) in chars.by_ref() {
-                            if c2 == '>' { break; }
-                        }
-                        continue;
-                    }
-                }
-                cur.push(c);
-            }
-            segs.push(cur);
-            for seg in segs.iter().skip(1) {
-                let cell = crate::yahoo::decode_entities(&strip_tags(seg)).split_whitespace().collect::<Vec<_>>().join(" ").replace('|', "/");
-                cells.push(cell);
-            }
+        for tr in table.select(&row_sel).take(60) {
+            let cells: Vec<String> = tr
+                .select(&cell_sel)
+                .map(|c| {
+                    c.text()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .replace('|', "/")
+                })
+                .collect();
             if !cells.is_empty() {
                 rows.push(cells);
             }
@@ -1019,44 +1018,28 @@ async fn tool_simulate_stock(args: &SimulateArgs) -> Value {
     })
 }
 
-fn parse_csv_row(line: &str) -> Vec<String> {
-    let mut cells: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    let mut in_q = false;
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        if in_q {
-            if c == '"' && chars.peek() == Some(&'"') {
-                cur.push('"');
-                chars.next();
-            } else if c == '"' {
-                in_q = false;
-            } else {
-                cur.push(c);
-            }
-        } else if c == '"' {
-            in_q = true;
-        } else if c == ',' || c == '\t' {
-            cells.push(cur.trim().to_string());
-            cur.clear();
-        } else {
-            cur.push(c);
-        }
-    }
-    cells.push(cur.trim().to_string());
-    cells
-}
-
-fn csv_summary(content: &str) -> String {
-    let lines: Vec<&str> = content.trim().lines().collect();
-    if lines.is_empty() {
+fn csv_summary(content: &str, delimiter: u8) -> String {
+    let mut rdr = csv::ReaderBuilder::new()
+        .has_headers(true)
+        .flexible(true)
+        .trim(csv::Trim::All)
+        .delimiter(delimiter)
+        .from_reader(content.as_bytes());
+    let headers: Vec<String> = match rdr.headers() {
+        Ok(h) => h.iter().map(|x| x.trim().to_string()).collect(),
+        Err(_) => return "Empty file".to_string(),
+    };
+    if headers.is_empty() {
         return "Empty file".to_string();
     }
-    let headers = parse_csv_row(lines[0]);
-    let rows: Vec<Vec<String>> = lines[1..].iter().filter(|l| !l.trim().is_empty()).map(|l| parse_csv_row(l)).collect();
+    let rows: Vec<Vec<String>> = rdr
+        .records()
+        .flatten()
+        .map(|r| r.iter().map(|x| x.trim().to_string()).collect())
+        .collect();
     let mut s = format!("CSV: {} columns, {} rows.\nColumns: {}\n", headers.len(), rows.len(), headers.join(", "));
     let clean_num = |t: &str| -> Option<f64> {
-        let cleaned: String = t.chars().filter(|c| !(matches!(c, '₹' | '$' | '€' | '£' | '¥' | ','))).collect();
+        let cleaned: String = t.chars().filter(|c| !matches!(c, '\u{20b9}' | '$' | '\u{20ac}' | '\u{a3}' | '\u{a5}' | ',')).collect();
         cleaned.trim().parse::<f64>().ok()
     };
     for (ci, h) in headers.iter().enumerate() {
@@ -1128,7 +1111,7 @@ fn tool_analyze_uploaded_file(app: &Option<AppHandle>, file_id: &str, query: &st
         };
         let lower = name.to_lowercase();
         let structured = if lower.ends_with(".csv") || lower.ends_with(".tsv") {
-            csv_summary(&content)
+            csv_summary(&content, if lower.ends_with(".tsv") { b'\t' } else { b',' })
         } else if lower.ends_with(".json") {
             json_summary(&content)
         } else {

@@ -131,3 +131,47 @@ Rust command layer is the backend — there is no server to host):
   labels-only fast path), deferred because Zenith has no image ingestion yet
   and VLM weights + inference runtime are GB-scale against a 31MB app.
   Trigger: users actually uploading chart screenshots.
+
+## Lightweight-stack evaluation (2026-12-06, per-tool mapping)
+
+Constraints held throughout: ~31MB single binary, zero API keys, no
+sidecars, minimal dependency trees. Adopted where strictly better,
+rejected with reasons where the existing code already is the better tool:
+
+- Adopted: scraper (html5ever) for extract_table — real HTML parsing and
+  CSS selectors replace fragile tag-splitting (uppercase tags, quoted
+  attributes, nested markup).
+- Adopted: readability for fetch_page — Mozilla-style article extraction
+  (nav/ads/footer stripped, correct container chosen), falling back to the
+  previous tag-strip path when it finds too little. Cleaner LLM context.
+- Adopted: roxmltree for RSS (get_stock_news + news feed graph) — tiny
+  zero-dependency XML parser; CDATA/entities/namespaces handled properly,
+  legacy string-scan kept as fallback for malformed feeds. Bonus: news
+  items now carry description summaries.
+- Adopted: csv crate for analyze_uploaded_file — correct quoted-field and
+  embedded-newline handling for broker exports (Zerodha/Groww tradebooks).
+- Adopted (hand-rolled equivalents, zero deps): ta/statrs-style indicators
+  in research_symbol and market_chart (SMA/EMA, Wilder RSI/ATR, annualized
+  Sharpe, skewness, excess kurtosis) — ~80 lines, same output value.
+- Already the chosen tool: rusqlite bundled + FTS5 (portfolio/history/
+  benchmark persistence); stochastic-rs (Monte Carlo); custom SVG builder
+  for create_chart (theme-matched, plotters-svg only if candlestick/fan
+  charts ever needed); hand-rolled recursive-descent parser for calculate
+  (evalexpr/meval would add a dependency for capabilities already covered,
+  including finance functions).
+- Rejected: yahoo_finance_api — our Yahoo layer adds crumb-session handling
+  plus Kraken/Nasdaq/CoinGecko fallbacks that the crate does not provide;
+  replacing it would reintroduce the 429 blind spots already fixed.
+  polars — heavyweight DataFrame stack, unjustifiable here.
+- Deferred: rayon parallelization of run_strategy_loop/optimize grids —
+  current grids are single-digit combos; adopt when grids reach thousands.
+  schemars auto-schemas for the 27 tools — Rig adapters hand-write
+  parameters today; a schemars migration is a worthwhile refactor only
+  when adding tools in bulk, since generated schemas differ in shape
+  (titles, $schema keys) from the tested hand-written ones across providers.
+- Already decided earlier: Tauri WebviewWindow eval drives the browser_*
+  tools (no external browser crate needed); browser_read content still
+  comes from readable-text extraction of the current URL — JS-rendered
+  page text via IPC remains a possible future upgrade behind a
+  remote-content capability, which is a security-surface trade-off, not a
+  dependency decision.

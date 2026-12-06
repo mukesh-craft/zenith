@@ -701,46 +701,68 @@ pub(crate) fn decode_entities(s: &str) -> String {
 
 // --- Stock news (Google News RSS) ---
 
+pub(crate) fn parse_rss_items(xml: &str) -> Vec<Value> {
+    let Ok(doc) = roxmltree::Document::parse(xml) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in doc
+        .descendants()
+        .filter(|n| n.tag_name().name() == "item" || n.tag_name().name() == "entry")
+    {
+        let field = |name: &str| -> String {
+            item.children()
+                .find(|c| c.tag_name().name() == name)
+                .and_then(|c| c.text())
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
+        let mut link = field("link");
+        if link.is_empty() {
+            if let Some(link_node) = item.children().find(|c| c.tag_name().name() == "link") {
+                if let Some(href) = link_node.attribute("href") {
+                    link = href.trim().to_string();
+                }
+            }
+        }
+        out.push(json!({
+            "title": field("title"),
+            "link": link,
+            "pubDate": field("pubDate"),
+            "published": field("published"),
+            "updated": field("updated"),
+            "source": field("source"),
+            "description": field("description"),
+            "guid": field("guid"),
+        }));
+    }
+    out
+}
+
 pub(crate) async fn get_stock_news(query: &str) -> Vec<Value> {
     let url = format!("https://news.google.com/rss/search?q={}&hl=en-US&gl=US&ceid=US:en", query_encode(query));
     let Ok(xml) = fetch_text(&url).await else { return Vec::new() };
     let mut items: Vec<Value> = Vec::new();
-    let mut rest = xml.as_str();
-    while let Some(start) = rest.find("<item>") {
-        let Some(end) = rest[start..].find("</item>") else { break };
-        let block = &rest[start..start + end];
-        rest = &rest[start + end + 7..];
-        if items.len() >= 10 { break; }
-        let extract = |tag: &str| -> String {
-            let open = format!("<{}>", tag);
-            let close = format!("</{}>", tag);
-            match (block.find(&open), block.find(&close)) {
-                (Some(a), Some(b)) if b > a => block[a + open.len()..b].trim().to_string(),
-                _ => String::new(),
-            }
-        };
-        let title_raw = extract("title");
-        let mut link = extract("link");
-        if link.is_empty() {
-            if let Some(gi) = block.find("<guid") {
-                if let Some(gt) = block[gi..].find('>') {
-                    if let Some(ge) = block[gi..].find("</guid>") { link = block[gi + gt + 1..gi + ge].trim().to_string(); }
-                }
-            }
+    for it in parse_rss_items(&xml) {
+        if items.len() >= 10 {
+            break;
         }
-        if title_raw.is_empty() || link.is_empty() { continue; }
-        let publisher = {
-            let mut src = String::new();
-            if let Some(si) = block.find("<source") {
-                if let Some(gt) = block[si..].find('>') {
-                    if let Some(se) = block[si..].find("</source>") { src = block[si + gt + 1..si + se].trim().to_string(); }
-                }
-            }
-            decode_entities(&src)
-        };
-        let ts = parse_rfc2822(&extract("pubDate"));
+        let title_raw = it.get("title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let mut link = it.get("link").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if link.is_empty() {
+            link = it.get("guid").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        }
+        if title_raw.is_empty() || link.is_empty() {
+            continue;
+        }
+        let publisher = decode_entities(it.get("source").and_then(|v| v.as_str()).unwrap_or("").trim());
+        let ts = parse_rfc2822(it.get("pubDate").and_then(|v| v.as_str()).unwrap_or(""));
         let clean = decode_entities(&title_raw);
-        let clean = match clean.rfind(" - ") { Some(i) if i > 0 => clean[..i].to_string(), _ => clean };
+        let clean = match clean.rfind(" - ") {
+            Some(i) if i > 0 => clean[..i].to_string(),
+            _ => clean,
+        };
         items.push(json!({
             "title": clean.trim(),
             "link": link,
@@ -748,6 +770,48 @@ pub(crate) async fn get_stock_news(query: &str) -> Vec<Value> {
             "publishedAt": if ts > 0 { fmt_date_from_ts(ts) } else { String::new() },
             "publishedTimestamp": ts,
         }));
+    }
+    if items.is_empty() {
+        // Legacy string-scan fallback for malformed XML roxmltree rejects.
+        let mut rest = xml.as_str();
+        while let Some(start) = rest.find("<item>") {
+            let Some(end) = rest[start..].find("</item>") else { break };
+            let block = &rest[start..start + end];
+            rest = &rest[start + end + 7..];
+            if items.len() >= 10 {
+                break;
+            }
+            let extract = |tag: &str| -> String {
+                let open = format!("<{}>", tag);
+                let close = format!("</{}>", tag);
+                match (block.find(&open), block.find(&close)) {
+                    (Some(a), Some(b)) if b > a => block[a + open.len()..b].trim().to_string(),
+                    _ => String::new(),
+                }
+            };
+            let title_raw = extract("title");
+            let mut link = extract("link");
+            if link.is_empty() {
+                link = extract("guid");
+            }
+            if title_raw.is_empty() || link.is_empty() {
+                continue;
+            }
+            let publisher = decode_entities(&extract("source"));
+            let ts = parse_rfc2822(&extract("pubDate"));
+            let clean = decode_entities(&title_raw);
+            let clean = match clean.rfind(" - ") {
+                Some(i) if i > 0 => clean[..i].to_string(),
+                _ => clean,
+            };
+            items.push(json!({
+                "title": clean.trim(),
+                "link": link,
+                "publisher": publisher,
+                "publishedAt": if ts > 0 { fmt_date_from_ts(ts) } else { String::new() },
+                "publishedTimestamp": ts,
+            }));
+        }
     }
     items.sort_by(|a, b| b.get("publishedTimestamp").and_then(|v| v.as_i64()).unwrap_or(0).cmp(&a.get("publishedTimestamp").and_then(|v| v.as_i64()).unwrap_or(0)));
     items

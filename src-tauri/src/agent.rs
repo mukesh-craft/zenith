@@ -111,6 +111,83 @@ async fn tool_market_quote(symbol: &str) -> Value {
     }
 }
 
+fn r2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+fn r4(v: f64) -> f64 {
+    (v * 10000.0).round() / 10000.0
+}
+fn sma_of(vals: &[f64], period: usize) -> Option<f64> {
+    if period == 0 || vals.len() < period {
+        return None;
+    }
+    let window = &vals[vals.len() - period..];
+    Some(window.iter().sum::<f64>() / period as f64)
+}
+fn ema_of(vals: &[f64], period: usize) -> Option<f64> {
+    if period == 0 || vals.len() < period {
+        return None;
+    }
+    let k = 2.0 / (period as f64 + 1.0);
+    let mut ema = vals[..period].iter().sum::<f64>() / period as f64;
+    for &v in &vals[period..] {
+        ema = v * k + ema * (1.0 - k);
+    }
+    Some(ema)
+}
+fn rsi_wilder(closes: &[f64], period: usize) -> Option<f64> {
+    if closes.len() <= period {
+        return None;
+    }
+    let (mut avg_gain, mut avg_loss) = (0.0f64, 0.0f64);
+    for i in 1..=period {
+        let d = closes[i] - closes[i - 1];
+        if d > 0.0 {
+            avg_gain += d;
+        } else {
+            avg_loss -= d;
+        }
+    }
+    avg_gain /= period as f64;
+    avg_loss /= period as f64;
+    for i in (period + 1)..closes.len() {
+        let d = closes[i] - closes[i - 1];
+        avg_gain = (avg_gain * (period as f64 - 1.0) + d.max(0.0)) / period as f64;
+        avg_loss = (avg_loss * (period as f64 - 1.0) + (-d).max(0.0)) / period as f64;
+    }
+    if avg_loss == 0.0 {
+        return Some(100.0);
+    }
+    Some(100.0 - 100.0 / (1.0 + avg_gain / avg_loss))
+}
+fn atr_wilder(points: &[Value], period: usize) -> Option<f64> {
+    if points.len() <= period {
+        return None;
+    }
+    let hlc = |idx: usize| -> Option<(f64, f64, f64)> {
+        let p = &points[idx];
+        Some((
+            p.get("high")?.as_f64()?,
+            p.get("low")?.as_f64()?,
+            p.get("close")?.as_f64()?,
+        ))
+    };
+    let mut atr = 0.0f64;
+    for i in 1..=period {
+        let (h, l, _) = hlc(i)?;
+        let pc = points[i - 1].get("close")?.as_f64()?;
+        atr += (h - l).max((h - pc).abs()).max((l - pc).abs());
+    }
+    atr /= period as f64;
+    for i in (period + 1)..points.len() {
+        let (h, l, _) = hlc(i)?;
+        let pc = points[i - 1].get("close")?.as_f64()?;
+        let tr = (h - l).max((h - pc).abs()).max((l - pc).abs());
+        atr = (atr * (period as f64 - 1.0) + tr) / period as f64;
+    }
+    Some(atr)
+}
+
 async fn tool_market_chart(symbol: &str, range: &str) -> Value {
     let range = if range.is_empty() { "1mo" } else { range };
     let points = crate::yahoo::get_chart(symbol, range, "1d").await;
@@ -134,6 +211,10 @@ async fn tool_market_chart(symbol: &str, range: &str) -> Value {
         "firstClose": first, "lastClose": last,
         "changePercent": if first > 0.0 { (last / first - 1.0) * 100.0 } else { 0.0 },
         "high": high, "low": low,
+        "sma20": sma_of(&closes, 20).map(r2),
+        "ema20": ema_of(&closes, 20).map(r2),
+        "rsi14": rsi_wilder(&closes, 14).map(r2),
+        "atr14": atr_wilder(&points, 14).map(r2),
         "recent": recent,
     })
 }
@@ -381,14 +462,33 @@ async fn tool_fetch_page(url: &str, query: Option<&str>, sources: &Sources) -> V
             _ => String::new(),
         }
     };
-    let mut cleaned = html.clone();
-    for tag in ["script", "style", "noscript", "svg"] {
-        cleaned = remove_blocks(&cleaned, tag);
-    }
-    let lower = cleaned.to_lowercase();
-    let seg_start = ["<main", "<article", "<body"].iter().find_map(|t| lower.find(t)).unwrap_or(0);
-    let segment = &cleaned[seg_start..];
-    let text = collapse_ws(&crate::yahoo::decode_entities(&strip_tags(segment)));
+    // Readability-first: Mozilla-style article extraction strips nav/ads/
+    // boilerplate. Falls back to tag-stripping when it finds too little.
+    let text: String = {
+        let readability_text = (|| -> Option<String> {
+            let parsed_url = tauri::Url::parse(url).ok()?;
+            let mut cur = std::io::Cursor::new(html.as_bytes());
+            let prod = readability::extractor::extract(&mut cur, &parsed_url).ok()?;
+            if prod.text.chars().count() >= 200 {
+                Some(prod.text)
+            } else {
+                None
+            }
+        })();
+        match readability_text {
+            Some(t) => collapse_ws(&crate::yahoo::decode_entities(&t)),
+            None => {
+                let mut cleaned = html.clone();
+                for tag in ["script", "style", "noscript", "svg", "header", "nav", "footer", "aside", "form"] {
+                    cleaned = remove_blocks(&cleaned, tag);
+                }
+                let lower = cleaned.to_lowercase();
+                let seg_start = ["<main", "<article", "<body"].iter().find_map(|t| lower.find(t)).unwrap_or(0);
+                let segment = &cleaned[seg_start..];
+                collapse_ws(&crate::yahoo::decode_entities(&strip_tags(segment)))
+            }
+        }
+    };
     let truncated: String = text.chars().take(9000).collect();
     let excerpt: String = truncated.chars().take(300).collect();
     if text.chars().count() < 200 {
@@ -595,6 +695,25 @@ async fn tool_research_symbol(symbol: &str, sources: &Sources) -> Value {
         }
         Value::Object(m)
     }).unwrap_or(json!({}));
+    let (sharpe_ann, skew, ex_kurt) = if daily.len() >= 10 {
+        let n = daily.len() as f64;
+        let mean = daily.iter().sum::<f64>() / n;
+        let m2 = daily.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / n;
+        let m3 = daily.iter().map(|r| (r - mean).powi(3)).sum::<f64>() / n;
+        let m4 = daily.iter().map(|r| (r - mean).powi(4)).sum::<f64>() / n;
+        if m2 > 0.0 {
+            let std = m2.sqrt();
+            (
+                Some(r4(mean / std * 252.0f64.sqrt())),
+                Some(r4(m3 / m2.powf(1.5))),
+                Some(r4(m4 / (m2 * m2) - 3.0)),
+            )
+        } else {
+            (None, None, None)
+        }
+    } else {
+        (None, None, None)
+    };
     json!({
         "symbol": symbol,
         "name": quote.as_ref().and_then(|q| q.get("name")).cloned().unwrap_or(json!(name_for_news)),
@@ -609,6 +728,17 @@ async fn tool_research_symbol(symbol: &str, sources: &Sources) -> Value {
         "returnsPct": {"1m": ret_days(21), "3m": ret_days(63), "6m": ret_days(126), "1y": ret_days(252)},
         "volatilityPctAnnualized": vol_pct,
         "positionIn52wRangePct": pos_in_range,
+        "technicals": {
+            "sma20": sma_of(&closes, 20).map(r2),
+            "sma50": sma_of(&closes, 50).map(r2),
+            "ema20": ema_of(&closes, 20).map(r2),
+            "ema50": ema_of(&closes, 50).map(r2),
+            "rsi14": rsi_wilder(&closes, 14).map(r2),
+            "atr14": atr_wilder(&points, 14).map(r2),
+        },
+        "sharpeRatioAnnualized": sharpe_ann,
+        "returnSkewness": skew,
+        "returnExcessKurtosis": ex_kurt,
         "chartHigh": if hi.is_finite() { json!(hi) } else { Value::Null },
         "chartLow": if lo.is_finite() { json!(lo) } else { Value::Null },
         "recentNews": news_items.iter().take(5).map(|it| json!({
