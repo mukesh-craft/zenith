@@ -39,11 +39,13 @@ export default function Settings() {
   const [brokerBusy, setBrokerBusy] = useState(false)
   const [brokerMsg, setBrokerMsg] = useState('')
   const [brokerError, setBrokerError] = useState('')
+  const [skills, setSkills] = useState<any[]>([])
 
   const refreshBrokerStatus = async () => {
     try { setBrokerStatus(await window.api.brokerStatus()) } catch {}
   }
   useEffect(() => { refreshBrokerStatus() }, [])
+  useEffect(() => { window.api?.memoryListSkills?.().then((s: any) => setSkills(Array.isArray(s) ? s : [])).catch(() => {}) }, [])
 
   const currentProvider = customProviders.find((p) => p.id === selectedProviderId)
 
@@ -383,6 +385,30 @@ export default function Settings() {
         )}
       </div>
 
+      {/* Agent Memory — Hermes skills */}
+      <div className="bg-slate border border-hairline rounded-lg p-5 mb-5">
+        <h3 className="text-[14px] font-semibold text-ivory font-body mb-1">Agent Memory — Learned Skills</h3>
+        <p className="text-[12px] text-ash font-body mb-4 leading-relaxed">Successful workflows and failure lessons from chat/agent runs are distilled into local skills (SQLite FTS5) and recalled into future prompts — all on this Mac, nothing leaves the device.</p>
+        {skills.length === 0 ? (
+          <p className="text-[12px] text-fog/60 font-body">No learned skills yet. Chat with the agent using tools (quotes, backtests, research) and successful workflows will be remembered here.</p>
+        ) : (
+          <div>
+            <div className="space-y-2">
+              {skills.map((s: any) => (
+                <div key={s.id} className="flex items-start justify-between gap-3 bg-ink rounded-[6px] border border-hairline px-3 py-2">
+                  <div className="min-w-0">
+                    <p className="text-[12px] text-ivory font-body font-medium truncate">{s.name}</p>
+                    <p className="text-[11px] text-ash font-body leading-snug">{s.procedure}</p>
+                    <p className="text-[10px] text-fog font-mono mt-0.5 tabular-nums">{s.success_count} success · {s.failure_count} failure</p>
+                  </div>
+                  <button onClick={async () => { await window.api.memoryDeleteSkill(s.id); setSkills(await window.api.memoryListSkills()) }} className="text-loss/80 hover:text-loss text-[12px] font-body shrink-0">Delete</button>
+                </div>
+              ))}
+            </div>
+            <button onClick={async () => { await window.api.memoryClearSkills(); setSkills([]) }} className="mt-3 text-[12px] text-loss hover:underline font-body">Clear all learned skills</button>
+          </div>
+        )}
+      </div>
       {/* Broker Connection (Zerodha Kite, read-only) */}
       <div className="bg-slate border border-hairline rounded-lg p-5 mb-5">
         <h3 className="text-[14px] font-semibold text-ivory font-body mb-1">Broker Connection — Zerodha Kite (read-only)</h3>

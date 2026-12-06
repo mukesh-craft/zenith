@@ -14,6 +14,8 @@ use tauri::Manager;
 
 pub(crate) mod agent;
 pub(crate) mod backtest;
+pub(crate) mod harness;
+pub(crate) mod memory;
 pub(crate) mod broker;
 pub(crate) mod llm;
 pub(crate) mod news;
@@ -395,6 +397,36 @@ fn init_db(conn: &Connection) -> Result<(), String> {
             accuracy REAL NOT NULL DEFAULT 0, avg_response_time_ms INTEGER NOT NULL DEFAULT 0,
             category_scores TEXT NOT NULL DEFAULT '{}', difficulty_scores TEXT NOT NULL DEFAULT '{}',
             results_json TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS agent_episodes (
+            id TEXT PRIMARY KEY, user_id TEXT, task TEXT NOT NULL DEFAULT '',
+            workflow TEXT NOT NULL DEFAULT '', outcome TEXT NOT NULL DEFAULT 'success',
+            lesson TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS skills (
+            id TEXT PRIMARY KEY, user_id TEXT, name TEXT NOT NULL DEFAULT '',
+            trigger TEXT NOT NULL DEFAULT '', procedure TEXT NOT NULL DEFAULT '',
+            tools TEXT NOT NULL DEFAULT '[]',
+            success_count INTEGER NOT NULL DEFAULT 0, failure_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE VIRTUAL TABLE IF NOT EXISTS skills_fts USING fts5(name, trigger, procedure, content=skills, content_rowid=rowid);
+        CREATE TRIGGER IF NOT EXISTS skills_ai AFTER INSERT ON skills BEGIN
+            INSERT INTO skills_fts(rowid, name, trigger, procedure) VALUES (new.rowid, new.name, new.trigger, new.procedure);
+        END;
+        CREATE TRIGGER IF NOT EXISTS skills_ad AFTER DELETE ON skills BEGIN
+            INSERT INTO skills_fts(skills_fts, rowid, name, trigger, procedure) VALUES('delete', old.rowid, old.name, old.trigger, old.procedure);
+        END;
+        CREATE TRIGGER IF NOT EXISTS skills_au AFTER UPDATE ON skills BEGIN
+            INSERT INTO skills_fts(skills_fts, rowid, name, trigger, procedure) VALUES('delete', old.rowid, old.name, old.trigger, old.procedure);
+            INSERT INTO skills_fts(rowid, name, trigger, procedure) VALUES (new.rowid, new.name, new.trigger, new.procedure);
+        END;
+        CREATE TABLE IF NOT EXISTS harness_runs (
+            id TEXT PRIMARY KEY, user_id TEXT, agent_id TEXT NOT NULL DEFAULT '',
+            proposed TEXT NOT NULL DEFAULT '', prev_system_prompt TEXT NOT NULL DEFAULT '',
+            current_score REAL NOT NULL DEFAULT 0, candidate_score REAL NOT NULL DEFAULT 0,
+            probes INTEGER NOT NULL DEFAULT 0, composed INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
         CREATE TABLE IF NOT EXISTS agents (
             id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
@@ -1138,6 +1170,13 @@ pub fn run() {
             broker::broker_login_url,
             broker::broker_exchange_token,
             broker::broker_sync,
+            memory::memory_list_skills,
+            memory::memory_delete_skill,
+            memory::memory_clear_skills,
+            harness::harness_optimize,
+            harness::harness_runs,
+            harness::harness_revert,
+            backtest::backtest_evolve,
             backtest::backtest_analyze,
         ])
         .run(tauri::generate_context!())

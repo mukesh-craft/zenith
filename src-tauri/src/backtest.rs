@@ -553,6 +553,122 @@ pub(crate) async fn backtest_run(payload: Option<Value>) -> Result<Value, String
     Ok(compute_on_points(&points, &cfg, &symbol, capital))
 }
 
+
+/// Walk-forward fold evaluation of one config: 4 folds, each scored on its
+/// second half only (out-of-sample). Returns aggregate OOS Sharpe, worst-fold
+/// Sharpe, average max drawdown, and a composite score that penalizes drawdown.
+fn eval_folds(points: &[Value], cfg: &Value, symbol: &str) -> Value {
+    let folds = 4usize;
+    let step = points.len() / folds;
+    let mut sharpes: Vec<f64> = Vec::new();
+    let mut dds: Vec<f64> = Vec::new();
+    let mut rets: Vec<f64> = Vec::new();
+    if step >= 8 {
+        for f in 0..folds {
+            let start = f * step;
+            let end = start + step;
+            if end > points.len() { break; }
+            let mid = start + (end - start) / 2;
+            let test = &points[mid..end];
+            if test.len() < 2 { continue; }
+            let res = compute_on_points(test, cfg, symbol, 100000.0);
+            sharpes.push(res.get("sharpeRatio").and_then(|v| v.as_f64()).unwrap_or(0.0));
+            dds.push(res.get("maxDrawdown").and_then(|v| v.as_f64()).unwrap_or(0.0));
+            rets.push(res.get("totalReturnPercent").and_then(|v| v.as_f64()).unwrap_or(0.0));
+        }
+    }
+    let avg = |a: &Vec<f64>| if a.is_empty() { 0.0 } else { a.iter().sum::<f64>() / a.len() as f64 };
+    let avg_sharpe = avg(&sharpes);
+    let avg_dd = avg(&dds);
+    let worst_sharpe = sharpes.iter().cloned().fold(f64::INFINITY, f64::min);
+    let worst_sharpe = if worst_sharpe.is_finite() { worst_sharpe } else { 0.0 };
+    let score = avg_sharpe - 0.02 * avg_dd;
+    json!({"avgSharpe": round2(avg_sharpe), "worstSharpe": round2(worst_sharpe), "avgMaxDD": round2(avg_dd), "avgReturnPct": round2(avg(&rets)), "score": round2(score), "folds": sharpes.len()})
+}
+
+/// Sandbox for mutations: only these typed parameters, only these values,
+/// all within the ranges the strategy UIs already allow. No arbitrary code
+/// is ever generated or executed - a candidate is a validated config map.
+fn mutation_space(strategy: &str) -> Vec<(&'static str, Vec<f64>)> {
+    let mut space: Vec<(&'static str, Vec<f64>)> = vec![
+        ("stopLossPct", vec![0.06, 0.10]),
+        ("takeProfitPct", vec![0.18, 0.30]),
+        ("slippagePercent", vec![0.1]),
+    ];
+    match strategy {
+        "sma_crossover" => { space.push(("shortPeriod", vec![10.0, 30.0])); space.push(("longPeriod", vec![100.0])); }
+        "triple_ema" => { space.push(("tripleEmaShort", vec![5.0, 13.0])); space.push(("tripleEmaLong", vec![34.0])); }
+        "rsi_reversal" => { space.push(("rsiPeriod", vec![21.0])); space.push(("rsiOversold", vec![25.0, 35.0])); }
+        "bollinger_breakout" => { space.push(("bbPeriod", vec![30.0])); space.push(("bbStdDev", vec![2.5])); }
+        "donchian_breakout" => { space.push(("donchianPeriod", vec![10.0, 30.0, 55.0])); }
+        "stochastic_reversal" => { space.push(("stochPeriod", vec![21.0])); space.push(("stochOversold", vec![15.0, 25.0])); }
+        "macd_signal" => { space.push(("macdFast", vec![8.0])); space.push(("macdSlow", vec![26.0])); }
+        _ => {}
+    }
+    space
+}
+
+#[tauri::command]
+pub(crate) async fn backtest_evolve(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let symbol = payload.as_ref().and_then(|p| p.get("symbol")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let strategy = payload.as_ref().and_then(|p| p.get("strategy")).and_then(|v| v.as_str()).unwrap_or("sma_crossover").to_string();
+    let range = payload.as_ref().and_then(|p| p.get("range")).and_then(|v| v.as_str()).unwrap_or("2y").to_string();
+    let interval = payload.as_ref().and_then(|p| p.get("interval")).and_then(|v| v.as_str()).unwrap_or("1d").to_string();
+    let user_cfg = payload.as_ref().and_then(|p| p.get("config")).cloned().unwrap_or(json!({}));
+    let base_cfg = merge_config(&strategy, &user_cfg);
+    let points = crate::yahoo::get_chart(&symbol, &range, &interval).await;
+    if points.len() < 60 { return Ok(json!({"error": "Insufficient data for self-evolution (need at least 60 bars)"})); }
+
+    let baseline = eval_folds(&points, &base_cfg, &symbol);
+    let base_sharpe = baseline.get("avgSharpe").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let base_dd = baseline.get("avgMaxDD").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let base_score = baseline.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    if base_sharpe >= 0.3 && base_dd <= 25.0 {
+        return Ok(json!({"triggered": false, "reason": "Baseline already passes the failure thresholds (OOS Sharpe >= 0.3 and max drawdown <= 25%); no mutation cycle needed.", "baseline": baseline}));
+    }
+
+    // Propose + Probe: single-parameter typed mutations, each walk-forward scored.
+    let mut evaluations: Vec<Value> = Vec::new();
+    let mut best: Option<(f64, serde_json::Map<String, Value>, String, f64, Value)> = None;
+    for (param, values) in mutation_space(&strategy) {
+        let current = base_cfg.get(param).and_then(|v| v.as_f64());
+        for val in values {
+            if current.map(|c| (c - val).abs() < 1e-9).unwrap_or(false) { continue; }
+            let mut cand = base_cfg.as_object().cloned().unwrap_or_default();
+            cand.insert(param.to_string(), json!(val));
+            let cand_cfg = Value::Object(cand.clone());
+            let metrics = eval_folds(&points, &cand_cfg, &symbol);
+            let score = metrics.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let worst = metrics.get("worstSharpe").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            evaluations.push(json!({"param": param, "value": val, "score": score, "avgSharpe": metrics.get("avgSharpe").cloned().unwrap_or(json!(0)), "worstSharpe": metrics.get("worstSharpe").cloned().unwrap_or(json!(0)), "avgMaxDD": metrics.get("avgMaxDD").cloned().unwrap_or(json!(0))}));
+            // Overfitting guard: never compose a candidate with a catastrophic fold.
+            if worst >= -0.5 {
+                let better = match &best { None => true, Some((bs, _, _, _, _)) => score > *bs };
+                if better { best = Some((score, cand, param.to_string(), val, metrics)); }
+            }
+        }
+    }
+
+    // Compose: only a clear, guard-passing improvement is adopted.
+    let threshold = if base_score > 0.0 { base_score * 1.10 } else { base_score + 0.10 };
+    let (evolved, reason) = match best {
+        Some((score, cand, param, val, metrics)) if score > threshold => {
+            let old = base_cfg.get(&param).cloned().unwrap_or(Value::Null);
+            let diff = json!({param.clone(): [old, json!(val)]});
+            (Some(json!({"config": Value::Object(cand), "diff": diff, "score": round2(score), "metrics": metrics})), format!("Composed mutation {} -> {} (OOS score {} -> {})", param, val, round2(base_score), round2(score)))
+        }
+        Some((score, _, param, val, _)) => (None, format!("Best candidate {} -> {} scored {} but did not clear the improvement threshold over baseline {}", param, val, round2(score), round2(base_score))),
+        None => (None, "No candidate passed the worst-fold overfitting guard.".to_string()),
+    };
+    if let Some(ev) = &evolved {
+        if let Ok(conn) = state.0.lock() {
+            let uid = crate::session_user_id(&conn);
+            let lesson = ev.get("diff").map(|d| d.to_string()).unwrap_or_default();
+            let _ = crate::memory::record_episode(&conn, uid.as_deref(), &format!("Evolve backtest {} {}", symbol, strategy), &["backtest_evolve".to_string()], "success", &lesson);
+        }
+    }
+    Ok(json!({"triggered": true, "baseline": baseline, "evaluations": evaluations, "evolved": evolved, "reason": reason}))
+}
 #[tauri::command]
 pub(crate) async fn backtest_run_portfolio(payload: Option<Value>) -> Result<Value, String> {
     let symbols: Vec<String> = payload.as_ref().and_then(|p| p.get("symbols")).and_then(|v| v.as_array())

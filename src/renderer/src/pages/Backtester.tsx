@@ -243,6 +243,8 @@ export default function Backtester() {
   const [optimizing, setOptimizing] = useState(false)
   const [walkForwardOn, setWalkForwardOn] = useState(false)
   const [oos, setOos] = useState<{ oosReturn: number; oosSharpe: number; folds: number } | null>(null)
+  const [evolving, setEvolving] = useState(false)
+  const [evolveResult, setEvolveResult] = useState<any>(null)
   const searchRef = useRef<HTMLDivElement>(null)
   const savedPanelRef = useRef<HTMLDivElement>(null)
 
@@ -293,6 +295,26 @@ export default function Backtester() {
     return config
   }
 
+  const runEvolve = async () => {
+    if (!symbol) { setError('Enter a symbol to evolve'); return }
+    setEvolving(true)
+    setError('')
+    try {
+      const rangeConfig = TIME_RANGES.find(r => r.value === timeRange)
+      const res: any = await window.api.backtestEvolve(symbol, selectedStrategy, initialCapital, timeRange, rangeConfig?.interval || timeInterval, selectedStrategy === 'buy_and_hold' ? {} : buildConfig())
+      setEvolveResult(res)
+    } catch (e: any) { setError(e?.message || 'Self-evolution failed') } finally { setEvolving(false) }
+  }
+
+  const applyEvolved = () => {
+    const cfg = evolveResult?.evolved?.config
+    if (!cfg) return
+    const params: Record<string, number> = {}
+    for (const [k, v] of Object.entries(cfg)) { if (typeof v === 'number') params[k] = v as number }
+    if (typeof params.slippagePercent === 'number') setSlippage(params.slippagePercent)
+    if (typeof params.commissionPerTrade === 'number') setCommission(params.commissionPerTrade)
+    setStrategyParams(prev => ({ ...prev, ...params }))
+  }
   const runBacktest = async () => {
     if (mode === 'single' && !symbol) { setError('Enter a symbol to backtest'); return }
     if (mode === 'portfolio' && portfolioSymbols.length === 0) { setError('Add at least one symbol to portfolio'); return }
@@ -814,6 +836,36 @@ export default function Backtester() {
             )}
           </button>
 
+          {mode === 'single' && (
+            <button
+              onClick={runEvolve}
+              disabled={evolving || running || !symbol}
+              title="If walk-forward validation fails, mutate typed risk/period parameters and validate across folds before suggesting a composition"
+              className="w-full mt-2 py-2.5 rounded-[8px] border border-brass/40 text-brass font-display font-semibold text-[13px] hover:bg-brass/10 disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-2"
+            >
+              <span className="material-symbols-outlined" style={{ fontSize: 18 }}>auto_fix_high</span>
+              {evolving ? 'Evolving (walk-forward probing)…' : 'Self-Evolve Parameters'}
+            </button>
+          )}
+
+          {evolveResult && (
+            <div className="mt-3 p-4 bg-brass/[0.06] border border-brass/25 rounded-[10px]">
+              <div className="flex items-center gap-2 mb-2">
+                <span className="material-symbols-outlined text-brass" style={{ fontSize: 16 }}>auto_fix_high</span>
+                <h3 className="text-[13px] text-brass font-display">Self-Evolution</h3>
+              </div>
+              <p className="text-[12px] text-ivory/90 font-body leading-relaxed whitespace-pre-wrap">{evolveResult.reason || evolveResult.error || ''}</p>
+              {evolveResult.baseline && (
+                <p className="text-[11px] text-fog font-mono mt-2 tabular-nums">Baseline OOS Sharpe {evolveResult.baseline.avgSharpe} · worst fold {evolveResult.baseline.worstSharpe} · avg maxDD {evolveResult.baseline.avgMaxDD}% · score {evolveResult.baseline.score}</p>
+              )}
+              {evolveResult.evolved && (
+                <div className="mt-2">
+                  <p className="text-[12px] text-gain font-body">Evolved: {Object.entries(evolveResult.evolved.diff || {}).map(([k, v]: any) => k + ': ' + (Array.isArray(v) ? String(v[0]) + ' → ' + String(v[1]) : String(v))).join(', ')}</p>
+                  <button onClick={applyEvolved} className="mt-2 px-3 py-1.5 rounded-md bg-accent text-white text-[12px] font-body font-semibold hover:brightness-110">Apply evolved parameters</button>
+                </div>
+              )}
+            </div>
+          )}
           {error && (
             <div className="mt-3 p-3 bg-loss/10 border border-loss/20 rounded-[6px] text-[12px] text-loss font-body">{error}</div>
           )}

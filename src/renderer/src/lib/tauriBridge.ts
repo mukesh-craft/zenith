@@ -146,6 +146,16 @@ const api: Api = {
   brokerSync: () => call('broker_sync'),
   brokerDisconnect: () => call('broker_disconnect'),
 
+  // Hermes memory + Harness^2 optimization + backtest self-evolution
+  memoryListSkills: () => call('memory_list_skills'),
+  memoryDeleteSkill: (id) => call('memory_delete_skill', { id }),
+  memoryClearSkills: () => call('memory_clear_skills'),
+  harnessOptimize: () => call('harness_optimize'),
+  harnessRuns: () => call('harness_runs'),
+  harnessRevert: (id) => call('harness_revert', { id }),
+  backtestEvolve: (symbol, strategy, initialCapital, range, interval, config) =>
+    call('backtest_evolve', { symbol, strategy, initialCapital, range, interval, config }),
+
   // Market
   getMarketQuote: (symbol) => call('market_quote', { symbol }),
   getMarketQuotes: (symbols) => call('market_quotes', { symbols }),

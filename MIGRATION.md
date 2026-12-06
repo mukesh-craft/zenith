@@ -332,3 +332,39 @@ Dataset grew 84 -> 107 questions (L1 10, L2 48, L3 26, L4 23).
   "[error:" are shown as no-response; in-progress runs are persisted
   to localStorage after every question and can be resumed/discarded
   after a restart (previously a closed app lost the whole run).
+
+## Self-improving local agent loop: Hermes memory, Harness^2, evolving backtester (2026-12-06)
+
+Local-first posture: memory, skills, harness optimization, and backtest
+evolution all run on-device in SQLite/compute. The only outbound calls
+are to the user-selected LLM provider (including local Ollama/LM Studio
+endpoints seeded as providers) and user-initiated market/broker APIs.
+Effort mapping never sends reasoning_effort to local endpoints (allowlist:
+openai/google/custom/deepseek/xai on the direct path); local models get
+thoughts inclusion, max_turns and verification passes. No telemetry or
+analytics SDK exists in Cargo.toml/package.json dependencies.
+
+- Hermes procedural memory (memory.rs): agent_episodes + skills with an
+  external-content FTS5 index (skills_fts, same trigger pattern as
+  messages_fts). After every chat/agent run the actual tool workflow is
+  distilled deterministically into a skill (name from tools, trigger from
+  task keywords, procedure steps); repeats reinforce success/failure
+  counts. Recall (bm25, net-positive skills only) is injected into chat
+  and agent_run system prompts. Manageable in Settings -> Learned Skills.
+- Harness^2 (harness.rs): base model frozen. Propose one guardrail line
+  from recent failure episodes (model-proposed with a heuristic fallback);
+  Probe it vs the current prompt on up to 6 recent real user prompts with
+  label-free intrinsic scoring; Compose only on a clear win (>+3 avg),
+  backing up the previous prompt for one-click revert (harness_runs).
+  UI: Agent Creator -> Harness^2 card.
+- Self-evolving backtester (backtest_evolve): baseline walk-forward fold
+  evaluation (4 folds, second-half OOS). Only when baseline fails
+  (OOS Sharpe < 0.3 or avg maxDD > 25%) does a mutation cycle run:
+  single-parameter typed mutations from a sandbox allowlist (stop/take
+  profit, slippage, strategy periods — schema-validated values only, no
+  code generation/execution; the Rust equivalent of AST-restricted
+  mutation of backtest_math.py for this codebase). Candidates are probed
+  on the same folds; composition requires beating baseline score by 10%
+  and passing a worst-fold guard (no fold Sharpe < -0.5). The winning
+  mutation is returned for user Apply (never auto-saved) and recorded as
+  a Hermes episode. UI: Backtester -> Self-Evolve Parameters.

@@ -93,6 +93,13 @@ interface Api {
   brokerExchangeToken: (requestToken: string) => Promise<any>
   brokerSync: () => Promise<any>
   brokerDisconnect: () => Promise<any>
+  memoryListSkills: () => Promise<any>
+  memoryDeleteSkill: (id: string) => Promise<any>
+  memoryClearSkills: () => Promise<any>
+  harnessOptimize: () => Promise<any>
+  harnessRuns: () => Promise<any>
+  harnessRevert: (id: string) => Promise<any>
+  backtestEvolve: (symbol: string, strategy: string, initialCapital: number, range: string, interval: string, config: any) => Promise<any>
 
   // Market
   getMarketQuote: (symbol: string) => Promise<any>

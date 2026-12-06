@@ -85,6 +85,18 @@ export default function AgentCreator() {
   const [testReasoning, setTestReasoning] = useState('')
   const [testTools, setTestTools] = useState<string[]>([])
   const testOutputRef = useRef('')
+  const [harnessRunsList, setHarnessRunsList] = useState<any[]>([])
+  const [harnessBusy, setHarnessBusy] = useState(false)
+  const [harnessMsg, setHarnessMsg] = useState('')
+  const loadHarnessRuns = async () => { try { const r = await window.api.harnessRuns(); setHarnessRunsList(Array.isArray(r) ? r : []) } catch {} }
+  const runHarness = async () => {
+    setHarnessBusy(true); setHarnessMsg('')
+    try {
+      const r: any = await window.api.harnessOptimize()
+      setHarnessMsg('Proposed: ' + (r?.proposed || '') + ' | Probe scores current ' + r?.currentScore + ' vs candidate ' + r?.candidateScore + ' over ' + r?.probes + ' past prompts — ' + (r?.composed ? 'COMPOSED into the active agent prompt (revert below if needed).' : 'not composed (did not clearly beat the current prompt).'))
+      await loadHarnessRuns()
+    } catch (e: any) { setHarnessMsg('Optimization failed: ' + (e?.message || 'unknown error')) } finally { setHarnessBusy(false) }
+  }
 
   const isEditing = (value: FormState): value is FormState & { id: string } => Boolean(value.id)
   const selected = useMemo(() => agents.find((a) => a.id === form.id), [agents, form.id])
@@ -105,6 +117,7 @@ export default function AgentCreator() {
     }
   }
 
+  useEffect(() => { loadHarnessRuns() }, [])
   useEffect(() => {
     load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -296,6 +309,25 @@ export default function AgentCreator() {
         </button>
       </div>
 
+      <div className="bg-slateRaised border border-hairline rounded-lg p-5 mb-6">
+        <h3 className="text-[14px] font-semibold text-ivory font-body mb-1">Harness² Self-Optimization</h3>
+        <p className="text-[12px] text-fog font-body mb-3 leading-relaxed">Propose → Probe → Compose: the frozen model proposes one guardrail line from recent failure episodes; it is probed against the current prompt on your past prompts (label-free intrinsic scoring); only a clear winner is composed into the active agent prompt, with the previous prompt backed up for revert.</p>
+        {harnessMsg && <div className="mb-3 p-2.5 rounded-[6px] bg-brass/10 border border-brass/30 text-brass text-[12px] font-body leading-relaxed">{harnessMsg}</div>}
+        <button onClick={runHarness} disabled={harnessBusy} className="btn-brass px-4 py-2 text-[12px] font-body disabled:opacity-40">{harnessBusy ? 'Probing (runs the model on past prompts)…' : 'Run Harness² optimization'}</button>
+        {harnessRunsList.length > 0 && (
+          <div className="mt-4 space-y-2">
+            {harnessRunsList.map((r: any) => (
+              <div key={r.id} className="flex items-start justify-between gap-3 bg-ink rounded-[6px] border border-hairline px-3 py-2">
+                <div className="min-w-0">
+                  <p className="text-[12px] text-ivory font-body leading-snug">{r.proposed}</p>
+                  <p className="text-[10px] text-fog font-mono mt-0.5 tabular-nums">current {r.current_score} → candidate {r.candidate_score} · {r.probes} probes · {r.composed ? 'composed' : 'discarded/reverted'} · {r.created_at}</p>
+                </div>
+                {r.composed ? <button onClick={async () => { await window.api.harnessRevert(r.id); await loadHarnessRuns() }} className="text-loss/80 hover:text-loss text-[12px] font-body shrink-0">Revert</button> : null}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
       <div className="grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-6">
         {/* Agent list */}
         <div className="bg-slateRaised border border-hairline rounded-lg p-3">

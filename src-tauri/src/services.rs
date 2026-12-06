@@ -589,6 +589,13 @@ pub(crate) async fn agent_run(app: AppHandle, state: State<'_, crate::DbState>, 
         if v.is_empty() { None } else { Some(v) }
     };
     let (pid, mdl, base, key, cands) = { let conn = lock_conn(&state)?; let r = llm::resolve_provider(&conn, None, None); let c = llm::provider_models(&conn, &r.0); (r.0, r.1, r.2, r.3, c) };
+    let system_prompt = {
+        let conn = lock_conn(&state)?;
+        let uid = crate::session_user_id(&conn);
+        let skills = crate::memory::recall_skills(&conn, uid.as_deref(), &command_text, 3);
+        let extra = crate::memory::format_skills_for_prompt(&skills);
+        if extra.is_empty() { system_prompt } else { format!("{}\n\n{}", system_prompt, extra) }
+    };
     let effort = { let conn = lock_conn(&state)?; llm::effort_from_setting(&conn) };
     let mut rig_activities: Vec<Value> = Vec::new();
     let mut rig_reasoning = String::new();
@@ -606,6 +613,11 @@ pub(crate) async fn agent_run(app: AppHandle, state: State<'_, crate::DbState>, 
                 "INSERT INTO agent_commands (id, command, response, model, provider, tool_calls) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![uid(), command_text, content, model, provider_id, rig_activities.len() as i64],
             );
+            {
+                let tool_names: Vec<String> = rig_activities.iter().filter_map(|a| a.get("name").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
+                let uid = crate::session_user_id(&conn);
+                let _ = crate::memory::record_episode(&conn, uid.as_deref(), &command_text, &tool_names, "success", "");
+            }
             let _ = system_prompt;
             Ok(json!({"content": content, "toolCalls": rig_activities, "reasoning": rig_reasoning, "thinkingMs": rig_thinking_ms}))
         }
@@ -1149,6 +1161,15 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
         .cloned().collect();
     let prompt_text = convo.last()
         .and_then(|m| m.get("content")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let preamble = {
+        let extra = {
+            let conn = lock_conn(&state)?;
+            let uid = crate::session_user_id(&conn);
+            let skills = crate::memory::recall_skills(&conn, uid.as_deref(), &prompt_text, 3);
+            crate::memory::format_skills_for_prompt(&skills)
+        };
+        if extra.is_empty() { preamble } else { format!("{}\n\n{}", preamble, extra) }
+    };
     let rig_history: Vec<rig::message::Message> = convo.iter().take(convo.len().saturating_sub(1)).filter_map(|m| {
         let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("");
         let content = m.get("content").and_then(|v| v.as_str()).unwrap_or("");
@@ -1197,6 +1218,15 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
 
     let full_response = strip_leading_narration(&strip_svg_blocks(&full_response));
     let full_response = verify_and_revise(&pid, &base, &key, &mdl, &cands, effort, &prompt_text, full_response).await;
+    {
+        let tool_names: Vec<String> = rig_activities.iter().filter_map(|a| a.get("name").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
+        let outcome = if full_response.starts_with("API Error") { "failure" } else { "success" };
+        let lesson = if outcome == "failure" { full_response.chars().take(200).collect::<String>() } else { String::new() };
+        if let Ok(conn) = lock_conn(&state) {
+            let uid = crate::session_user_id(&conn);
+            let _ = crate::memory::record_episode(&conn, uid.as_deref(), &prompt_text, &tool_names, outcome, &lesson);
+        }
+    }
     if !rig_streamed {
         let _ = app.emit("chat-chunk", full_response.clone());
     }
