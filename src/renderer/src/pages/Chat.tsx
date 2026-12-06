@@ -702,16 +702,7 @@ export default function Chat() {
                         <span className="hidden xl:inline">Expert</span>
                       </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={toggleBrowser}
-                      aria-pressed={browserOpen}
-                      aria-label="Toggle browser window"
-                      title="Browser window"
-                      className={'flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-white/[0.08] ' + (browserOpen ? 'text-accent' : 'text-fog hover:text-ivory')}
-                    >
-                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">public</span>
-                    </button>
+                    {/* Browser lives in the top toolbar, shortcut ⌘⇧B */}
                     
                     {isStreaming ? (
                       <button

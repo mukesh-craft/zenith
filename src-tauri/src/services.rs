@@ -589,12 +589,13 @@ pub(crate) async fn agent_run(app: AppHandle, state: State<'_, crate::DbState>, 
         if v.is_empty() { None } else { Some(v) }
     };
     let (pid, mdl, base, key, cands) = { let conn = lock_conn(&state)?; let r = llm::resolve_provider(&conn, None, None); let c = llm::provider_models(&conn, &r.0); (r.0, r.1, r.2, r.3, c) };
+    let effort = { let conn = lock_conn(&state)?; llm::effort_from_setting(&conn) };
     let mut rig_activities: Vec<Value> = Vec::new();
     let mut rig_reasoning = String::new();
     let mut rig_thinking_ms: i64 = 0;
-    let rig_result = crate::agent::run_rig_chat(app.clone(), &pid, &base, &key, &mdl, &cands, &system_prompt, Vec::new(), &command_text, allowed_tools.as_deref()).await;
+    let rig_result = crate::agent::run_rig_chat(app.clone(), &pid, &base, &key, &mdl, &cands, &system_prompt, Vec::new(), &command_text, allowed_tools.as_deref(), effort).await;
     let result = match rig_result {
-        Ok((content, _sources, used_model, reasoning, activities, thinking_ms)) if !content.trim().is_empty() => { rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; Ok((content, pid.clone(), used_model)) }
+        Ok((content, _sources, used_model, reasoning, activities, thinking_ms)) if !content.trim().is_empty() => { rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; let verified = verify_and_revise(&pid, &base, &key, &mdl, &cands, effort, &command_text, content).await; Ok((verified, pid.clone(), used_model)) }
         Err(e) if mdl.is_empty() && cands.is_empty() => Err("No model selected, and no models are loaded for this provider yet. Add your API key in Settings and pick a model.".to_string()),
         _ => llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, vec![json!({"role": "system", "content": system_prompt}), json!({"role": "user", "content": command_text.clone()})], 0.4, 4096).await,
     };
@@ -1058,6 +1059,25 @@ pub(crate) async fn market_ai_search(state: State<'_, crate::DbState>, payload: 
     Ok(crate::yahoo::resolve_ticker(&query).await.unwrap_or(Value::Null))
 }
 
+/// Recursive self-verification for High/Deep effort tiers: the model
+/// re-checks its own answer (numbers, claims, completeness) and either
+/// confirms it unchanged or returns a corrected final answer. Any failure
+/// keeps the current answer - verification can only improve, never break.
+async fn verify_and_revise(pid: &str, base: &str, key: &str, mdl: &str, cands: &[String], effort: crate::llm::EffortConfig, user_prompt: &str, answer: String) -> String {
+    let mut current = answer;
+    for _ in 0..effort.verify_passes {
+        let messages = vec![
+            json!({"role": "system", "content": "You are a rigorous verifier for a finance research assistant. Check the proposed answer against the original request: every number, date, percentage and factual claim must be internally consistent and supported by the request context. If the answer is correct and complete, return it unchanged. If there are errors, return only the corrected final answer (same structure and style), with no commentary about the check."}),
+            json!({"role": "user", "content": format!("Original request:\n\n{}\n\nProposed answer:\n{}", user_prompt, current)}),
+        ];
+        match llm::chat_complete_cascade_with_effort(pid, base, key, mdl, cands, messages, 0.2, 4096, Some(effort)).await {
+            Ok((revised, _, _)) if !revised.trim().is_empty() => { current = revised; }
+            _ => break,
+        }
+    }
+    current
+}
+
 #[tauri::command]
 pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
     let message = ps(&payload, "message");
@@ -1115,6 +1135,7 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
 
     let (provider_override, model_override): (Option<String>, Option<String>) = (None, None);
     let (pid, mdl, base, key, cands) = { let conn = lock_conn(&state)?; let r = llm::resolve_provider(&conn, provider_override.as_deref(), model_override.as_deref()); let c = llm::provider_models(&conn, &r.0); (r.0, r.1, r.2, r.3, c) };
+    let effort = { let conn = lock_conn(&state)?; llm::effort_from_setting(&conn) };
     let (err_pid, err_mdl) = (pid.clone(), mdl.clone());
     // Rig agent harness first (typed tools + streaming, no token cap);
     // fall back to the single-shot cascade if the agent run fails outright.
@@ -1139,7 +1160,7 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
     }).collect();
     let (mut rig_reasoning, mut rig_activities, mut rig_thinking_ms): (String, Vec<Value>, i64) = (String::new(), Vec::new(), 0);
     let mut rig_streamed = false;
-    let agent_result = crate::agent::run_rig_chat(app.clone(), &pid, &base, &key, &mdl, &cands, &preamble, rig_history, &prompt_text, None).await;
+    let agent_result = crate::agent::run_rig_chat(app.clone(), &pid, &base, &key, &mdl, &cands, &preamble, rig_history, &prompt_text, None, effort).await;
     let agent_result: Result<(String, String, String), String> = match agent_result {
         Ok((content, sources, used_model, reasoning, activities, thinking_ms)) if !content.trim().is_empty() => { tool_sources = sources; rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; rig_streamed = true; Ok((content, pid.clone(), used_model)) }
         Ok(_) => Err("empty agent response".to_string()),
@@ -1175,6 +1196,7 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
     };
 
     let full_response = strip_leading_narration(&strip_svg_blocks(&full_response));
+    let full_response = verify_and_revise(&pid, &base, &key, &mdl, &cands, effort, &prompt_text, full_response).await;
     if !rig_streamed {
         let _ = app.emit("chat-chunk", full_response.clone());
     }

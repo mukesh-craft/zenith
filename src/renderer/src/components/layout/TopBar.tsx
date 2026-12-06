@@ -17,6 +17,13 @@ const PAGE_TITLES: Record<string, string> = {
   support: 'Support',
 }
 
+const EFFORT_TIERS = [
+  { id: 'low', label: 'Low', title: 'Low effort — minimal thinking, fastest answers' },
+  { id: 'medium', label: 'Medium', title: 'Medium effort — balanced thinking' },
+  { id: 'high', label: 'High', title: 'High effort — deeper thinking plus one self-verification pass' },
+  { id: 'deep', label: 'Deep', title: 'Deep effort — maximum thinking plus two self-verification passes' },
+]
+
 // Unified toolbar (HIG): sidebar toggle, view title, search field, actions,
 // account menu. Vibrancy material, 52pt height, standard controls.
 export default function TopBar() {
@@ -28,6 +35,30 @@ export default function TopBar() {
   const setSidebarOpen = useChatStore((s) => s.setSidebarOpen)
   const [showMenu, setShowMenu] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
+  const [effort, setEffort] = useState('medium')
+  const [browserOpen, setBrowserOpen] = useState(false)
+
+  useEffect(() => {
+    window.api?.getSetting?.('reasoningEffort').then((v: any) => { if (v) setEffort(String(v)) }).catch(() => {})
+  }, [])
+
+  const pickEffort = (tier: string) => {
+    setEffort(tier)
+    window.api?.setSetting?.('reasoningEffort', tier).catch(() => {})
+  }
+
+  const toggleBrowser = () => {
+    if (browserOpen) { window.api?.closeBrowser?.().catch(() => {}); setBrowserOpen(false) }
+    else { window.api?.openBrowser?.('https://duckduckgo.com/').catch(() => {}); setBrowserOpen(true) }
+  }
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey && e.shiftKey && e.key.toLowerCase() === 'b') { e.preventDefault(); toggleBrowser() }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [browserOpen])
 
   useEffect(() => {
     if (!showMenu) return
@@ -81,6 +112,24 @@ export default function TopBar() {
           onKeyDown={(e) => { if (e.key === 'Enter') setCurrentPage('history') }}
         />
       </div>
+
+      <div className="mac-segmented hidden md:inline-flex shrink-0" role="group" aria-label="Reasoning effort">
+        {EFFORT_TIERS.map((t) => (
+          <button key={t.id} type="button" data-selected={effort === t.id} aria-pressed={effort === t.id} title={t.title} onClick={() => pickEffort(t.id)}>
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      <button
+        onClick={toggleBrowser}
+        aria-pressed={browserOpen}
+        aria-label="Zenith Browser"
+        title="Zenith Browser (⌘⇧B)"
+        className={'flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-md transition-colors hover:bg-white/[0.08] hover:text-ivory ' + (browserOpen ? 'text-brass' : 'text-fog')}
+      >
+        <span className="material-symbols-outlined text-[16px]" aria-hidden="true">public</span>
+      </button>
 
       <button
         onClick={handleNewChat}

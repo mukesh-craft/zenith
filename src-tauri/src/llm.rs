@@ -67,6 +67,35 @@ pub(crate) fn resolve_provider(conn: &Connection, provider_override: Option<&str
     (provider_id, model, base_url, api_key)
 }
 
+/// User-selected reasoning effort tier (TopBar segmented control, persisted
+/// as the reasoningEffort setting). Maps to provider-native knobs where
+/// they exist (OpenAI-compatible reasoning_effort, Anthropic thinking
+/// budgets, Gemini thought inclusion via Rig) plus harness-side limits:
+/// agent max_turns and recursive self-verification passes in services.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EffortConfig {
+    pub tier: &'static str,
+    pub thinking_budget: Option<i64>,
+    pub openai_effort: &'static str,
+    pub max_turns: usize,
+    pub verify_passes: usize,
+}
+
+pub(crate) fn effort_from_str(s: &str) -> EffortConfig {
+    match s.trim().to_lowercase().as_str() {
+        "low" => EffortConfig { tier: "low", thinking_budget: Some(1024), openai_effort: "low", max_turns: 10, verify_passes: 0 },
+        "high" => EffortConfig { tier: "high", thinking_budget: Some(8192), openai_effort: "high", max_turns: 35, verify_passes: 1 },
+        "deep" => EffortConfig { tier: "deep", thinking_budget: Some(16384), openai_effort: "high", max_turns: 50, verify_passes: 2 },
+        _ => EffortConfig { tier: "medium", thinking_budget: Some(4096), openai_effort: "medium", max_turns: 25, verify_passes: 0 },
+    }
+}
+
+pub(crate) fn effort_from_setting(conn: &Connection) -> EffortConfig {
+    scoped_setting(conn, "reasoningEffort")
+        .map(|s| effort_from_str(&s))
+        .unwrap_or_else(|| effort_from_str("medium"))
+}
+
 pub(crate) async fn chat_complete(
     conn: &Connection,
     provider_override: Option<&str>,
@@ -119,6 +148,34 @@ pub(crate) async fn chat_complete_cascade_with(
     Err(format!("{} (tried models: {})", last_err, tried.join(", ")))
 }
 
+pub(crate) async fn chat_complete_cascade_with_effort(
+    provider_id: &str,
+    base_url: &str,
+    api_key: &str,
+    first_model: &str,
+    candidates: &[String],
+    messages: Vec<Value>,
+    temperature: f64,
+    max_tokens: u32,
+    effort: Option<EffortConfig>,
+) -> Result<(String, String, String), String> {
+    let mut tried: Vec<String> = Vec::new();
+    let mut ordered: Vec<String> = Vec::new();
+    for m in std::iter::once(first_model.to_string()).chain(candidates.iter().cloned()) {
+        if !m.is_empty() && !ordered.contains(&m) { ordered.push(m); }
+    }
+    ordered.truncate(5);
+    let mut last_err = String::new();
+    for model in &ordered {
+        tried.push(model.clone());
+        match chat_complete_with_effort(provider_id, model, base_url, api_key, messages.clone(), temperature, max_tokens, effort).await {
+            Ok(content) => return Ok((content, provider_id.to_string(), model.clone())),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(format!("{} (tried models: {})", last_err, tried.join(", ")))
+}
+
 pub(crate) async fn chat_complete_with(
     provider_id: &str,
     model: &str,
@@ -127,6 +184,18 @@ pub(crate) async fn chat_complete_with(
     messages: Vec<Value>,
     temperature: f64,
     max_tokens: u32,
+) -> Result<String, String> {
+    chat_complete_with_effort(provider_id, model, base_url, api_key, messages, temperature, max_tokens, None).await
+}
+pub(crate) async fn chat_complete_with_effort(
+    provider_id: &str,
+    model: &str,
+    base_url: &str,
+    api_key: &str,
+    messages: Vec<Value>,
+    temperature: f64,
+    max_tokens: u32,
+    effort: Option<EffortConfig>,
 ) -> Result<String, String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(120))
@@ -144,6 +213,14 @@ pub(crate) async fn chat_complete_with(
             "temperature": temperature,
         });
         if !system.is_empty() { body["system"] = json!(system.join("\n\n")); }
+        if let Some(cfg) = effort {
+            if let Some(budget) = cfg.thinking_budget {
+                body["thinking"] = json!({"type": "enabled", "budget_tokens": budget});
+                let need = (budget as u32).saturating_add(1024);
+                if body.get("max_tokens").and_then(|v| v.as_u64()).map(|v| v < need as u64).unwrap_or(true) { body["max_tokens"] = json!(need); }
+                if let Some(obj) = body.as_object_mut() { obj.remove("temperature"); }
+            }
+        }
         let mut req = client.post(format!("{}/messages", base))
             .header("anthropic-version", "2023-06-01")
             .header("content-type", "application/json");
@@ -158,13 +235,18 @@ pub(crate) async fn chat_complete_with(
             .unwrap_or_default();
         return Ok(joined);
     }
-    let body = json!({
+    let mut body = json!({
         "model": model,
         "messages": messages,
         "temperature": temperature,
         "stream": false,
         "max_tokens": max_tokens,
     });
+        if let Some(cfg) = effort {
+        if matches!(provider_id, "openai" | "google" | "custom" | "deepseek" | "xai") {
+            body["reasoning_effort"] = json!(cfg.openai_effort);
+        }
+    }
     let mut req = client.post(format!("{}/chat/completions", base)).header("content-type", "application/json");
     if !api_key.is_empty() { req = req.bearer_auth(api_key); }
     let resp = req.json(&body).send().await.map_err(|e| e.to_string())?;

@@ -1174,6 +1174,7 @@ pub(crate) async fn run_rig_chat(
     history: Vec<Message>,
     prompt: &str,
     allowed_tools: Option<&[String]>,
+    effort: crate::llm::EffortConfig,
 ) -> Result<(String, Vec<Value>, String, String, Vec<Value>, i64), String> {
     let mut ordered: Vec<String> = Vec::new();
     for m in std::iter::once(first_model.to_string()).chain(candidates.iter().cloned()) {
@@ -1221,11 +1222,15 @@ pub(crate) async fn run_rig_chat(
         if allowed("analyze_backtest") { builder = builder.tool(extra_tools::AnalyzeBacktestTool); }
         if allowed("run_strategy_loop") { builder = builder.tool(extra_tools::RunStrategyLoopTool); }
         if provider_id == "google" {
-            builder = builder.provider_option(rig::providers::gemini::extension::GeminiOptions::new().include_thoughts(true));
+            let include_thoughts = effort.thinking_budget.map(|b| b > 0).unwrap_or(true);
+            builder = builder.provider_option(rig::providers::gemini::extension::GeminiOptions::new().include_thoughts(include_thoughts));
         }
+        // Note: Rig 0.47 typed OpenAI options expose no chat-route
+        // reasoning_effort setter; OpenAI effort applies via the direct
+        // completion path plus max_turns / verification passes here.
         let agent = builder.build();
         emit_status(&app, "thinking", "Thinking…");
-        let mut stream = agent.prompt(prompt).history(&history).max_turns(25).stream();
+        let mut stream = agent.prompt(prompt).history(&history).max_turns(effort.max_turns).stream();
         let mut final_text = String::new();
         let mut emitted_any_text = false;
         let mut stream_err: Option<String> = None;
