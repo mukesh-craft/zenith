@@ -375,7 +375,7 @@ export default function MarketDashboard() {
     const min = Math.min(...vals)
     const max = Math.max(...vals)
     const pad = (max - min) * 0.06 || Math.abs(max) * 0.01 || 1
-    return [min - pad, max + pad] as [number, number]
+    return [min >= 0 ? Math.max(0, min - pad) : min - pad, max + pad] as [number, number]
   }, [enhancedData])
 
   const periodStats = useMemo(() => {
@@ -552,9 +552,10 @@ export default function MarketDashboard() {
                       tickFormatter={(ts: number) => {
                         const dt = new Date(ts)
                         const isIntra = selectedRange === '1d' || selectedRange === '5d'
-                        return isIntra
-                          ? dt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
-                          : dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+                        if (isIntra) return dt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+                        if (selectedRange === '5y' || selectedRange === 'max') return String(dt.getFullYear())
+                        if (selectedRange === '1y') return dt.toLocaleDateString('en-US', { month: 'short' }) + ' ’' + String(dt.getFullYear()).slice(2)
+                        return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
                       }}
                       tick={{ fontSize: 10, fill: '#6b7280' }}
                       axisLine={false}

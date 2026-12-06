@@ -147,7 +147,7 @@ export default function StockDetail() {
     const min = Math.min(...chartVals)
     const max = Math.max(...chartVals)
     const pad = (max - min) * 0.06 || Math.abs(max) * 0.01 || 1
-    return [min - pad, max + pad]
+    return [min >= 0 ? Math.max(0, min - pad) : min - pad, max + pad]
   })()
   const periodStats = (() => {
     // 1D mirrors Google: quote day change vs previous close.
@@ -315,9 +315,10 @@ export default function StockDetail() {
                   tickFormatter={(ts: number) => {
                     const dt = new Date(ts)
                     const isIntra = selectedRange === '1d' || selectedRange === '5d'
-                    return isIntra
-                      ? dt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
-                      : dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+                    if (isIntra) return dt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+                    if (selectedRange === '5y' || selectedRange === 'max') return String(dt.getFullYear())
+                    if (selectedRange === '1y') return dt.toLocaleDateString('en-US', { month: 'short' }) + ' ’' + String(dt.getFullYear()).slice(2)
+                    return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
                   }}
                   tick={{ fontSize: 10, fill: '#6b7280' }}
                   axisLine={false}
