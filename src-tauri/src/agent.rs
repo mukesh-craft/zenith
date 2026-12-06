@@ -558,6 +558,9 @@ pub(crate) async fn run_rig_chat(
         let mut stream_err: Option<String> = None;
         while let Some(item) = stream.next().await {
             match item {
+                Ok(MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Reasoning { text, .. }))) => {
+                    let _ = app.emit("chat-reasoning", text.clone());
+                }
                 Ok(MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Text { text, .. }))) => {
                     let _ = app.emit("chat-chunk", text.clone());
                     final_text.push_str(&text);

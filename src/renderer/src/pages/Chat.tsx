@@ -130,35 +130,29 @@ export default function Chat() {
     uploadFilesAction,
     deleteUploadedFileAction,
     toggleAttachFile,
-    refreshUploadedFiles,
-    loadConversations,
-    loadConversation,
-    deleteConversationAction,
     customProviders,
     selectedProviderId,
     selectedModel,
     setSelectedProvider,
     setSelectedModel,
+    loadProviders,
   } = useChatStore() as any
 
   const [input, setInput] = useState('')
   const [agentPhase, setAgentPhase] = useState<string | null>(null)
   const [agentLog, setAgentLog] = useState<{ phase: string; message: string; detail?: string; ts: number }[]>([])
-  const [showWorkspace, setShowWorkspace] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [analysisMode, setAnalysisMode] = useState<'expert' | 'novice'>('expert')
   const [browserOpen, setBrowserOpen] = useState(false)
-  const [sessionsOpen, setSessionsOpen] = useState(true)
-  const [sessionQuery, setSessionQuery] = useState('')
   const [showModelMenu, setShowModelMenu] = useState(false)
+  const [reasoningText, setReasoningText] = useState('')
+  const [liveModels, setLiveModels] = useState<string[]>([])
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const modelMenuRef = useRef<HTMLDivElement>(null)
   const scrollRaf = useRef<number | null>(null)
   const currentConvId = currentConversation?.id
-
-  useEffect(() => { loadConversations?.() }, [])
 
   useEffect(() => {
     if (scrollRaf.current) return
@@ -172,6 +166,7 @@ export default function Chat() {
     if (!isStreaming) { setAgentPhase(null); return }
     setAgentPhase('thinking')
     setAgentLog([])
+    setReasoningText('')
   }, [isStreaming])
 
   useEffect(() => {
@@ -181,14 +176,13 @@ export default function Chat() {
       setAgentLog((prev) => [...prev.slice(-24), e])
     }
     window.api.onAgentStatus(handler)
+    if (window.api?.onReasoning) {
+      window.api.onReasoning((t: string) => setReasoningText((prev) => prev + t))
+    }
     return () => {
       if (window.api?.removeAgentStatusListener) window.api.removeAgentStatusListener()
     }
   }, [])
-
-  useEffect(() => {
-    if (showWorkspace && currentConvId) refreshUploadedFiles(currentConvId)
-  }, [showWorkspace])
 
   useEffect(() => {
     if (!showModelMenu) return
@@ -203,6 +197,17 @@ export default function Chat() {
       document.removeEventListener('keydown', onKey)
     }
   }, [showModelMenu])
+
+  useEffect(() => {
+    if (!showModelMenu || !selectedProviderId) return
+    let cancelled = false
+    window.api?.getModels?.(selectedProviderId).then((ms: any) => {
+      if (cancelled) return
+      const ids = (ms || []).map((m: any) => (typeof m === 'string' ? m : m.id)).filter(Boolean)
+      if (ids.length) { setLiveModels(ids); loadProviders?.() }
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [showModelMenu, selectedProviderId])
 
   const handleSubmit = useCallback(async (e?: React.FormEvent) => {
     if (e) e.preventDefault()
@@ -250,24 +255,6 @@ export default function Chat() {
   const messages = useMemo(() => currentConversation?.messages || [], [currentConversation?.messages])
   const hasMessages = messages.length > 0
 
-  const filteredConversations = useMemo(() => {
-    const q = sessionQuery.trim().toLowerCase()
-    const list = (conversations || []) as any[]
-    return q ? list.filter((c) => (c.title || '').toLowerCase().includes(q)) : list
-  }, [conversations, sessionQuery])
-
-  const groupedSessions = useMemo(() => {
-    const order = ['Today', 'Yesterday', 'Previous 7 days', 'Older']
-    const groups = new Map<string, any[]>()
-    for (const c of filteredConversations) {
-      const d = c.updatedAt instanceof Date ? c.updatedAt : new Date(c.updatedAt)
-      const label = sessionGroupLabel(d)
-      if (!groups.has(label)) groups.set(label, [])
-      groups.get(label)!.push(c)
-    }
-    return order.filter((l) => groups.has(l)).map((l) => ({ label: l, items: groups.get(l)! }))
-  }, [filteredConversations])
-
   const activeProvider = (customProviders || []).find((p: any) => p.id === selectedProviderId)
   const modelLabel = selectedModel || activeProvider?.models?.[0] || selectedProviderId || 'Model'
 
@@ -277,74 +264,9 @@ export default function Chat() {
     <div className="flex h-[calc(100dvh-84px)] min-h-0 bg-black">
       <input ref={fileInputRef} type="file" className="hidden" accept=".csv,.json,.txt" multiple onChange={handleFileChange} />
 
-      {sessionsOpen && (
-        <aside className="hidden w-[264px] shrink-0 flex-col border-r border-white/[0.08] bg-[#0A0A0C] lg:flex" aria-label="Sessions">
-          <div className="space-y-2 p-3 pb-2">
-            <button onClick={newSession} className="btn-outline flex h-8 w-full items-center justify-center gap-1.5 text-[13px]">
-              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">add</span>
-              New Session
-            </button>
-            <div className="relative">
-              <span className="material-symbols-outlined pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[15px] text-ash" aria-hidden="true">search</span>
-              <input
-                type="search"
-                value={sessionQuery}
-                onChange={(e) => setSessionQuery(e.target.value)}
-                placeholder="Search sessions"
-                aria-label="Search sessions"
-                className="h-7 w-full rounded-md border border-white/[0.09] bg-white/[0.06] pl-7 pr-2 text-[12px] text-ivory placeholder:text-ash"
-              />
-            </div>
-          </div>
-          <nav className="flex-1 overflow-y-auto px-2 pb-3" aria-label="Conversation history">
-            {groupedSessions.length === 0 && (
-              <p className="px-2 py-6 text-center text-[12px] text-ash font-body">No conversations yet</p>
-            )}
-            {groupedSessions.map((group) => (
-              <div key={group.label} className="mb-4">
-                <p className="px-2 pb-1 text-[11px] font-semibold text-fog/80">{group.label}</p>
-                <div className="space-y-0.5">
-                  {group.items.map((c: any) => {
-                    const active = currentConvId === c.id
-                    const d = c.updatedAt instanceof Date ? c.updatedAt : new Date(c.updatedAt)
-                    return (
-                      <div key={c.id} className={'group flex items-center gap-1 rounded-md px-2 py-[7px] ' + (active ? 'bg-white/[0.08]' : 'hover:bg-white/[0.04]')}>
-                        <button
-                          onClick={() => loadConversation?.(c.id)}
-                          aria-current={active ? 'true' : undefined}
-                          className="min-w-0 flex-1 text-left"
-                        >
-                          <span className={'block truncate text-[13px] leading-tight ' + (active ? 'font-medium text-ivory' : 'text-ivory/90')}>{c.title || 'New conversation'}</span>
-                          <span className="block text-[11px] leading-tight text-ash">{sessionWhen(d)}</span>
-                        </button>
-                        <button
-                          onClick={() => deleteConversationAction?.(c.id)}
-                          aria-label="Delete session"
-                          className="shrink-0 rounded p-1 text-ash opacity-0 transition-opacity hover:text-loss group-hover:opacity-100"
-                        >
-                          <span className="material-symbols-outlined text-[15px]" aria-hidden="true">delete</span>
-                        </button>
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            ))}
-          </nav>
-        </aside>
-      )}
-
       <div className="flex min-w-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex h-[44px] shrink-0 items-center gap-2 border-b border-white/[0.08] px-3">
-            <button
-              onClick={() => setSessionsOpen(!sessionsOpen)}
-              aria-label={sessionsOpen ? 'Hide sessions panel' : 'Show sessions panel'}
-              aria-expanded={sessionsOpen}
-              className="hidden h-7 w-7 items-center justify-center rounded-md text-fog hover:bg-white/[0.08] hover:text-ivory lg:flex"
-            >
-              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">view_sidebar</span>
-            </button>
             <h1 className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ivory">{currentConversation?.title || 'New Session'}</h1>
             {phaseInfo && isStreaming && (
               <span className="flex shrink-0 items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 text-[11px] text-fog">
@@ -352,15 +274,6 @@ export default function Chat() {
                 {phaseInfo.text}
               </span>
             )}
-            <button
-              onClick={() => setShowWorkspace(!showWorkspace)}
-              aria-pressed={showWorkspace}
-              aria-label="Toggle files panel"
-              title="Files"
-              className={'flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-white/[0.08] ' + (showWorkspace ? 'text-accent' : 'text-fog hover:text-ivory')}
-            >
-              <span className="material-symbols-outlined text-[17px]" aria-hidden="true">folder_open</span>
-            </button>
           </div>
 
           {!hasMessages && !isStreaming ? (
@@ -404,6 +317,12 @@ export default function Chat() {
                       <img src="/logo.png" alt="" className="h-5 w-5 rounded-[5px] object-cover" />
                       <span className="text-[13px] font-semibold text-ivory font-body">Zenith</span>
                     </div>
+                    {reasoningText && (
+                      <details open className="mb-3 rounded-lg border border-white/[0.06] bg-white/[0.03] px-3 py-2">
+                        <summary className="cursor-pointer text-[11px] font-medium uppercase tracking-wide text-ash">Thinking</summary>
+                        <p className="mt-1.5 max-h-44 overflow-y-auto whitespace-pre-wrap text-[12px] italic leading-relaxed text-fog">{reasoningText}</p>
+                      </details>
+                    )}
                     <div className="text-[14px] leading-[1.65] text-ivory/95 font-body">
                       <RenderMessage content={streamingContent} />
                       <span className="ml-0.5 inline-block h-[14px] w-[7px] animate-pulse rounded-[2px] bg-accent/80 align-[-2px]" aria-hidden="true" />
@@ -476,7 +395,7 @@ export default function Chat() {
                           {(customProviders || []).map((p: any) => (
                             <div key={p.id}>
                               <p className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-ash">{p.name}</p>
-                              {(p.models && p.models.length ? p.models : ['']).map((m: string) => {
+                              {(p.id === selectedProviderId && liveModels.length ? liveModels : (p.models && p.models.length ? p.models : [''])).map((m: string) => {
                                 const active = p.id === selectedProviderId && m === selectedModel
                                 return (
                                   <button
@@ -542,41 +461,6 @@ export default function Chat() {
           </div>
         </div>
 
-        {showWorkspace && (
-          <div className="flex w-72 shrink-0 flex-col border-l border-white/[0.08] bg-[#0A0A0C]">
-            <div className="flex items-center justify-between border-b border-white/[0.08] p-3">
-              <div className="flex items-center gap-2">
-                <span className="material-symbols-outlined text-[16px] text-accent" aria-hidden="true">folder_open</span>
-                <span className="text-[13px] font-semibold text-ivory font-body">Files</span>
-              </div>
-              <button onClick={() => setShowWorkspace(false)} aria-label="Close files panel" className="text-fog hover:text-ivory">
-                <span className="material-symbols-outlined text-[16px]" aria-hidden="true">close</span>
-              </button>
-            </div>
-            <div className="flex-1 space-y-2 overflow-y-auto p-2">
-              {uploadedFiles.length === 0 ? (
-                <p className="mt-8 text-center text-[11px] text-ash font-body">No files yet</p>
-              ) : (
-                uploadedFiles.map((f: any) => (
-                  <div key={f.id} className="rounded-lg border border-white/[0.08] bg-white/[0.04] p-2">
-                    <div className="flex items-center gap-2">
-                      <span className="material-symbols-outlined text-[14px] text-fog" aria-hidden="true">description</span>
-                      <span className="flex-1 truncate text-[11px] text-ivory font-body">{f.original_name}</span>
-                    </div>
-                    <div className="mt-2 flex gap-1">
-                      <button onClick={() => toggleAttachFile(f.id)} className="flex-1 rounded bg-white/[0.06] py-1 text-[10px] text-fog hover:text-ivory font-body">
-                        {attachedFileIds.includes(f.id) ? 'Attached' : 'Attach'}
-                      </button>
-                      <button onClick={() => deleteUploadedFileAction(f.id)} aria-label="Delete file" className="rounded px-2 py-1 text-[10px] text-loss/60 hover:text-loss">
-                        <span className="material-symbols-outlined text-[12px]" aria-hidden="true">delete</span>
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        )}
       </div>
     </div>
   )

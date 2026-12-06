@@ -3,6 +3,7 @@ interface Api {
   sendMessage: (payload: { message: string; conversationId?: string; mode?: string; fileIds?: string[]; analysisMode?: string }) => Promise<any>
   onStreamChunk: (callback: (chunk: string) => void) => void
   onStreamEnd: (callback: () => void) => void
+  onReasoning: (callback: (text: string) => void) => void
   removeStreamListeners: () => void
 
   // History

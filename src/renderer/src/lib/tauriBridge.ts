@@ -20,6 +20,9 @@ const agentUnlisteners: UnlistenFn[] = []
 const api: Api = {
   // Chat
   sendMessage: (payload) => call('chat_send', payload as Payload),
+  onReasoning: (callback) => {
+    listen<string>('chat-reasoning', (e) => callback(e.payload)).then((u) => streamUnlisteners.push(u))
+  },
   onStreamChunk: (callback) => {
     listen<string>('chat-chunk', (e) => callback(e.payload)).then((u) => streamUnlisteners.push(u))
   },
