@@ -170,7 +170,7 @@ async fn tool_social_sentiment(query: &str, sources: &Sources) -> Value {
         return json!({"query": query, "signal": "unknown", "summary": "No social signal available — no recent social-media results found."});
     }
     let token = query.split_whitespace().next().unwrap_or("").to_lowercase();
-    let results: Vec<Value> = if token.len() >= 3 {
+    let mut results: Vec<Value> = if token.len() >= 3 {
         results
             .iter()
             .filter(|r| {
@@ -188,7 +188,25 @@ async fn tool_social_sentiment(query: &str, sources: &Sources) -> Value {
         results.clone()
     };
     if results.is_empty() {
-        return json!({"query": query, "signal": "unknown", "summary": "No social signal available — no recent posts actually mention this ticker/topic."});
+        let raw2 = tool_web_search(&format!("{} bullish OR bearish sentiment stock", query), sources).await;
+        let results2: Vec<Value> = raw2.get("results").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let filtered2: Vec<Value> = results2
+            .iter()
+            .filter(|r| {
+                format!(
+                    "{} {}",
+                    r.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                    r.get("snippet").and_then(|v| v.as_str()).unwrap_or("")
+                )
+                .to_lowercase()
+                .contains(&token)
+            })
+            .cloned()
+            .collect();
+        if filtered2.is_empty() {
+            return json!({"query": query, "signal": "unknown", "summary": "No social signal available — no recent posts actually mention this ticker/topic."});
+        }
+        results = filtered2;
     }
     let text = results
         .iter()
@@ -849,9 +867,54 @@ async fn tool_simulate_stock(args: &SimulateArgs) -> Value {
     } else {
         "Mixed"
     };
-    let verdict = if expected90 > 3.0 && prob90 > 55.0 && momentum30 > -5.0 {
+    let pe_val = args.pe.unwrap_or(0.0);
+    let mut verdict_score: i32 = 0;
+    let mut verdict_factors: Vec<String> = Vec::new();
+    if expected90 > 3.0 {
+        verdict_score += 2;
+        verdict_factors.push(format!("90-day median expected return {:+.1}%", expected90));
+    } else if expected90 < -3.0 {
+        verdict_score -= 2;
+        verdict_factors.push(format!("90-day median expected return {:+.1}%", expected90));
+    }
+    if prob90 > 58.0 {
+        verdict_score += 1;
+        verdict_factors.push(format!("probability above today's price {:.0}%", prob90));
+    } else if prob90 < 42.0 {
+        verdict_score -= 1;
+        verdict_factors.push(format!("probability above today's price {:.0}%", prob90));
+    }
+    if momentum30 > 5.0 {
+        verdict_score += 1;
+        verdict_factors.push(format!("30-day momentum {:+.1}%", momentum30));
+    } else if momentum30 < -5.0 {
+        verdict_score -= 1;
+        verdict_factors.push(format!("30-day momentum {:+.1}%", momentum30));
+    }
+    match sentiment_label {
+        "Bullish" => {
+            verdict_score += 1;
+            verdict_factors.push("news sentiment bullish".into());
+        }
+        "Bearish" => {
+            verdict_score -= 1;
+            verdict_factors.push("news sentiment bearish".into());
+        }
+        _ => {}
+    }
+    if pe_val > 0.0 && pe_val <= 15.0 {
+        verdict_score += 1;
+        verdict_factors.push(format!("P/E {:.1} is not expensive", pe_val));
+    } else if pe_val >= 40.0 {
+        verdict_score -= 1;
+        verdict_factors.push(format!("P/E {:.1} is expensive", pe_val));
+    }
+    if verdict_factors.is_empty() {
+        verdict_factors.push("mixed signals across return, momentum and valuation".into());
+    }
+    let verdict = if verdict_score >= 3 {
         "BUY"
-    } else if expected90 < -3.0 || prob90 < 40.0 {
+    } else if verdict_score <= -3 {
         "SELL"
     } else {
         "HOLD"
@@ -871,6 +934,7 @@ async fn tool_simulate_stock(args: &SimulateArgs) -> Value {
         "sentiment": {"label": sentiment_label, "bullishHits": bull, "bearishHits": bear},
         "inputs": {"pe": args.pe, "eps": args.eps, "beta": args.beta, "dividendYield": args.dividend_yield},
         "verdict": verdict,
+        "verdictFactors": verdict_factors,
         "summary": format!("Monte Carlo (2000 GBM paths, vol {:.1}%/yr from 1Y history): median 90-day price {:.2} ({:+.1}%), probability above today's price {:.0}%. Verdict: {}.", vol_ann, median90, expected90, prob90, verdict),
     })
 }

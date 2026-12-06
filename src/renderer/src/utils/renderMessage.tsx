@@ -17,6 +17,16 @@ interface Block {
   chartData?: { type: string; title: string; labels: string[]; values: number[] }
 }
 
+const SECTION_TITLES = new Set([
+  'snapshot', 'fundamentals', 'valuation', 'calculated values', 'calculations',
+  'news & drivers', 'news and drivers', 'drivers', 'key drivers',
+  'social sentiment', 'sentiment', 'simulation', 'monte carlo simulation',
+  'risks', 'risk factors', 'what to watch next', 'what to watch', 'summary',
+  'conclusion', 'portfolio', 'holdings', 'backtest', 'strategy', 'outlook',
+  'technical analysis', 'price action', 'verdict', 'recommendation', 'thesis',
+  'key takeaways',
+])
+
 function isTableLine(line: string): boolean {
   const t = line.trim()
   if (!t.includes('|')) return false
@@ -131,6 +141,15 @@ function parseBlocks(content: string): Block[] {
       continue
     }
 
+    {
+      const cand = line.trim().replace(/:\s*$/, '')
+      if (cand.length <= 40 && cand.split(/\s+/).length <= 5 && SECTION_TITLES.has(cand.toLowerCase())) {
+        blocks.push({ type: 'heading', level: 2, content: cand })
+        i++
+        continue
+      }
+    }
+
     if (/^#{1,6}\s/.test(line)) {
       const m = line.match(/^(#{1,6})\s+(.*)/)
       if (m) {
@@ -153,7 +172,7 @@ function parseBlocks(content: string): Block[] {
       i++
     }
     if (paraLines.length > 0) {
-      blocks.push({ type: 'paragraph', content: paraLines.join(' ') })
+      blocks.push({ type: 'paragraph', content: paraLines.join('\n') })
     }
   }
 

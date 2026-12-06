@@ -207,7 +207,15 @@ function TurnActivity({ reasoning, toolCalls, thinkingMs, live }: {
   )
 }
 
-const MessageItem = React.memo(({ msg }: { msg: any }) => {
+const MessageItem = React.memo(({ msg, isLastAssistant, onRegenerate }: { msg: any; isLastAssistant?: boolean; onRegenerate?: () => void }) => {
+  const [copied, setCopied] = useState(false)
+  const copyContent = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(msg.content)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    } catch {}
+  }, [msg.content])
   if (msg.role === 'user') {
     return (
       <div className="flex justify-end mb-5">
@@ -219,7 +227,7 @@ const MessageItem = React.memo(({ msg }: { msg: any }) => {
   }
   const ts = msg.timestamp instanceof Date ? msg.timestamp : new Date(msg.timestamp)
   return (
-    <div className="mb-6">
+    <div className="mb-6 group">
       <div className="mb-2 flex items-center gap-2">
         <img src="/logo.png" alt="" className="h-5 w-5 rounded-[5px] object-cover" />
         <span className="text-[13px] font-semibold text-ivory font-body">Zenith</span>
@@ -245,6 +253,18 @@ const MessageItem = React.memo(({ msg }: { msg: any }) => {
           ))}
         </div>
       )}
+      <div className="mt-2.5 flex items-center gap-1">
+        <button onClick={copyContent} className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-ash transition-colors hover:bg-white/[0.06] hover:text-ivory">
+          <span className="material-symbols-outlined text-[13px]" aria-hidden="true">{copied ? 'check' : 'content_copy'}</span>
+          {copied ? 'Copied' : 'Copy'}
+        </button>
+        {isLastAssistant && onRegenerate && (
+          <button onClick={onRegenerate} disabled={false} className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-ash transition-colors hover:bg-white/[0.06] hover:text-ivory">
+            <span className="material-symbols-outlined text-[13px]" aria-hidden="true">refresh</span>
+            Regenerate
+          </button>
+        )}
+      </div>
     </div>
   )
 })
@@ -271,6 +291,8 @@ export default function Chat() {
     saveApiKeyAction,
     streamingReasoning,
     streamingToolCalls,
+    cancelStreaming,
+    regenerateLast,
   } = useChatStore() as any
 
   const [input, setInput] = useState('')
@@ -457,7 +479,7 @@ export default function Chat() {
 
   return (
     <div className="flex h-[calc(100dvh-84px)] min-h-0 bg-black">
-      <input ref={fileInputRef} type="file" className="hidden" accept=".csv,.json,.txt" multiple onChange={handleFileChange} />
+      <input ref={fileInputRef} type="file" className="hidden" accept=".csv,.json,.txt,.md,.tsv" multiple onChange={handleFileChange} />
 
       <div className="flex min-w-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
@@ -498,7 +520,7 @@ export default function Chat() {
             <div className="flex-1 overflow-y-auto px-4 py-5">
               <div className="mx-auto w-full max-w-[760px]">
                 {messages.map((msg: any, idx: number) => (
-                  <MessageItem key={msg.id} msg={msg} />
+                  <MessageItem key={msg.id} msg={msg} isLastAssistant={idx === messages.length - 1} onRegenerate={regenerateLast} />
                 ))}
                 {isStreaming && (streamingContent || streamingReasoning || (streamingToolCalls && streamingToolCalls.length > 0)) && (
                   <div className="mb-6">
@@ -690,14 +712,27 @@ export default function Chat() {
                     <button type="button" aria-label="Voice input" title="Voice input" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-fog transition-colors hover:bg-white/[0.08] hover:text-ivory">
                       <span className="material-symbols-outlined text-[18px]" aria-hidden="true">mic</span>
                     </button>
-                    <button
-                      type="submit"
-                      disabled={!input.trim() || isStreaming}
-                      aria-label="Send message"
-                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-white transition-[filter] hover:brightness-110 active:brightness-90 disabled:opacity-30"
-                    >
-                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">{isStreaming ? 'stop_circle' : 'arrow_upward'}</span>
-                    </button>
+                    {isStreaming ? (
+                      <button
+                        type="button"
+                        onClick={() => cancelStreaming?.()}
+                        aria-label="Stop generating"
+                        title="Stop generating"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-loss/90 text-white transition-[filter] hover:brightness-110 active:brightness-90"
+                      >
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">stop</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="submit"
+                        disabled={!input.trim()}
+                        aria-label="Send message"
+                        title="Send message"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-white transition-[filter] hover:brightness-110 active:brightness-90 disabled:opacity-30"
+                      >
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_upward</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               </form>

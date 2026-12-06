@@ -77,6 +77,7 @@ interface ChatState {
   streamingContent: string
   streamingReasoning: string
   streamingToolCalls: ToolCallInfo[]
+  streamCancelled: boolean
   mode: 'managed' | 'byok'
   selectedProviderId: string
   selectedModel: string
@@ -96,7 +97,9 @@ interface ChatState {
   startStreaming: () => void
   appendStreamingContent: (content: string) => void
   endStreaming: () => void
-  sendMessage: (content: string, analysisMode?: 'expert' | 'novice') => Promise<void>
+  sendMessage: (content: string, analysisMode?: 'expert' | 'novice', opts?: { skipUserAppend?: boolean }) => Promise<void>
+  cancelStreaming: () => void
+  regenerateLast: () => Promise<void>
   loadConversations: () => Promise<void>
   loadConversation: (id: string) => Promise<void>
   deleteConversationAction: (id: string) => Promise<void>
@@ -130,6 +133,17 @@ const DEFAULT_PROVIDERS: ProviderConfig[] = Object.entries(PROVIDER_MODELS).filt
   requiresApiKey: id !== 'ollama' && id !== 'lmstudio',
 }))
 
+function stripLeadingNarration(text: string): string {
+  const t = text.trimStart()
+  const split = t.indexOf('\n\n')
+  if (split < 0) return text
+  const first = t.slice(0, split).trim()
+  const lower = first.toLowerCase()
+  const starters = ['running your', 'running the', 'starting with', 'let me', "i'll", 'i will', 'working on', 'gathering', 'pulling', 'fetching', 'now checking', 'now gathering', 'now pulling', "here's", 'here is']
+  if (first.length < 300 && starters.some(st => lower.startsWith(st))) return t.slice(split).trimStart()
+  return text
+}
+
 function mapBackendConversation(backend: any): Conversation {
   return { id: backend.id, title: backend.title, messages: [], createdAt: new Date(backend.created_at), updatedAt: new Date(backend.updated_at) }
 }
@@ -156,6 +170,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   streamingContent: '',
   streamingReasoning: '',
   streamingToolCalls: [],
+  streamCancelled: false,
   mode: 'byok',
   selectedProviderId: 'openai',
   selectedModel: 'gpt-4o',
@@ -256,11 +271,44 @@ export const useChatStore = create<ChatState>((set, get) => ({
   updateCustomProvider: (id, updates) =>
     set((state) => ({ customProviders: state.customProviders.map((p) => p.id === id ? { ...p, ...updates } : p) })),
 
-  startStreaming: () => set({ isStreaming: true, streamingContent: '', streamingReasoning: '', streamingToolCalls: [] }),
+  startStreaming: () => set({ isStreaming: true, streamingContent: '', streamingReasoning: '', streamingToolCalls: [], streamCancelled: false }),
   appendStreamingContent: (content) => set((state) => ({ streamingContent: state.streamingContent + content })),
   endStreaming: () => set({ isStreaming: false }),
 
-  sendMessage: async (content: string, analysisMode?: 'expert' | 'novice') => {
+  cancelStreaming: () => {
+    const st = get() as any
+    if (!st.isStreaming) return
+    const partial = (st.streamingContent || '').trim()
+    const assistantMessage: Message = {
+      id: crypto.randomUUID(),
+      role: 'assistant',
+      content: partial ? stripLeadingNarration(partial) + '\n\n_Interrupted by you._' : '_Response stopped._',
+      reasoning: st.streamingReasoning || undefined,
+      toolCalls: st.streamingToolCalls.length ? st.streamingToolCalls : undefined,
+      timestamp: new Date(),
+    }
+    const current = get().currentConversation
+    if (current) set({ currentConversation: { ...current, messages: [...current.messages, assistantMessage], updatedAt: new Date() } })
+    set({ streamCancelled: true, isStreaming: false, streamingReasoning: '', streamingToolCalls: [] })
+    get().clearAttachedFiles()
+    window.api?.removeStreamListeners?.()
+  },
+
+  regenerateLast: async () => {
+    const conv = get().currentConversation
+    if (!conv || get().isStreaming) return
+    const msgs = conv.messages
+    let idx = -1
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i].role === 'user') { idx = i; break }
+    }
+    if (idx < 0) return
+    const userText = msgs[idx].content
+    set({ currentConversation: { ...conv, messages: msgs.slice(0, idx + 1) } })
+    await get().sendMessage(userText, 'expert', { skipUserAppend: true })
+  },
+
+  sendMessage: async (content: string, analysisMode?: 'expert' | 'novice', opts?: { skipUserAppend?: boolean }) => {
     const { currentConversation, mode, attachedFileIds } = get()
     const attIds = attachedFileIds.length > 0 ? attachedFileIds.slice() : undefined
 
@@ -273,7 +321,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
 
     let conv = currentConversation
-    if (!conv) {
+    if (opts?.skipUserAppend && conv) {
+      // Regenerate: the trailing assistant message was already trimmed.
+    } else if (!conv) {
       conv = { id: '', title: content.slice(0, 80), messages: [userMessage], createdAt: new Date(), updatedAt: new Date() }
       set({ currentConversation: conv })
     } else {
@@ -284,12 +334,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const sendStartedAt = Date.now()
 
     let streamContent = ''
-    window.api.onStreamChunk((chunk) => { streamContent += chunk; get().appendStreamingContent(chunk) })
+    window.api.onStreamChunk((chunk) => { if (get().streamCancelled) return; streamContent += chunk; get().appendStreamingContent(chunk) })
     if ((window.api as any)?.onReasoning) {
-      ;(window.api as any).onReasoning((t: string) => set((st) => ({ streamingReasoning: st.streamingReasoning + t })))
+      ;(window.api as any).onReasoning((t: string) => { if (get().streamCancelled) return; set((st) => ({ streamingReasoning: st.streamingReasoning + t })) })
     }
     if ((window.api as any)?.onToolActivity) {
       ;(window.api as any).onToolActivity((a: any) => {
+        if (get().streamCancelled) return
         set((st) => {
           const list = [...st.streamingToolCalls]
           const idx = list.findIndex((x) => x.id && a.callId && x.id === a.callId)
@@ -312,7 +363,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   let pendingResult: any = null
   let appended = false
   const appendAssistant = (finalContent: string, sources?: any, confidence?: any, extra?: { reasoning?: string; toolCalls?: any[]; thinkingMs?: number }) => {
-    if (appended) return
+    if (appended || get().streamCancelled) return
+    finalContent = stripLeadingNarration(finalContent)
     appended = true
     const st = get() as any
     const assistantMessage: Message = {

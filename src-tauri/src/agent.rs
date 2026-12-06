@@ -96,7 +96,17 @@ fn collapse_ws(s: &str) -> String {
 
 async fn tool_market_quote(symbol: &str) -> Value {
     match crate::yahoo::get_quote(symbol).await {
-        Some(q) => q,
+        Some(mut q) => {
+            if q.get("previousClose").is_none() {
+                if let (Some(price), Some(change)) = (
+                    q.get("price").and_then(|v| v.as_f64()),
+                    q.get("change").and_then(|v| v.as_f64()),
+                ) {
+                    q["previousClose"] = json!(((price - change) * 100.0).round() / 100.0);
+                }
+            }
+            q
+        }
         None => json!({"error": format!("no quote available for {}", symbol)}),
     }
 }
@@ -199,6 +209,33 @@ async fn tool_web_search_bing(query: &str, sources: &Sources) -> Vec<Value> {
     results
 }
 
+fn relevance_filter(results: Vec<Value>, query: &str) -> Vec<Value> {
+    let tokens: Vec<String> = query
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.len() > 2)
+        .map(|t| t.to_string())
+        .collect();
+    if tokens.is_empty() {
+        return results;
+    }
+    let mut scored: Vec<(i64, Value)> = results
+        .into_iter()
+        .map(|r| {
+            let text = format!(
+                "{} {}",
+                r.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                r.get("snippet").and_then(|v| v.as_str()).unwrap_or("")
+            )
+            .to_lowercase();
+            let score = tokens.iter().filter(|t| text.contains(t.as_str())).count() as i64;
+            (score, r)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.into_iter().filter(|(sc, _)| *sc > 0).map(|(_, r)| r).collect()
+}
+
 async fn tool_web_search(query: &str, sources: &Sources) -> Value {
     // DuckDuckGo HTML first (often bot-challenged), then Bing, then Google News RSS.
     let ddg_url = format!("https://html.duckduckgo.com/html/?q={}", crate::yahoo::query_encode(query));
@@ -241,7 +278,7 @@ async fn tool_web_search(query: &str, sources: &Sources) -> Value {
         }
     }
     if results.is_empty() {
-        let bing = tool_web_search_bing(query, sources).await;
+        let bing = relevance_filter(tool_web_search_bing(query, sources).await, query);
         if !bing.is_empty() {
             return json!({"query": query, "results": bing});
         }
@@ -263,10 +300,10 @@ async fn tool_web_search(query: &str, sources: &Sources) -> Value {
             return json!({"query": query, "results": rss_results});
         }
     }
-    json!({"query": query, "results": results})
+    json!({"query": query, "results": relevance_filter(results, query)})
 }
 
-async fn tool_fetch_page(url: &str, sources: &Sources) -> Value {
+async fn tool_fetch_page(url: &str, query: Option<&str>, sources: &Sources) -> Value {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return json!({"error": "only http(s) urls are allowed"});
     }
@@ -302,7 +339,36 @@ async fn tool_fetch_page(url: &str, sources: &Sources) -> Value {
         return json!({"error": "page returned little readable content (likely JS-rendered or a redirect shell); pick another source", "url": url, "title": title});
     }
     push_source(sources, url, &title, &excerpt);
-    json!({"url": url, "title": title, "content": truncated})
+    let content_out: String = match query.map(|q| q.trim()).filter(|q| !q.is_empty()) {
+        Some(q) => {
+            let lower_text = truncated.to_lowercase();
+            let mut best: Option<usize> = None;
+            for token in q.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|t| t.len() > 3) {
+                if let Some(idx) = lower_text.find(token) {
+                    if truncated.is_char_boundary(idx) {
+                        best = Some(idx);
+                        break;
+                    }
+                }
+            }
+            match best {
+                Some(idx) => {
+                    let mut start = idx.saturating_sub(1200);
+                    while start > 0 && !truncated.is_char_boundary(start) {
+                        start -= 1;
+                    }
+                    let mut end = (idx + 3000).min(truncated.len());
+                    while end < truncated.len() && !truncated.is_char_boundary(end) {
+                        end += 1;
+                    }
+                    truncated[start..end].to_string()
+                }
+                None => truncated.clone(),
+            }
+        }
+        None => truncated.clone(),
+    };
+    json!({"url": url, "title": title, "content": content_out})
 }
 
 // ---------------------------------------------------------------------------
@@ -369,7 +435,7 @@ async fn tool_browser_navigate(app: &AppHandle, url: &str, sources: &Sources) ->
     browser_wait(1800).await;
     let current = browser_current_url(app).unwrap_or_else(|| target.clone());
     set_last_browser_url(&current);
-    let page = tool_fetch_page(&current, sources).await;
+    let page = tool_fetch_page(&current, None, sources).await;
     json!({"action": "navigate", "url": current, "page": page})
 }
 
@@ -377,7 +443,7 @@ async fn tool_browser_read(app: &AppHandle, sources: &Sources) -> Value {
     let Some(url) = browser_current_url(app) else {
         return json!({"error": "no page is open in the Zenith Browser yet; use browser_navigate first"});
     };
-    let page = tool_fetch_page(&url, sources).await;
+    let page = tool_fetch_page(&url, None, sources).await;
     json!({"action": "read", "url": url, "page": page})
 }
 
@@ -403,7 +469,7 @@ async fn tool_browser_click(app: &AppHandle, text: Option<&str>, selector: Optio
         set_last_browser_url(u);
     }
     let page = match &current {
-        Some(u) => tool_fetch_page(u, sources).await,
+        Some(u) => tool_fetch_page(u, None, sources).await,
         None => json!({"error": "could not determine the current page after the click; use browser_read"}),
     };
     json!({"action": "click", "target": target_desc, "url": current, "page": page})
@@ -510,7 +576,7 @@ pub(crate) struct ChartArgs { symbol: String, range: Option<String> }
 #[derive(Deserialize)]
 pub(crate) struct QueryArgs { query: String }
 #[derive(Deserialize)]
-pub(crate) struct UrlArgs { url: String }
+pub(crate) struct UrlArgs { url: String, query: Option<String> }
 
 #[derive(Clone)]
 pub(crate) struct MarketQuoteTool { sources: Sources }
@@ -580,10 +646,10 @@ impl Tool for FetchPageTool {
         "Fetch a URL and extract its readable text content. Also opens the page in Zenith's browser window so the user can see the source.".to_string()
     }
     fn parameters(&self) -> Value {
-        json!({"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]})
+        json!({"type": "object", "properties": {"url": {"type": "string"}, "query": {"type": "string", "description": "Optional keywords to locate in the page; returns the window around the first match"}}, "required": ["url"]})
     }
     async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
-        let result = tool_fetch_page(&args.url, &self.sources).await;
+        let result = tool_fetch_page(&args.url, args.query.as_deref(), &self.sources).await;
         if result.get("error").is_none() {
             if let Some(app) = &self.app {
                 let _ = crate::open_browser_window(app, &args.url);
