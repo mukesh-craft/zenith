@@ -91,3 +91,43 @@ framework forced onto everything:
 | Options pricing / Greeks | In-house Black-Scholes (kept) | Closed-form, already validated in the Options page. RustQuant BSM (builder + Date API, pulls stochastics and ml) deferred unless path-dependent options arrive. |
 | Historical strategy backtesting | NautilusTrader (target platform) / Barter (embeddable alternative) — deferred | Both are event-driven engines built for order books, latency and live parity. Embedding Nautilus (a platform/sidecar, Rust+Python) or rewriting all 10 indicator strategies as Barter signal generators is unjustified for daily-bar advisory backtests; src/backtest.rs already event-steps bars with next-bar fills, flat/percent commissions and fixed/volatility slippage. Revisit when intraday/tick data, queue-position realism, or paper trading is needed. |
 | Browser automation | Tauri webview (host-side eval: navigate/click/scroll) + readable-text extraction | Live-visible browsing in-app; no external automation stack. |
+
+## Free-stack suggestions evaluated (2026-12-06)
+
+Each suggestion mapped to Zenith's actual architecture (Tauri desktop; the
+Rust command layer is the backend — there is no server to host):
+
+- Axum backend: rejected. A desktop app gains nothing from an HTTP/WebSocket
+  server process; Tauri commands already are the local backend, with less
+  surface area.
+- RustQuant + Rayon Monte Carlo: superseded by the stochastic-rs decision
+  above. Rayon parallelism is unnecessary at our scale (2,000 paths in ~2ms
+  serial); RustQuant pulls the ML/FFT tree.
+- Barter backtesting: already the documented embeddable target; deferred
+  until intraday/tick data or paper trading (see Framework choices).
+- rust-websearch / websearch crates and RustXNG/SearXNG sidecar: rejected as
+  dependencies. They wrap the same DuckDuckGo/Bing HTML sources (same
+  bot-block risk) or require running a separate metasearch server binary,
+  which does not fit a single-binary desktop app. Instead the in-process
+  chain gained a DuckDuckGo Lite endpoint (less bot-blocked than the main
+  HTML endpoint) between DuckDuckGo HTML and Bing, all relevance-filtered.
+  Revisit a local RustXNG sidecar only if search quality still fails at
+  real-world volume.
+- spider crawler: rejected. Static pages are covered by reqwest extraction;
+  JS-heavy pages are covered better by the real Tauri webview (AI browser
+  tools), without a crawler framework or Chrome dependency.
+- Tantivy local search: rejected. SQLite FTS5 is already an embedded,
+  zero-dependency full-text index at single-user scale; Tantivy would add
+  a second index to keep in sync for no user-visible gain.
+- Social extraction (adopted in part): social_sentiment now pulls the
+  StockTwits public symbol stream and Mastodon public search API directly
+  (both key-free JSON), with the token-filtered web search as fallback, and
+  reports per-source counts. feed-rs is unnecessary for JSON endpoints;
+  Reddit unauthenticated JSON frequently 403s and was skipped in favour of
+  Mastodon/StockTwits. chromiumoxide rejected: the Tauri webview already
+  drives a real Chromium with eval control.
+- Chart-image OCR (oar-ocr-vl / candle / ocrs): chosen for a future
+  chart-image tool (oar-ocr-vl Chart-to-Table when implemented; ocrs for a
+  labels-only fast path), deferred because Zenith has no image ingestion yet
+  and VLM weights + inference runtime are GB-scale against a 31MB app.
+  Trigger: users actually uploading chart screenshots.

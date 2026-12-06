@@ -209,6 +209,56 @@ async fn tool_web_search_bing(query: &str, sources: &Sources) -> Vec<Value> {
     results
 }
 
+async fn tool_web_search_ddg_lite(query: &str, sources: &Sources) -> Vec<Value> {
+    let url = format!("https://lite.duckduckgo.com/lite/?q={}", crate::yahoo::query_encode(query));
+    let Ok(html) = crate::yahoo::fetch_text(&url).await else {
+        return Vec::new();
+    };
+    let mut results: Vec<Value> = Vec::new();
+    let mut rest = html.as_str();
+    while results.len() < 6 {
+        let Some(pos) = rest.find("result-link") else { break };
+        let after = &rest[pos..];
+        let Some(href_rel) = after.find("href=") else { break };
+        let after_href = &after[href_rel + 5..];
+        let Some(qstart) = after_href.find(['\'', '"']) else { break };
+        let quote = after_href[qstart..].chars().next().unwrap_or('"');
+        let href_val = &after_href[qstart + 1..];
+        let Some(qend) = href_val.find(quote) else { break };
+        let raw_href = &href_val[..qend];
+        let after_val = &href_val[qend + 1..];
+        let Some(gt) = after_val.find('>') else { break };
+        let title_slice = &after_val[gt + 1..];
+        let title_end = title_slice.find("</a>").unwrap_or(title_slice.len());
+        let title = collapse_ws(&crate::yahoo::decode_entities(&strip_tags(&title_slice[..title_end])));
+        let snippet = {
+            let after_title = &title_slice[title_end..];
+            match after_title.find("result-snippet") {
+                Some(sp) => {
+                    let seg = &after_title[sp..];
+                    let gt2 = seg.find('>').unwrap_or(0);
+                    let end2 = seg[gt2..].find('<').unwrap_or(0);
+                    collapse_ws(&crate::yahoo::decode_entities(&strip_tags(&seg[gt2..gt2 + end2])))
+                }
+                None => String::new(),
+            }
+        };
+        let real_url = if let Some(uddg) = raw_href.split("uddg=").nth(1) {
+            percent_decode(uddg.split('&').next().unwrap_or(uddg))
+        } else if let Some(stripped) = raw_href.strip_prefix("//") {
+            format!("https://{}", stripped)
+        } else {
+            raw_href.to_string()
+        };
+        if !title.is_empty() && real_url.starts_with("http") {
+            push_source(sources, &real_url, title.trim(), &snippet.chars().take(300).collect::<String>());
+            results.push(json!({"title": title.trim(), "url": real_url, "snippet": snippet}));
+        }
+        rest = &after_val[qend..];
+    }
+    results
+}
+
 fn relevance_filter(results: Vec<Value>, query: &str) -> Vec<Value> {
     let tokens: Vec<String> = query
         .to_lowercase()
@@ -275,6 +325,12 @@ async fn tool_web_search(query: &str, sources: &Sources) -> Value {
                 results.push(json!({"title": title.trim(), "url": real_url, "snippet": snippet}));
             }
             rest = &rest[title_start..];
+        }
+    }
+    if results.is_empty() {
+        let lite = relevance_filter(tool_web_search_ddg_lite(query, sources).await, query);
+        if !lite.is_empty() {
+            return json!({"query": query, "results": lite});
         }
     }
     if results.is_empty() {

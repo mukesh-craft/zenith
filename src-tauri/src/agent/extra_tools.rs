@@ -165,51 +165,155 @@ async fn tool_get_news(symbol: Option<&str>, _live: bool, sources: &Sources) -> 
 }
 
 async fn tool_social_sentiment(query: &str, sources: &Sources) -> Value {
-    let raw = tool_web_search(&format!("{} stocktwits OR reddit OR twitter sentiment recent", query), sources).await;
-    let results: Vec<Value> = raw.get("results").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    if results.is_empty() {
-        return json!({"query": query, "signal": "unknown", "summary": "No social signal available — no recent social-media results found."});
-    }
     let token = query.split_whitespace().next().unwrap_or("").to_lowercase();
-    let mut results: Vec<Value> = if token.len() >= 3 {
-        results
-            .iter()
-            .filter(|r| {
-                format!(
-                    "{} {}",
-                    r.get("title").and_then(|v| v.as_str()).unwrap_or(""),
-                    r.get("snippet").and_then(|v| v.as_str()).unwrap_or("")
-                )
-                .to_lowercase()
-                .contains(&token)
-            })
-            .cloned()
-            .collect()
-    } else {
-        results.clone()
-    };
-    if results.is_empty() {
-        let raw2 = tool_web_search(&format!("{} bullish OR bearish sentiment stock", query), sources).await;
-        let results2: Vec<Value> = raw2.get("results").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-        let filtered2: Vec<Value> = results2
-            .iter()
-            .filter(|r| {
-                format!(
-                    "{} {}",
-                    r.get("title").and_then(|v| v.as_str()).unwrap_or(""),
-                    r.get("snippet").and_then(|v| v.as_str()).unwrap_or("")
-                )
-                .to_lowercase()
-                .contains(&token)
-            })
-            .cloned()
-            .collect();
-        if filtered2.is_empty() {
-            return json!({"query": query, "signal": "unknown", "summary": "No social signal available — no recent posts actually mention this ticker/topic."});
+    let mut items: Vec<Value> = Vec::new();
+    let (mut n_stocktwits, mut n_mastodon, mut n_web) = (0i64, 0i64, 0i64);
+
+    // 1) StockTwits public symbol stream (no key required).
+    {
+        let raw_sym = query
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('$')
+            .to_uppercase();
+        let base_sym = raw_sym.split('.').next().unwrap_or("").to_string();
+        let mut candidates: Vec<String> = Vec::new();
+        if !raw_sym.is_empty() {
+            candidates.push(raw_sym.clone());
         }
-        results = filtered2;
+        if !base_sym.is_empty() && base_sym != raw_sym {
+            candidates.push(base_sym);
+        }
+        for sym in candidates {
+            if sym.is_empty() || !sym.chars().all(|c| c.is_alphanumeric() || c == '.' || c == '-') {
+                continue;
+            }
+            let url = format!("https://api.stocktwits.com/api/2/streams/symbol/{}.json", sym);
+            let Ok(body) = crate::yahoo::fetch_json(&url).await else { continue };
+            let Some(msgs) = body.get("messages").and_then(|v| v.as_array()) else { continue };
+            if msgs.is_empty() {
+                continue;
+            }
+            for m in msgs.iter().take(10) {
+                let text = crate::yahoo::decode_entities(&strip_tags(m.get("body").and_then(|v| v.as_str()).unwrap_or("")));
+                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                if text.is_empty() {
+                    continue;
+                }
+                let user = m.get("user").and_then(|u| u.get("username")).and_then(|v| v.as_str()).unwrap_or("unknown");
+                n_stocktwits += 1;
+                items.push(json!({
+                    "title": format!("@{} on StockTwits", user),
+                    "snippet": trim(&text, 160),
+                    "url": url.clone(),
+                    "source": "stocktwits",
+                }));
+            }
+            if n_stocktwits > 0 {
+                break;
+            }
+        }
     }
-    let text = results
+
+    // 2) Mastodon public search (no key required).
+    {
+        let url = format!(
+            "https://mastodon.social/api/v2/search?q={}&type=statuses&limit=15",
+            crate::yahoo::query_encode(query)
+        );
+        if let Ok(body) = crate::yahoo::fetch_json(&url).await {
+            if let Some(statuses) = body.get("statuses").and_then(|v| v.as_array()) {
+                for st in statuses {
+                    let raw = st.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                    let text = crate::yahoo::decode_entities(&strip_tags(raw))
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    if text.is_empty() {
+                        continue;
+                    }
+                    if token.len() >= 3 && !text.to_lowercase().contains(&token) {
+                        continue;
+                    }
+                    let user = st
+                        .get("account")
+                        .and_then(|a| a.get("username"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown");
+                    let surl = st.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                    n_mastodon += 1;
+                    items.push(json!({
+                        "title": format!("@{} on Mastodon", user),
+                        "snippet": trim(&text, 160),
+                        "url": surl,
+                        "source": "mastodon",
+                    }));
+                }
+            }
+        }
+    }
+
+    // 3) Web-search fallback (token-filtered, two query shapes).
+    if items.is_empty() {
+        let mut found: Vec<Value> = Vec::new();
+        for q in [
+            format!("{} stocktwits OR reddit OR twitter sentiment recent", query),
+            format!("{} bullish OR bearish sentiment stock", query),
+        ] {
+            let raw = tool_web_search(&q, sources).await;
+            let results: Vec<Value> = raw.get("results").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            let filtered: Vec<Value> = if token.len() >= 3 {
+                results
+                    .iter()
+                    .filter(|r| {
+                        format!(
+                            "{} {}",
+                            r.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                            r.get("snippet").and_then(|v| v.as_str()).unwrap_or("")
+                        )
+                        .to_lowercase()
+                        .contains(&token)
+                    })
+                    .cloned()
+                    .collect()
+            } else {
+                results
+            };
+            if !filtered.is_empty() {
+                found = filtered;
+                break;
+            }
+        }
+        for r in found {
+            n_web += 1;
+            items.push(json!({
+                "title": trim(r.get("title").and_then(|v| v.as_str()).unwrap_or(""), 120),
+                "snippet": trim(r.get("snippet").and_then(|v| v.as_str()).unwrap_or(""), 160),
+                "url": r.get("url").cloned().unwrap_or(Value::Null),
+                "source": "web",
+            }));
+        }
+    }
+
+    if items.is_empty() {
+        return json!({"query": query, "signal": "unknown", "summary": "No social signal available — no recent posts actually mention this ticker/topic on StockTwits, Mastodon, or the web."});
+    }
+
+    for it in items.iter().take(6) {
+        if let Some(u) = it.get("url").and_then(|v| v.as_str()) {
+            if !u.is_empty() {
+                push_source(
+                    sources,
+                    u,
+                    it.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                    it.get("snippet").and_then(|v| v.as_str()).unwrap_or(""),
+                );
+            }
+        }
+    }
+
+    let text = items
         .iter()
         .map(|r| {
             format!(
@@ -226,7 +330,7 @@ async fn tool_social_sentiment(query: &str, sources: &Sources) -> Value {
     let bull = bullish.iter().filter(|w| text.contains(**w)).count();
     let bear = bearish.iter().filter(|w| text.contains(**w)).count();
     let signal = if bull > bear { "bullish" } else if bear > bull { "bearish" } else { "neutral" };
-    let snippets: Vec<Value> = results
+    let snippets: Vec<Value> = items
         .iter()
         .take(4)
         .map(|r| {
@@ -240,10 +344,12 @@ async fn tool_social_sentiment(query: &str, sources: &Sources) -> Value {
     json!({
         "query": query, "signal": signal,
         "score": {"bullishHits": bull, "bearishHits": bear},
-        "summary": format!("Social sentiment for \"{}\" skews {} based on {} recent posts/threads.", query, signal, results.len()),
+        "sources": {"stocktwits": n_stocktwits, "mastodon": n_mastodon, "web": n_web},
+        "summary": format!("Social sentiment for \"{}\" skews {} based on {} posts (StockTwits {}, Mastodon {}, web {}).", query, signal, items.len(), n_stocktwits, n_mastodon, n_web),
         "snippets": snippets,
     })
 }
+
 async fn tool_extract_table(url: &str, selector: Option<&str>) -> Value {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return err_json("only http(s) urls are allowed");
@@ -1894,7 +2000,7 @@ impl Tool for SocialSentimentTool {
     type Args = QueryOnlyArgs;
     type Output = String;
     fn description(&self) -> String {
-        "Gauge social-media sentiment for a ticker or topic (StockTwits, Reddit, Twitter/X) via key-free web search. Returns a bullish/bearish/neutral signal with representative snippets.".into()
+        "Gauge social-media sentiment for a ticker or topic from key-free sources: the StockTwits public symbol stream, Mastodon public search, and a token-filtered web-search fallback. Returns a bullish/bearish/neutral signal with per-source counts and representative snippets.".into()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {"query": {"type": "string", "description": "Ticker or topic, e.g. RELIANCE, AAPL, bitcoin"}}, "required": ["query"]})
