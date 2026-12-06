@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { ComposedChart, Line, Area, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts'
 import { useChatStore } from '@/state/useChatStore'
+import { getCurrencySymbol } from '@/utils/currency'
 
 
 interface MarketQuote {
@@ -85,16 +86,6 @@ const TIME_RANGES = [
   { label: '1Y', range: '1y', interval: '1d' },
   { label: '5Y', range: '5y', interval: '1wk' },
 ]
-
-function getCurrencySymbol(currency?: string): string {
-  if (!currency) return '$'
-  const c = currency.toUpperCase()
-  if (c === 'INR' || c === 'USDINR=X') return '₹'
-  if (c === 'EUR' || c === 'EURUSD=X' || c === 'EURINR=X') return '€'
-  if (c === 'GBP' || c === 'GBPUSD=X' || c === 'GBPINR=X') return '£'
-  if (c === 'JPY' || c === 'USDJPY=X' || c === 'JPYINR=X') return '¥'
-  return '$'
-}
 
 function formatPrice(price: number, currency?: string): string {
   if (price == null || isNaN(price)) return '--'

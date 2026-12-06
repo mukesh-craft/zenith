@@ -718,6 +718,8 @@ pub(crate) async fn market_indices() -> Result<Value, String> {
         "price": get_f(q, "price").unwrap_or(0.0),
         "change": get_f(q, "change").unwrap_or(0.0),
         "changePercent": get_f(q, "changePercent").unwrap_or(0.0),
+        "currency": get_s(q, "currency").unwrap_or("USD"),
+        "exchange": get_s(q, "exchange"),
     })).collect();
     out.sort_by_key(|q| order(q.get("symbol").and_then(|v| v.as_str()).unwrap_or("")));
     Ok(json!(out))

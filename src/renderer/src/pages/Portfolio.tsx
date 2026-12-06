@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, AreaChart, Area, XAxis, YAxis, CartesianGrid } from 'recharts'
 import { useChatStore } from '@/state/useChatStore'
+import { getCurrencySymbol } from '@/utils/currency'
 
 
 interface EnrichedHolding {
@@ -16,18 +17,6 @@ interface EnrichedHolding {
   pnl_percent: number
   day_change: number
   day_change_percent: number
-}
-
-function getCurrencySymbol(currency?: string): string {
-  if (!currency) return '$'
-  const c = currency.toUpperCase()
-  if (c === 'INR') return '₹'
-  if (c === 'EUR') return '€'
-  if (c === 'GBP') return '£'
-  if (c === 'JPY') return '¥'
-  if (c === 'CNY') return '¥'
-  if (c === 'HKD') return 'HK$'
-  return '$'
 }
 
 function fmt(val?: number, decimals = 2): string {

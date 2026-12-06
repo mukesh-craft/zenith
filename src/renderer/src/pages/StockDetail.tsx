@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { ComposedChart, Line, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts'
 import { useChatStore } from '@/state/useChatStore'
+import { getCurrencySymbol } from '@/utils/currency'
 
 
 const TIME_RANGES = [
@@ -31,15 +32,7 @@ function fmtBig(val?: number, sym = '$'): string {
   return sym + val.toLocaleString('en-US', { maximumFractionDigits: 0 })
 }
 
-function getCurrencySymbol(currency?: string): string {
-  if (!currency) return '$'
-  const c = currency.toUpperCase()
-  if (c === 'INR') return '₹'
-  if (c === 'EUR') return '€'
-  if (c === 'GBP') return '£'
-  if (c === 'JPY') return '¥'
-  return '$'
-}
+
 
 interface StockData {
   symbol: string
