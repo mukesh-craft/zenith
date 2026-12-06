@@ -270,14 +270,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
     window.api.onStreamChunk((chunk) => { streamContent += chunk; get().appendStreamingContent(chunk) })
 
   let pendingResult: any = null
-  window.api.onStreamEnd(() => {
-    const finalContent = streamContent || 'No response received from the AI provider. Please check your API key and try again.'
+  let appended = false
+  const appendAssistant = (finalContent: string, sources?: any, confidence?: any) => {
+    if (appended) return
+    appended = true
     const assistantMessage: Message = {
       id: crypto.randomUUID(),
       role: 'assistant',
       content: finalContent,
-      sources: pendingResult?.sources,
-      confidence: pendingResult?.confidence,
+      sources,
+      confidence,
       timestamp: new Date(),
     }
     const current = get().currentConversation
@@ -285,12 +287,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
     get().endStreaming()
     get().clearAttachedFiles()
     window.api.removeStreamListeners()
+  }
+  window.api.onStreamEnd(() => {
+    appendAssistant(streamContent || 'No response received from the AI provider. Please check your API key and try again.', pendingResult?.sources, pendingResult?.confidence)
   })
 
     try {
       const result = await Promise.race([
         window.api.sendMessage({ message: content, conversationId: currentConversation?.id || undefined, mode, fileIds: attIds, analysisMode: analysisMode || 'expert' }),
-        new Promise<null>((_, reject) => setTimeout(() => reject(new Error('timeout')), 120000))
+        new Promise<null>((_, reject) => setTimeout(() => reject(new Error('timeout')), 600000))
       ])
       pendingResult = result
       // Always adopt the backend conversation id (the captured variable is null for new chats,
@@ -304,6 +309,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
             : m
         )
         set({ currentConversation: { ...withId, messages: patchedMessages } })
+      }
+      // Fallback: if the chat-end event was missed (listener registration race),
+      // append the assistant message from the invoke result so it always shows.
+      if (!appended && result && (result as any).content) {
+        appendAssistant((result as any).content, (result as any).sources, (result as any).confidence)
+        const after = get().currentConversation
+        if (after && !after.id && (result as any).conversationId) {
+          set({ currentConversation: { ...after, id: (result as any).conversationId } })
+        }
       }
     } catch (err) {
       console.error('Failed to send message:', err)

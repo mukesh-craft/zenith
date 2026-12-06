@@ -963,20 +963,36 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
     let (provider_override, model_override): (Option<String>, Option<String>) = (None, None);
     let (pid, mdl, base, key, cands) = { let conn = lock_conn(&state)?; let r = llm::resolve_provider(&conn, provider_override.as_deref(), model_override.as_deref()); let c = llm::provider_models(&conn, &r.0); (r.0, r.1, r.2, r.3, c) };
     let (err_pid, err_mdl) = (pid.clone(), mdl.clone());
-    // Agent harness first (live tools); fall back to single-shot cascade.
+    // Rig agent harness first (typed tools + streaming, no token cap);
+    // fall back to the single-shot cascade if the agent run fails outright.
     let mut tool_sources: Vec<Value> = Vec::new();
-    let agent_result: Result<(String, String, String), String> = if pid != "anthropic" {
-        match crate::agent::run_chat_agent(app.clone(), &pid, &mdl, &base, &key, messages.clone(), 0.4, 4096).await {
-            Ok((content, sources)) if !content.trim().is_empty() => { tool_sources = sources; Ok((content, pid.clone(), mdl.clone())) }
-            Ok(_) => Err("empty agent response".to_string()),
-            Err(e) => Err(e),
+    let preamble = messages.iter()
+        .filter(|m| m.get("role").and_then(|v| v.as_str()) == Some("system"))
+        .filter_map(|m| m.get("content").and_then(|v| v.as_str()).map(|s| s.to_string()))
+        .collect::<Vec<_>>().join("\n\n");
+    let convo: Vec<Value> = messages.iter()
+        .filter(|m| matches!(m.get("role").and_then(|v| v.as_str()), Some("user") | Some("assistant")))
+        .cloned().collect();
+    let prompt_text = convo.last()
+        .and_then(|m| m.get("content")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let rig_history: Vec<rig::message::Message> = convo.iter().take(convo.len().saturating_sub(1)).filter_map(|m| {
+        let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("");
+        let content = m.get("content").and_then(|v| v.as_str()).unwrap_or("");
+        match role {
+            "user" => Some(rig::message::Message::user(content)),
+            "assistant" => Some(rig::message::Message::assistant(content)),
+            _ => None,
         }
-    } else {
-        Err("anthropic single-shot".to_string())
+    }).collect();
+    let agent_result = crate::agent::run_rig_chat(app.clone(), &pid, &base, &key, &mdl, &cands, &preamble, rig_history, &prompt_text).await;
+    let agent_result: Result<(String, String, String), String> = match agent_result {
+        Ok((content, sources, used_model)) if !content.trim().is_empty() => { tool_sources = sources; Ok((content, pid.clone(), used_model)) }
+        Ok(_) => Err("empty agent response".to_string()),
+        Err(e) => Err(e),
     };
     let result = match agent_result {
         Ok(v) => Ok(v),
-        Err(_) => llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, messages, 0.4, 8192).await,
+        Err(_) => llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, messages, 0.4, 16384).await,
     };
     let full_response = match result {
         Ok((content, _, _)) if !content.is_empty() => content,

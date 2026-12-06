@@ -1,121 +1,35 @@
-// Agent harness for chat: provider tool-calling loop with finance tools
-// (live quotes/charts, web search, page reading, stock news).
-// Anthropic is handled by the single-shot path in services.rs (its native
-// tool format differs); all OpenAI-compatible providers (incl. Gemini via
-// its OpenAI-compatible endpoint) use this loop.
+// Agentic harness on Rig (rig-core): typed tools, streaming agent loop,
+// multi-model cascade fallback. Loop termination and depth are the model's
+// choices (max_turns is a safety bound, not a work budget); no artificial
+// per-answer token cap is imposed.
 
+use futures::StreamExt;
+use rig::agent::MultiTurnStreamItem;
+use rig::operation::Completion;
+use rig::message::Message;
+use rig::streaming::{Item, PartKind, StreamEvent};
+use rig::tool::{Tool, ToolContext};
+use rig::{AgentBuilder, DynModel};
+use serde::Deserialize;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 
-pub(crate) struct ToolCall {
-    id: String,
-    name: String,
-    arguments: Value,
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum AgentToolError {
+    #[error("{0}")]
+    Msg(String),
 }
 
-fn tool_defs() -> Value {
-    json!([
-        {
-            "type": "function",
-            "function": {
-                "name": "market_quote",
-                "description": "Get the live quote (price, change, currency) for a Yahoo Finance symbol, e.g. AAPL, RELIANCE.NS, ^NSEI, BTC-USD.",
-                "parameters": {"type": "object", "properties": {"symbol": {"type": "string"}}, "required": ["symbol"]}
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "market_chart",
-                "description": "Get historical price data for a symbol as summaries plus recent closes.",
-                "parameters": {"type": "object", "properties": {"symbol": {"type": "string"}, "range": {"type": "string", "description": "1d, 5d, 1mo, 3mo, 6mo, 1y, 5y (default 1mo)"}}, "required": ["symbol"]}
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "web_search",
-                "description": "Search the live web. Returns result titles, urls and snippets.",
-                "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "fetch_page",
-                "description": "Fetch a URL and extract its readable text content (title + main text). Use for reading articles, filings, exchange pages.",
-                "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "stock_news",
-                "description": "Get recent news headlines for a company/ticker from Google News RSS.",
-                "parameters": {"type": "object", "properties": {"symbol": {"type": "string"}}, "required": ["symbol"]}
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "research_symbol",
-                "description": "Deep research bundle for one symbol: live quote, fundamentals (P/E, EPS, dividend yield, beta, margins, sector), computed 1M/3M/6M/1Y returns, annualized volatility, position in 52-week range, and recent news headlines. Use this first for deep-dive/compare/analysis questions.",
-                "parameters": {"type": "object", "properties": {"symbol": {"type": "string"}}, "required": ["symbol"]}
-            }
-        }
-    ])
-}
+type Sources = Arc<Mutex<Vec<Value>>>;
 
-async fn chat_complete_tools_with(
-    provider_id: &str,
-    model: &str,
-    base_url: &str,
-    api_key: &str,
-    messages: &[Value],
-    tools: &Value,
-    temperature: f64,
-    max_tokens: u32,
-) -> Result<(Option<String>, Vec<ToolCall>), String> {
-    if provider_id == "anthropic" {
-        return Err("tool calling not supported for anthropic in this harness".to_string());
-    }
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let body = json!({
-        "model": model,
-        "messages": messages,
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-        "tools": tools,
-        "tool_choice": "auto",
-    });
-    let mut req = client.post(format!("{}/chat/completions", base_url.trim_end_matches('/')))
-        .header("content-type", "application/json");
-    if !api_key.is_empty() { req = req.bearer_auth(api_key); }
-    let resp = req.json(&body).send().await.map_err(|e| e.to_string())?;
-    let status = resp.status();
-    let text = resp.text().await.map_err(|e| e.to_string())?;
-    if !status.is_success() {
-        let snippet: String = text.chars().take(300).collect();
-        return Err(format!("Provider API error {}: {}", status.as_u16(), snippet));
-    }
-    let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    let msg = v.get("choices").and_then(|c| c.get(0)).and_then(|c| c.get("message")).cloned().unwrap_or(json!({}));
-    let content = msg.get("content").and_then(|c| c.as_str()).map(|s| s.to_string());
-    let mut calls = Vec::new();
-    if let Some(tcs) = msg.get("tool_calls").and_then(|t| t.as_array()) {
-        for tc in tcs {
-            let id = tc.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let name = tc.pointer("/function/name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let args_raw = tc.pointer("/function/arguments").and_then(|v| v.as_str()).unwrap_or("{}");
-            let arguments: Value = serde_json::from_str(args_raw).unwrap_or(json!({}));
-            if !name.is_empty() { calls.push(ToolCall { id, name, arguments }); }
-        }
-    }
-    Ok((content, calls))
+fn new_sources() -> Sources { Arc::new(Mutex::new(Vec::new())) }
+
+fn push_source(sources: &Sources, url: &str, title: &str, excerpt: &str) {
+    if url.is_empty() { return; }
+    let mut guard = sources.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.iter().any(|s| s.get("url").and_then(|v| v.as_str()) == Some(url)) { return; }
+    guard.push(json!({"url": url, "title": title, "excerpt": excerpt}));
 }
 
 fn percent_decode(s: &str) -> String {
@@ -173,14 +87,45 @@ fn collapse_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn push_source(sources: &mut Vec<Value>, url: &str, title: &str, excerpt: &str) {
-    if url.is_empty() { return; }
-    if sources.iter().any(|s| s.get("url").and_then(|v| v.as_str()) == Some(url)) { return; }
-    sources.push(json!({"url": url, "title": title, "excerpt": excerpt}));
+// ---------------------------------------------------------------------------
+// Tool implementations (shared logic; Rig Tool adapters below call these)
+// ---------------------------------------------------------------------------
+
+async fn tool_market_quote(symbol: &str) -> Value {
+    match crate::yahoo::get_quote(symbol).await {
+        Some(q) => q,
+        None => json!({"error": format!("no quote available for {}", symbol)}),
+    }
+}
+
+async fn tool_market_chart(symbol: &str, range: &str) -> Value {
+    let range = if range.is_empty() { "1mo" } else { range };
+    let points = crate::yahoo::get_chart(symbol, range, "1d").await;
+    if points.is_empty() {
+        return json!({"error": format!("no chart data for {}", symbol)});
+    }
+    let closes: Vec<f64> = points.iter().filter_map(|p| p.get("close").and_then(|v| v.as_f64())).collect();
+    let first = closes.first().cloned().unwrap_or(0.0);
+    let last = closes.last().cloned().unwrap_or(0.0);
+    let high = closes.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    let low = closes.iter().cloned().fold(f64::INFINITY, f64::min);
+    let recent: Vec<Value> = points.iter().rev().take(10).map(|p| {
+        let ts_ms = p.get("timestamp").and_then(|v| v.as_i64()).unwrap_or(0);
+        json!({
+            "date": crate::yahoo::iso_from_ts(ts_ms / 1000)[..10].to_string(),
+            "close": p.get("close").cloned().unwrap_or(json!(0)),
+        })
+    }).collect();
+    json!({
+        "symbol": symbol, "range": range, "points": points.len(),
+        "firstClose": first, "lastClose": last,
+        "changePercent": if first > 0.0 { (last / first - 1.0) * 100.0 } else { 0.0 },
+        "high": high, "low": low,
+        "recent": recent,
+    })
 }
 
 fn b64_decode(input: &str) -> Option<String> {
-    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let clean: String = input.chars().filter(|c| !c.is_whitespace()).collect();
     let mut vals: Vec<u8> = Vec::new();
     let mut buf: u32 = 0;
@@ -204,11 +149,10 @@ fn b64_decode(input: &str) -> Option<String> {
             vals.push((buf >> bits) as u8);
         }
     }
-    let _ = ALPHABET;
     String::from_utf8(vals).ok()
 }
 
-async fn tool_web_search_bing(query: &str, sources: &mut Vec<Value>) -> Vec<Value> {
+async fn tool_web_search_bing(query: &str, sources: &Sources) -> Vec<Value> {
     let url = format!("https://www.bing.com/search?q={}", crate::yahoo::query_encode(query));
     let Ok(html) = crate::yahoo::fetch_text(&url).await else { return Vec::new() };
     let mut results: Vec<Value> = Vec::new();
@@ -224,8 +168,6 @@ async fn tool_web_search_bing(query: &str, sources: &mut Vec<Value>) -> Vec<Valu
         let href_start = h2 + href_rel + 6;
         let Some(href_end_rel) = block[href_start..].find('"') else { continue };
         let href = &block[href_start..href_start + href_end_rel];
-        let title_start = block_start + href_start + href_end_rel + 1 + block[h2 + href_rel..].find('>').unwrap_or(0);
-        let _ = title_start;
         let after_href = &block[href_start + href_end_rel..];
         let Some(gt) = after_href.find('>') else { continue };
         let title_slice = &after_href[gt + 1..];
@@ -254,49 +196,46 @@ async fn tool_web_search_bing(query: &str, sources: &mut Vec<Value>) -> Vec<Valu
     results
 }
 
-async fn tool_web_search(query: &str, sources: &mut Vec<Value>) -> Value {
-    let url = format!("https://html.duckduckgo.com/html/?q={}", crate::yahoo::query_encode(query));
-    let Ok(html) = crate::yahoo::fetch_text(&url).await else {
-        return json!({"error": "web search request failed"});
-    };
+async fn tool_web_search(query: &str, sources: &Sources) -> Value {
+    // DuckDuckGo HTML first (often bot-challenged), then Bing, then Google News RSS.
+    let ddg_url = format!("https://html.duckduckgo.com/html/?q={}", crate::yahoo::query_encode(query));
     let mut results: Vec<Value> = Vec::new();
-    let mut rest = html.as_str();
-    while results.len() < 6 {
-        let Some(pos) = rest.find("result__a") else { break };
-        let window = &rest[pos..];
-        // href is before the class in the same anchor tag.
-        let href_start = match window.rfind("href=\"") { Some(h) => pos + h + 6, None => break };
-        let abs = &rest[href_start..];
-        let Some(qend) = abs.find('"') else { break };
-        let raw_href = &abs[..qend];
-        let title_start = match abs[qend..].find('>') { Some(t) => href_start + qend + t + 1, None => break };
-        let title_end_rel = rest[title_start..].find("</a>").unwrap_or(0);
-        let title = crate::yahoo::decode_entities(&strip_tags(&rest[title_start..title_start + title_end_rel]));
-        let snippet = {
-            let after = &rest[title_start..];
-            match after.find("result__snippet") {
-                Some(sp) => {
-                    let seg = &after[sp..];
-                    let gt = seg.find('>').unwrap_or(0);
-                    let end = seg[gt..].find('<').unwrap_or(0);
-                    collapse_ws(&crate::yahoo::decode_entities(&strip_tags(&seg[gt..gt + end])))
+    if let Ok(html) = crate::yahoo::fetch_text(&ddg_url).await {
+        let mut rest = html.as_str();
+        while results.len() < 6 {
+            let Some(pos) = rest.find("result__a") else { break };
+            let href_start = match rest[pos..].rfind("href=\"") { Some(h) => pos + h + 6, None => break };
+            let abs = &rest[href_start..];
+            let Some(qend) = abs.find('"') else { break };
+            let raw_href = &abs[..qend];
+            let title_start = match abs[qend..].find('>') { Some(t) => href_start + qend + t + 1, None => break };
+            let title_end_rel = rest[title_start..].find("</a>").unwrap_or(0);
+            let title = crate::yahoo::decode_entities(&strip_tags(&rest[title_start..title_start + title_end_rel]));
+            let snippet = {
+                let after = &rest[title_start..];
+                match after.find("result__snippet") {
+                    Some(sp) => {
+                        let seg = &after[sp..];
+                        let gt = seg.find('>').unwrap_or(0);
+                        let end = seg[gt..].find('<').unwrap_or(0);
+                        collapse_ws(&crate::yahoo::decode_entities(&strip_tags(&seg[gt..gt + end])))
+                    }
+                    None => String::new(),
                 }
-                None => String::new(),
+            };
+            let real_url = if let Some(uddg) = raw_href.split("uddg=").nth(1) {
+                percent_decode(uddg.split('&').next().unwrap_or(uddg))
+            } else if raw_href.starts_with("//") {
+                format!("https:{}", raw_href)
+            } else {
+                raw_href.to_string()
+            };
+            if !real_url.is_empty() && real_url.starts_with("http") {
+                push_source(sources, &real_url, title.trim(), &snippet.chars().take(300).collect::<String>());
+                results.push(json!({"title": title.trim(), "url": real_url, "snippet": snippet}));
             }
-        };
-        let real_url = if let Some(uddg) = raw_href.split("uddg=").nth(1) {
-            let encoded = uddg.split('&').next().unwrap_or(uddg);
-            percent_decode(encoded)
-        } else if raw_href.starts_with("//") {
-            format!("https:{}", raw_href)
-        } else {
-            raw_href.to_string()
-        };
-        if !real_url.is_empty() && real_url.starts_with("http") {
-            push_source(sources, &real_url, title.trim(), &snippet.chars().take(300).collect::<String>());
-            results.push(json!({"title": title.trim(), "url": real_url, "snippet": snippet}));
+            rest = &rest[title_start..];
         }
-        rest = &rest[title_start..];
     }
     if results.is_empty() {
         let bing = tool_web_search_bing(query, sources).await;
@@ -305,7 +244,6 @@ async fn tool_web_search(query: &str, sources: &mut Vec<Value>) -> Value {
         }
     }
     if results.is_empty() {
-        // Google News RSS search as the last resort (reliable, no key).
         let items = crate::yahoo::get_stock_news(query).await;
         for it in &items {
             push_source(sources,
@@ -325,17 +263,13 @@ async fn tool_web_search(query: &str, sources: &mut Vec<Value>) -> Value {
     json!({"query": query, "results": results})
 }
 
-async fn tool_fetch_page(url: &str, sources: &mut Vec<Value>) -> Value {
+async fn tool_fetch_page(url: &str, sources: &Sources) -> Value {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return json!({"error": "only http(s) urls are allowed"});
     }
     let Ok(html) = crate::yahoo::fetch_text(url).await else {
         return json!({"error": "failed to fetch page"});
     };
-    // Show the user the actual page in Zenith's browser window while reading it.
-    if let Some(app) = APP_HANDLE.with(|h| h.borrow().clone()) {
-        let _ = crate::open_browser_window(&app, url);
-    }
     let title = {
         let lower = html.to_lowercase();
         match (lower.find("<title>"), lower.find("</title>")) {
@@ -347,7 +281,6 @@ async fn tool_fetch_page(url: &str, sources: &mut Vec<Value>) -> Value {
     for tag in ["script", "style", "noscript", "svg"] {
         cleaned = remove_blocks(&cleaned, tag);
     }
-    // Prefer main/article/body segment when present.
     let lower = cleaned.to_lowercase();
     let seg_start = ["<main", "<article", "<body"].iter().find_map(|t| lower.find(t)).unwrap_or(0);
     let segment = &cleaned[seg_start..];
@@ -358,7 +291,23 @@ async fn tool_fetch_page(url: &str, sources: &mut Vec<Value>) -> Value {
     json!({"url": url, "title": title, "content": truncated})
 }
 
-async fn tool_research_symbol(symbol: &str, sources: &mut Vec<Value>) -> Value {
+async fn tool_stock_news(symbol: &str, sources: &Sources) -> Value {
+    let items = crate::yahoo::get_stock_news(symbol).await;
+    for it in &items {
+        push_source(sources,
+            it.get("link").and_then(|v| v.as_str()).unwrap_or(""),
+            it.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+            it.get("publisher").and_then(|v| v.as_str()).unwrap_or(""));
+    }
+    json!({"symbol": symbol, "news": items.iter().take(8).map(|it| json!({
+        "title": it.get("title").cloned().unwrap_or(Value::Null),
+        "link": it.get("link").cloned().unwrap_or(Value::Null),
+        "publisher": it.get("publisher").cloned().unwrap_or(Value::Null),
+        "publishedAt": it.get("publishedAt").cloned().unwrap_or(Value::Null),
+    })).collect::<Vec<_>>()})
+}
+
+async fn tool_research_symbol(symbol: &str, sources: &Sources) -> Value {
     let quote = crate::yahoo::get_quote(symbol).await;
     let detail = crate::yahoo::get_stock_detail(symbol).await;
     let points = crate::yahoo::get_chart(symbol, "1y", "1d").await;
@@ -420,63 +369,142 @@ async fn tool_research_symbol(symbol: &str, sources: &mut Vec<Value>) -> Value {
     })
 }
 
-async fn execute_tool(name: &str, args: &Value, sources: &mut Vec<Value>) -> Value {
-    let arg_str = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
-    match name {
-        "market_quote" => {
-            let symbol = arg_str("symbol");
-            match crate::yahoo::get_quote(&symbol).await {
-                Some(q) => q,
-                None => json!({"error": format!("no quote available for {}", symbol)}),
+// ---------------------------------------------------------------------------
+// Rig Tool adapters
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub(crate) struct SymbolArgs { symbol: String }
+#[derive(Deserialize)]
+pub(crate) struct ChartArgs { symbol: String, range: Option<String> }
+#[derive(Deserialize)]
+pub(crate) struct QueryArgs { query: String }
+#[derive(Deserialize)]
+pub(crate) struct UrlArgs { url: String }
+
+#[derive(Clone)]
+pub(crate) struct MarketQuoteTool { sources: Sources }
+impl Tool for MarketQuoteTool {
+    const NAME: &'static str = "market_quote";
+    type Error = AgentToolError;
+    type Args = SymbolArgs;
+    type Output = String;
+    fn description(&self) -> String {
+        "Get the live quote (price, change, currency) for a Yahoo Finance symbol, e.g. AAPL, RELIANCE.NS, or an index like ^NSEI.".to_string()
+    }
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {"symbol": {"type": "string"}}, "required": ["symbol"]})
+    }
+    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+        Ok(tool_market_quote(&args.symbol).await.to_string())
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct MarketChartTool { sources: Sources }
+impl Tool for MarketChartTool {
+    const NAME: &'static str = "market_chart";
+    type Error = AgentToolError;
+    type Args = ChartArgs;
+    type Output = String;
+    fn description(&self) -> String {
+        "Get historical price data for a symbol as summaries plus recent closes with human dates.".to_string()
+    }
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {"symbol": {"type": "string"}, "range": {"type": "string", "description": "1d, 5d, 1mo, 3mo, 6mo, 1y, 5y (default 1mo)"}}, "required": ["symbol"]})
+    }
+    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+        Ok(tool_market_chart(&args.symbol, args.range.as_deref().unwrap_or("1mo")).await.to_string())
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct WebSearchTool { sources: Sources }
+impl Tool for WebSearchTool {
+    const NAME: &'static str = "web_search";
+    type Error = AgentToolError;
+    type Args = QueryArgs;
+    type Output = String;
+    fn description(&self) -> String {
+        "Search the live web. Returns result titles, urls and snippets.".to_string()
+    }
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]})
+    }
+    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+        Ok(tool_web_search(&args.query, &self.sources).await.to_string())
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct FetchPageTool { sources: Sources, app: Option<AppHandle> }
+impl Tool for FetchPageTool {
+    const NAME: &'static str = "fetch_page";
+    type Error = AgentToolError;
+    type Args = UrlArgs;
+    type Output = String;
+    fn description(&self) -> String {
+        "Fetch a URL and extract its readable text content. Also opens the page in Zenith's browser window so the user can see the source.".to_string()
+    }
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]})
+    }
+    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+        let result = tool_fetch_page(&args.url, &self.sources).await;
+        if result.get("error").is_none() {
+            if let Some(app) = &self.app {
+                let _ = crate::open_browser_window(app, &args.url);
             }
         }
-        "market_chart" => {
-            let symbol = arg_str("symbol");
-            let range = { let r = arg_str("range"); if r.is_empty() { "1mo".to_string() } else { r } };
-            let points = crate::yahoo::get_chart(&symbol, &range, "1d").await;
-            if points.is_empty() {
-                return json!({"error": format!("no chart data for {}", symbol)});
-            }
-            let closes: Vec<f64> = points.iter().filter_map(|p| p.get("close").and_then(|v| v.as_f64())).collect();
-            let first = closes.first().cloned().unwrap_or(0.0);
-            let last = closes.last().cloned().unwrap_or(0.0);
-            let high = closes.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-            let low = closes.iter().cloned().fold(f64::INFINITY, f64::min);
-            let recent: Vec<Value> = points.iter().rev().take(10).map(|p| {
-                let ts_ms = p.get("timestamp").and_then(|v| v.as_i64()).unwrap_or(0);
-                json!({
-                    "date": crate::yahoo::iso_from_ts(ts_ms / 1000)[..10].to_string(),
-                    "close": p.get("close").cloned().unwrap_or(json!(0)),
-                })
-            }).collect();
-            json!({
-                "symbol": symbol, "range": range, "points": points.len(),
-                "firstClose": first, "lastClose": last,
-                "changePercent": if first > 0.0 { (last / first - 1.0) * 100.0 } else { 0.0 },
-                "high": high, "low": low,
-                "recent": recent,
-            })
-        }
-        "web_search" => tool_web_search(&arg_str("query"), sources).await,
-        "fetch_page" => tool_fetch_page(&arg_str("url"), sources).await,
-        "stock_news" => {
-            let symbol = arg_str("symbol");
-            let items = crate::yahoo::get_stock_news(&symbol).await;
-            for it in &items {
-                push_source(sources,
-                    it.get("link").and_then(|v| v.as_str()).unwrap_or(""),
-                    it.get("title").and_then(|v| v.as_str()).unwrap_or(""),
-                    it.get("publisher").and_then(|v| v.as_str()).unwrap_or(""));
-            }
-            json!({"symbol": symbol, "news": items.iter().take(8).map(|it| json!({
-                "title": it.get("title").cloned().unwrap_or(Value::Null),
-                "link": it.get("link").cloned().unwrap_or(Value::Null),
-                "publisher": it.get("publisher").cloned().unwrap_or(Value::Null),
-                "publishedAt": it.get("publishedAt").cloned().unwrap_or(Value::Null),
-            })).collect::<Vec<_>>()})
-        }
-        "research_symbol" => tool_research_symbol(&arg_str("symbol"), sources).await,
-        _ => json!({"error": format!("unknown tool {}", name)}),
+        Ok(result.to_string())
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct StockNewsTool { sources: Sources }
+impl Tool for StockNewsTool {
+    const NAME: &'static str = "stock_news";
+    type Error = AgentToolError;
+    type Args = SymbolArgs;
+    type Output = String;
+    fn description(&self) -> String {
+        "Get recent news headlines for a company/ticker from Google News RSS.".to_string()
+    }
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {"symbol": {"type": "string"}}, "required": ["symbol"]})
+    }
+    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+        Ok(tool_stock_news(&args.symbol, &self.sources).await.to_string())
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct ResearchSymbolTool { sources: Sources }
+impl Tool for ResearchSymbolTool {
+    const NAME: &'static str = "research_symbol";
+    type Error = AgentToolError;
+    type Args = SymbolArgs;
+    type Output = String;
+    fn description(&self) -> String {
+        "Deep research bundle for one symbol: live quote, fundamentals (P/E, EPS, dividend yield, beta, margins, sector), computed 1M/3M/6M/1Y returns, annualized volatility, position in 52-week range, and recent news. Use this first for deep-dive, compare, analysis questions.".to_string()
+    }
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {"symbol": {"type": "string"}}, "required": ["symbol"]})
+    }
+    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+        Ok(tool_research_symbol(&args.symbol, &self.sources).await.to_string())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rig agent run with model cascade
+// ---------------------------------------------------------------------------
+
+fn build_model(provider_id: &str, model: &str, base_url: &str, api_key: &str) -> Result<DynModel<Completion>, String> {
+    match provider_id {
+        "anthropic" => Ok(rig::providers::anthropic::Anthropic::new(api_key).completion(model).erase()),
+        "google" => Ok(rig::providers::gemini::Gemini::new(api_key).completion(model).erase()),
+        _ => Ok(rig::providers::openai::OpenAIConfig::new(api_key).with_base_url(base_url.to_string()).client().completion(model).erase()),
     }
 }
 
@@ -485,50 +513,87 @@ fn emit_status(app: &AppHandle, phase: &str, message: &str) {
     let _ = app.emit("agent-status", json!({"phase": phase, "message": message, "detail": "", "ts": ts}));
 }
 
-/// Run the tool-calling loop. Returns (final_content, sources).
-/// Errors only when the provider call itself fails (e.g. tools unsupported);
-/// the caller then falls back to the single-shot cascade.
-thread_local! {
-    static APP_HANDLE: std::cell::RefCell<Option<AppHandle>> = const { std::cell::RefCell::new(None) };
-}
-
-pub(crate) async fn run_chat_agent(
+/// Run the Rig agent with streaming. Tries candidate models in order until
+/// one produces a completed answer. No artificial token budget is set —
+/// the provider/model decides its output limit, and the agent loop runs
+/// until the model stops calling tools (bounded by max_turns as a safety net).
+pub(crate) async fn run_rig_chat(
     app: AppHandle,
     provider_id: &str,
-    model: &str,
     base_url: &str,
     api_key: &str,
-    initial_messages: Vec<Value>,
-    temperature: f64,
-    max_tokens: u32,
-) -> Result<(String, Vec<Value>), String> {
-    APP_HANDLE.with(|h| *h.borrow_mut() = Some(app.clone()));
-    let mut messages = initial_messages;
-    let mut sources: Vec<Value> = Vec::new();
-    let tools = tool_defs();
-    for round in 0..7 {
-        emit_status(&app, "thinking", "Thinking…");
-        let (content, calls) = chat_complete_tools_with(provider_id, model, base_url, api_key, &messages, &tools, temperature, max_tokens).await?;
-        if calls.is_empty() {
-            return Ok((content.unwrap_or_default(), sources));
-        }
-        let mut assistant_msg = json!({"role": "assistant", "content": content.unwrap_or_default()});
-        assistant_msg["tool_calls"] = json!(calls.iter().map(|c| json!({
-            "id": c.id,
-            "type": "function",
-            "function": {"name": c.name, "arguments": c.arguments.to_string()},
-        })).collect::<Vec<_>>());
-        messages.push(assistant_msg);
-        for call in &calls {
-            emit_status(&app, "tool", &format!("{} — {}", call.name, call.arguments.to_string().chars().take(80).collect::<String>()));
-            let result = execute_tool(&call.name, &call.arguments, &mut sources).await;
-            messages.push(json!({"role": "tool", "tool_call_id": call.id, "content": result.to_string()}));
-        }
-        let _ = round;
+    first_model: &str,
+    candidates: &[String],
+    preamble: &str,
+    history: Vec<Message>,
+    prompt: &str,
+) -> Result<(String, Vec<Value>, String), String> {
+    let mut ordered: Vec<String> = Vec::new();
+    for m in std::iter::once(first_model.to_string()).chain(candidates.iter().cloned()) {
+        if !m.is_empty() && !ordered.contains(&m) { ordered.push(m); }
     }
-    // Final pass without tools so the model synthesizes a clean answer.
-    emit_status(&app, "thinking", "Synthesizing answer…");
-    let empty_tools = json!([]);
-    let (content, _) = chat_complete_tools_with(provider_id, model, base_url, api_key, &messages, &empty_tools, temperature, max_tokens).await?;
-    Ok((content.unwrap_or_default(), sources))
+    ordered.truncate(5);
+    let mut last_err = String::new();
+    let mut tried: Vec<String> = Vec::new();
+    for model_name in &ordered {
+        tried.push(model_name.clone());
+        let sources = new_sources();
+        let model = match build_model(provider_id, model_name, base_url, api_key) {
+            Ok(m) => m,
+            Err(e) => { last_err = e; continue; }
+        };
+        let agent = AgentBuilder::new(model)
+            .preamble(preamble.to_string())
+            .tool(MarketQuoteTool { sources: sources.clone() })
+            .tool(MarketChartTool { sources: sources.clone() })
+            .tool(WebSearchTool { sources: sources.clone() })
+            .tool(FetchPageTool { sources: sources.clone(), app: Some(app.clone()) })
+            .tool(StockNewsTool { sources: sources.clone() })
+            .tool(ResearchSymbolTool { sources: sources.clone() })
+            .build();
+        emit_status(&app, "thinking", "Thinking…");
+        let mut stream = agent.prompt(prompt).history(&history).max_turns(25).stream();
+        let mut final_text = String::new();
+        let mut emitted_any_text = false;
+        let mut stream_err: Option<String> = None;
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Text { text, .. }))) => {
+                    let _ = app.emit("chat-chunk", text.clone());
+                    final_text.push_str(&text);
+                    emitted_any_text = true;
+                }
+                Ok(MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Start { kind: PartKind::ToolCall, name, .. }))) => {
+                    if let Some(name) = name {
+                        emit_status(&app, "tool", &format!("Calling {}", name));
+                    }
+                }
+                Ok(MultiTurnStreamItem::ToolCall { tool_call }) => {
+                    emit_status(&app, "tool", &format!("Calling {}", tool_call.function.name));
+                }
+                Ok(MultiTurnStreamItem::ToolExecutionStarted { tool_call }) => {
+                    emit_status(&app, "tool", &format!("Running {}", tool_call.function.name));
+                }
+                Ok(MultiTurnStreamItem::FinalResponse(resp)) => {
+                    final_text = resp.output().to_string();
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    stream_err = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+        if !final_text.trim().is_empty() {
+            let collected = sources.lock().map(|g| g.clone()).unwrap_or_default();
+            return Ok((final_text, collected, model_name.clone()));
+        }
+        if emitted_any_text {
+            // Partial text already streamed to the UI; keep it rather than retrying.
+            let collected = sources.lock().map(|g| g.clone()).unwrap_or_default();
+            return Ok((final_text, collected, model_name.clone()));
+        }
+        last_err = stream_err.unwrap_or_else(|| "empty response from model".to_string());
+    }
+    Err(format!("{} (tried models: {})", last_err, tried.join(", ")))
 }
