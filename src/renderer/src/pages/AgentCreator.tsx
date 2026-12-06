@@ -74,6 +74,8 @@ const EMPTY_FORM: FormState = {
 export default function AgentCreator() {
   const currentPage = useChatStore((s) => s.currentPage)
   const setCurrentPage = useChatStore((s) => s.setCurrentPage)
+  const selectedProviderId = useChatStore((s) => s.selectedProviderId)
+  const selectedModel = useChatStore((s) => s.selectedModel)
   const [agents, setAgents] = useState<AgentInfo[]>([])
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
   const [loading, setLoading] = useState(true)
@@ -272,7 +274,7 @@ export default function AgentCreator() {
       )
 
       const prompt = testPrompt.trim() || 'In one short sentence, say what you are and what you can do.'
-      const result = await window.api.runAgent(prompt, 'byok')
+      const result = await window.api.runAgent(prompt, 'byok', selectedProviderId || undefined, selectedModel || undefined)
       if (result.error) {
         setMessage({ kind: 'err', text: result.error })
       } else {

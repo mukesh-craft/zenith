@@ -80,7 +80,7 @@ const api: Api = {
   respondAgentConfirm: (id, approved) => call('agent_confirm_response', { id, approved }),
 
   // Dashboard command agent
-  runAgent: (command, mode) => call('agent_run', { command, mode }),
+  runAgent: (command, mode, provider, model) => call('agent_run', { command, mode, provider, model }),
 
   // Agent management
   getAgents: () => call('agent_get_agents'),

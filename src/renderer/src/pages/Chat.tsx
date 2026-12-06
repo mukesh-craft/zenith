@@ -271,6 +271,9 @@ const MessageItem = React.memo(({ msg, isLastAssistant, onRegenerate }: { msg: a
             Regenerate
           </button>
         )}
+        {msg.model && (
+          <span className="ml-2 max-w-[240px] truncate text-[11px] text-ash font-mono" title={msg.provider ? msg.provider + ' \u00b7 ' + msg.model : msg.model}>{msg.model}</span>
+        )}
       </div>
     </div>
   )

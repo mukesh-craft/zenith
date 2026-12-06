@@ -36,6 +36,11 @@ pub(crate) fn local_only_active() -> bool {
 }
 
 pub(crate) fn resolve_provider(conn: &Connection, provider_override: Option<&str>, model_override: Option<&str>) -> (String, String, String, String) {
+    // An explicit per-call pick (chat picker payload, Benchmark) is trusted
+    // verbatim below: Local-Only forcing and the stale-model guard must
+    // never silently swap it for another provider/model.
+    let explicit_provider = provider_override.map(|s| !s.trim().is_empty()).unwrap_or(false);
+    let explicit_model = model_override.map(|s| !s.trim().is_empty()).unwrap_or(false);
     let provider_id = provider_override.map(|s| s.to_string())
         .filter(|s| !s.is_empty())
         .or_else(|| scoped_setting(conn, "selectedProvider"))
@@ -56,7 +61,7 @@ pub(crate) fn resolve_provider(conn: &Connection, provider_override: Option<&str
     // by the local provider (never the reverse). Explicit per-call overrides
     // (e.g. Benchmark) are respected - they are the user testing that model.
     let mut provider_id = provider_id;
-    if provider_override.is_none() && local_only_enabled(conn) && !matches!(provider_id.as_str(), "ollama" | "lmstudio") {
+    if !explicit_provider && !explicit_model && local_only_enabled(conn) && !matches!(provider_id.as_str(), "ollama" | "lmstudio") {
         let has_ollama = conn.query_row("SELECT COUNT(*) FROM providers WHERE id = 'ollama'", [], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0;
         provider_id = if has_ollama { "ollama".to_string() } else { "lmstudio".to_string() };
         let local_models: Vec<String> = conn.query_row("SELECT models FROM providers WHERE id = ?1", rusqlite::params![provider_id], |r| r.get::<_, String>(0))
@@ -74,7 +79,9 @@ pub(crate) fn resolve_provider(conn: &Connection, provider_override: Option<&str
     // provider. If the resolved model is in another provider's known list but
     // not this provider's, fall back to this provider's first known model.
     // Custom-typed models (in no list) are left untouched.
-    {
+    // Skipped entirely for an explicit pick: stored lists go stale, and
+    // substituting own[0] under an explicit choice is silent rerouting.
+    if !explicit_model {
         let mut all: Vec<(String, Vec<String>)> = Vec::new();
         if let Ok(mut stmt) = conn.prepare("SELECT id, models FROM providers") {
             if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
@@ -756,5 +763,33 @@ mod tests_model_efforts {
         // Unknown model/provider pairs stay empty.
         assert!(stored_efforts(&conn, "custom", "other-model").is_none());
         assert!(stored_efforts(&conn, "openai", "foo-model").is_none());
+    }
+}
+
+#[cfg(test)]
+mod tests_explicit_routing {
+    use super::*;
+
+    fn temp_conn() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::init_db(&conn).unwrap();
+        conn
+    }
+
+    #[test]
+    fn explicit_model_is_never_substituted_by_guard() {
+        let conn = temp_conn();
+        // Ernie-free lives only in custom's stale list, not openrouter's own.
+        conn.execute("UPDATE providers SET models = ?1 WHERE id = 'openrouter'", rusqlite::params![json!(["some/other-model"]).to_string()]).unwrap();
+        conn.execute("UPDATE providers SET models = ?1 WHERE id = 'custom'", rusqlite::params![json!(["baidu/ernie-5.5-flash-preview:free"]).to_string()]).unwrap();
+        set_scoped_setting(&conn, None, "selectedProvider", "openrouter").unwrap();
+        set_scoped_setting(&conn, None, "selectedModel", "baidu/ernie-5.5-flash-preview:free").unwrap();
+        // Explicit pick: trusted verbatim even though absent from openrouter's list.
+        let (pid, mdl, _, _) = resolve_provider(&conn, Some("openrouter"), Some("baidu/ernie-5.5-flash-preview:free"));
+        assert_eq!(pid, "openrouter");
+        assert_eq!(mdl, "baidu/ernie-5.5-flash-preview:free", "explicit pick must not be substituted");
+        // Implicit (DB-only) resolution keeps the stale guard behaviour.
+        let (_, mdl2, _, _) = resolve_provider(&conn, None, None);
+        assert_eq!(mdl2, "some/other-model", "stale DB model belonging elsewhere falls back to own first model");
     }
 }

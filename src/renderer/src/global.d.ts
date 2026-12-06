@@ -1,6 +1,6 @@
 interface Api {
   // Chat
-  sendMessage: (payload: { message: string; conversationId?: string; mode?: string; fileIds?: string[]; analysisMode?: string }) => Promise<any>
+  sendMessage: (payload: { message: string; conversationId?: string; mode?: string; fileIds?: string[]; analysisMode?: string; provider?: string; model?: string }) => Promise<any>
   onStreamChunk: (callback: (chunk: string) => void) => void
   onStreamEnd: (callback: () => void) => void
   onReasoning: (callback: (text: string) => void) => void
@@ -40,7 +40,7 @@ interface Api {
   removeAgentStatusListener: () => void
 
   // Dashboard command agent
-  runAgent: (command: string, mode?: string) => Promise<{ content: string; toolCalls: { name: string; arguments: Record<string, unknown>; result: string }[]; error?: string }>
+  runAgent: (command: string, mode?: string, provider?: string, model?: string) => Promise<{ content: string; toolCalls: { name: string; arguments: Record<string, unknown>; result: string }[]; error?: string; model?: string; provider?: string }>
 
   // Agent management (Agent Creator)
   getAgents: () => Promise<AgentInfo[]>

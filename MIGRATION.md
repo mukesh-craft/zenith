@@ -732,3 +732,21 @@ local providers always free) alongside the efforts enrichment, and
 the UI shows a FREE badge on tagged rows. Chat keeps the live fetched
 objects (with pricing flags) for filtering; Settings/Benchmark fall
 back to id heuristics (:free / free/ prefixes) for stored lists.
+
+## Explicit model pick is authoritative (2026-12-07)
+
+- Bug: picker showed baidu/ernie-5.5-flash-preview:free but the reply
+  came from another model. Causes: chat payload carried no provider/
+  model (backend re-read DB settings written fire-and-forget), the
+  cascade silently substituted up to 5 stored models, the stale-model
+  guard could swap an explicit pick for the provider first model, and
+  the used model was discarded from the response.
+- Fix: store sends provider/model from state at send time; chat_send
+  and agent_run pass them as resolve_provider overrides and empty the
+  candidate list for explicit picks (Rig + direct + verify all stay on
+  the chosen model; failure now errors naming that model). Explicit
+  picks skip Local-Only forcing and the stale guard in resolve_provider.
+  Benchmark_run_question gets the same no-substitution treatment so it
+  grades exactly the labelled model. chat_send/agent_run return the
+  actually-used model/provider; the chat footer displays it.
+- Cascade remains only for implicit resolution (no explicit pick).

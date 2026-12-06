@@ -589,7 +589,10 @@ pub(crate) async fn agent_run(app: AppHandle, state: State<'_, crate::DbState>, 
         }
         if v.is_empty() { None } else { Some(v) }
     };
-    let (pid, mdl, base, key, cands) = { let conn = lock_conn(&state)?; let r = llm::resolve_provider(&conn, None, None); let c = llm::provider_models(&conn, &r.0); (r.0, r.1, r.2, r.3, c) };
+    let provider_override = ps(&payload, "provider");
+    let model_override = ps(&payload, "model");
+    let explicit_pick = !provider_override.trim().is_empty() || !model_override.trim().is_empty();
+    let (pid, mdl, base, key, cands) = { let conn = lock_conn(&state)?; let r = llm::resolve_provider(&conn, (!provider_override.trim().is_empty()).then_some(provider_override.as_str()), (!model_override.trim().is_empty()).then_some(model_override.as_str())); let c = if explicit_pick { Vec::new() } else { llm::provider_models(&conn, &r.0) }; (r.0, r.1, r.2, r.3, c) };
     let system_prompt = {
         let conn = lock_conn(&state)?;
         let uid = crate::session_user_id(&conn);
@@ -623,7 +626,7 @@ pub(crate) async fn agent_run(app: AppHandle, state: State<'_, crate::DbState>, 
                 let _ = crate::memory::record_episode(&conn, uid.as_deref(), &command_text, &tool_names, "success", "", &content);
             }
             let _ = system_prompt;
-            Ok(json!({"content": content, "toolCalls": rig_activities, "reasoning": rig_reasoning, "thinkingMs": rig_thinking_ms}))
+            Ok(json!({"content": content, "toolCalls": rig_activities, "reasoning": rig_reasoning, "thinkingMs": rig_thinking_ms, "model": model.clone(), "provider": provider_id.clone()}))
         }
         Err(e) => {
             // Record every run, including failures, so memory learns from errors too.
@@ -886,7 +889,9 @@ pub(crate) async fn benchmark_run_question(state: State<'_, crate::DbState>, pay
     let question = ps(&payload, "question");
     let provider = ps(&payload, "provider");
     let model = ps(&payload, "model");
-    let (pid, mdl, base, key, cands) = { let conn = lock_conn(&state)?; let r = llm::resolve_provider(&conn, Some(&provider), Some(&model)); let c = llm::provider_models(&conn, &r.0); (r.0, r.1, r.2, r.3, c) };
+    // Benchmark honesty: with an explicit model, candidates stay empty so
+    // the answer can only ever come from the model being labelled.
+    let (pid, mdl, base, key, cands) = { let conn = lock_conn(&state)?; let r = llm::resolve_provider(&conn, Some(&provider), Some(&model)); let c = if model.trim().is_empty() { llm::provider_models(&conn, &r.0) } else { Vec::new() }; (r.0, r.1, r.2, r.3, c) };
     // Strip reasoning blocks some models inline in the content, so scoring
     // only ever sees the visible answer (reasoning numbers must not count).
     let clean_answer = |a: &str| -> String {
@@ -1169,8 +1174,15 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
     }
     messages.extend(history);
 
-    let (provider_override, model_override): (Option<String>, Option<String>) = (None, None);
-    let (pid, mdl, base, key, cands) = { let conn = lock_conn(&state)?; let r = llm::resolve_provider(&conn, provider_override.as_deref(), model_override.as_deref()); let c = llm::provider_models(&conn, &r.0); (r.0, r.1, r.2, r.3, c) };
+    // Explicit picker selection travels with the request (store state at
+    // send time) - never rely on fire-and-forget setting writes landing
+    // first. An explicit pick is answered by THAT model only: candidates
+    // stay empty so neither the Rig loop nor the direct cascade can
+    // silently substitute another model for the one the user chose.
+    let provider_override = ps(&payload, "provider");
+    let model_override = ps(&payload, "model");
+    let explicit_pick = !provider_override.trim().is_empty() || !model_override.trim().is_empty();
+    let (pid, mdl, base, key, cands) = { let conn = lock_conn(&state)?; let r = llm::resolve_provider(&conn, (!provider_override.trim().is_empty()).then_some(provider_override.as_str()), (!model_override.trim().is_empty()).then_some(model_override.as_str())); let c = if explicit_pick { Vec::new() } else { llm::provider_models(&conn, &r.0) }; (r.0, r.1, r.2, r.3, c) };
     let effort = { let conn = lock_conn(&state)?; llm::effort_from_setting(&conn) };
     let (err_pid, err_mdl) = (pid.clone(), mdl.clone());
     // Rig agent harness first (typed tools + streaming, no token cap);
@@ -1219,8 +1231,9 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
         Err(_) if mdl.is_empty() && cands.is_empty() => Err("No model selected, and no models are loaded for this provider yet. Type /provider to add your API key and pick a model.".to_string()),
         Err(_) => llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, messages, 0.4, 16384).await,
     };
+    let mut used_model = mdl.clone();
     let full_response = match result {
-        Ok((content, _, _)) if !content.is_empty() => content,
+        Ok((content, _, u)) if !content.is_empty() => { used_model = u; content },
         Ok(_) => "I was unable to generate a response. Please try rephrasing your question.".to_string(),
         Err(e) => {
             let detail: String = e.chars().take(220).collect();
@@ -1285,6 +1298,8 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
         "reasoning": rig_reasoning,
         "thinkingMs": rig_thinking_ms,
         "confidence": 0.5,
+        "model": used_model,
+        "provider": pid,
     }))
 }
 
