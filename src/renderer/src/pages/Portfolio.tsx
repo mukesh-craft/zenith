@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, AreaChart, Area, XAxis, YAxis, CartesianGrid } from 'recharts'
 import { useChatStore } from '@/state/useChatStore'
+import { cacheGetStale, cacheSet } from '@/utils/pageCache'
 import { getCurrencySymbol } from '@/utils/currency'
 
 
@@ -79,13 +80,22 @@ export default function Portfolio() {
 
   const loadHoldings = useCallback(async () => {
     try {
-      // Fetch exchange rates
-      const rates = await window.api.getExchangeRates(baseCurrency)
+      const cached = cacheGetStale<EnrichedHolding[]>('portfolio-holdings')
+      if (cached) {
+        setHoldings(cached.data)
+        setLoading(false)
+        if (cached.ageMs < 30_000) return
+      }
+      // Rates and holdings are independent — fetch together, then prices.
+      const [rates, raw] = await Promise.all([
+        window.api.getExchangeRates(baseCurrency),
+        window.api.getHoldings(),
+      ])
       setExchangeRates(rates || {})
 
-      const raw = await window.api.getHoldings()
       if (!raw || raw.length === 0) {
         setHoldings([])
+        cacheSet('portfolio-holdings', [])
         setLoading(false)
         setLastRefresh(new Date())
         return
@@ -124,6 +134,7 @@ export default function Portfolio() {
       })
 
       setHoldings(enriched)
+      cacheSet('portfolio-holdings', enriched)
       setLastRefresh(new Date())
     } catch (e) { console.error(e) }
     setLoading(false)

@@ -31,9 +31,13 @@ const POPULAR_CRYPTO: &[(&str, &str, &str)] = &[
 ];
 
 fn client() -> Result<reqwest::Client, String> {
+    client_timeout(20)
+}
+
+fn client_timeout(secs: u64) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-        .timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(secs))
         .build()
         .map_err(|e| e.to_string())
 }
@@ -41,6 +45,14 @@ fn client() -> Result<reqwest::Client, String> {
 pub(crate) async fn fetch_json(url: &str) -> Result<Value, String> {
     let resp = client()?.get(url).send().await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() { return Err(format!("HTTP {}", resp.status().as_u16())); }
+    resp.json().await.map_err(|e| e.to_string())
+}
+
+pub(crate) async fn fetch_json_timeout(url: &str, secs: u64) -> Result<Value, String> {
+    let resp = client_timeout(secs)?.get(url).send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status().as_u16()));
+    }
     resp.json().await.map_err(|e| e.to_string())
 }
 
@@ -597,7 +609,7 @@ pub(crate) async fn kraken_ohlc(coin_id: &str, days: i64) -> Vec<Value> {
 pub(crate) async fn get_crypto_quotes() -> Vec<Value> {
     let ids = POPULAR_CRYPTO.iter().map(|c| c.0).collect::<Vec<_>>().join(",");
     let url = format!("https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids={}&order=market_cap_desc&per_page=20&page=1&sparkline=false", ids);
-    if let Ok(data) = fetch_json(&url).await {
+    if let Ok(data) = fetch_json_timeout(&url, 6).await {
         if let Some(arr) = data.as_array() {
             if !arr.is_empty() {
                 return arr.iter().map(|c| json!({

@@ -292,15 +292,14 @@ body {
     outline: none;
   }
 
-  /* Borderless inputs embedded in a styled container (e.g. market search). */
-  :where(input.naked-input) {
-    background: transparent;
-    border: none;
-    box-shadow: none;
-  }
-  :where(input.naked-input):focus {
-    border: none;
-    box-shadow: none;
+  /* Borderless inputs embedded in a styled container (e.g. market search).
+     Plain selectors + !important: layer order alone was not enough to beat
+     the base input/focus rules above (double-outline bug). */
+  input.naked-input,
+  input.naked-input:focus {
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
   }
 
   /* Popup-button selects */

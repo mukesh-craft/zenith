@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { ComposedChart, Line, Area, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts'
 import { useChatStore } from '@/state/useChatStore'
+import { cacheGetStale, cacheSet } from '@/utils/pageCache'
 import { getCurrencySymbol } from '@/utils/currency'
 
 
@@ -241,7 +242,16 @@ export default function MarketDashboard() {
   }, [searchQuery])
 
   const loadDashboard = async () => {
-    setLoading(true)
+    const cached = cacheGetStale<{ indices: MarketQuote[]; crypto: CryptoQuote[]; currencies: MarketQuote[] }>('market-dashboard')
+    if (cached) {
+      setQuotes(cached.data.indices || [])
+      setCrypto(cached.data.crypto || [])
+      setCurrencies(cached.data.currencies || [])
+      setLoading(false)
+      if (cached.ageMs < 60_000) return
+    } else {
+      setLoading(true)
+    }
     try {
       const [indices, cryptoData, currencyData] = await Promise.all([
         window.api.getMarketIndices(),
@@ -251,6 +261,7 @@ export default function MarketDashboard() {
       setQuotes(indices || [])
       setCrypto(cryptoData || [])
       setCurrencies(currencyData || [])
+      cacheSet('market-dashboard', { indices: indices || [], crypto: cryptoData || [], currencies: currencyData || [] })
     } catch (e) { console.error(e) }
     setLoading(false)
   }
@@ -616,6 +627,7 @@ export default function MarketDashboard() {
                       stroke={selectedQuote.change >= 0 ? '#22c55e' : '#ef4444'}
                       strokeWidth={2}
                       dot={false}
+                      isAnimationActive={false}
                       activeDot={{ r: 5, fill: selectedQuote.change >= 0 ? '#22c55e' : '#ef4444', stroke: '#1a1a1a', strokeWidth: 2 }}
                     />
                     {showVolume && (
@@ -633,13 +645,7 @@ export default function MarketDashboard() {
                 {isWatched(selectedAsset, inferAssetType(selectedAsset)) ? 'Remove from Watchlist' : 'Add to Watchlist'}
               </button>
             </div>
-          ) : (
-            <div className="bg-obsidian border border-hairline rounded-[10px] p-8 mb-5 flex flex-col items-center justify-center h-80">
-              <span className="material-symbols-outlined text-[40px] text-ash/30 mb-3">candlestick_chart</span>
-              <p className="text-[14px] text-fog font-body">Search or select an asset to view its chart</p>
-              <p className="text-[12px] text-ash font-body mt-1">Click any ticker below, or use AI Find to resolve company names</p>
-            </div>
-          )}
+          ) : null}
 
           {/* Tabs */}
           <div className="flex items-center gap-1 mb-4 border-b border-hairline pb-2">

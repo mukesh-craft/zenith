@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import ForceGraph3D from 'react-force-graph-3d'
 import { useChatStore } from '@/state/useChatStore'
+import { cacheGetStale, cacheSet } from '@/utils/pageCache'
 
 interface NewsNode {
   id: string
@@ -106,12 +107,8 @@ export default function NewsWeb() {
   const selected = nodes.find((n) => n.id === selectedId) || null
 
   const load = async (opts?: { live?: boolean; symbol?: string }) => {
-    setLoading(true)
-    setError(null)
-    try {
-      const g = await window.api.getNewsGraph(opts || {})
-      if (g.error) setError(g.error)
-      if (g.nodes && g.nodes.length) {
+    const applyGraph = (g: any): boolean => {
+      if (g?.nodes && g.nodes.length) {
         const pos = sphereLayout(g.nodes.length)
         const withPos = g.nodes.map((n: NewsNode, i: number) => ({ ...n, x: pos[i].x, y: pos[i].y, z: pos[i].z }))
         setNodes(withPos)
@@ -119,7 +116,24 @@ export default function NewsWeb() {
         setSelectedId(null)
         setCompany(opts?.symbol ? opts.symbol.toUpperCase() : null)
         setGraphVersion((v) => v + 1)
-      } else if (!g.error) {
+        return true
+      }
+      return false
+    }
+    if (!opts?.symbol) {
+      const cached = cacheGetStale<any>('news-graph')
+      if (cached && applyGraph(cached.data)) {
+        setLoading(false)
+        if (cached.ageMs < 120_000 && !opts?.live) return
+      }
+    }
+    setLoading(true)
+    setError(null)
+    try {
+      const g = await window.api.getNewsGraph(opts || {})
+      if (!opts?.symbol) cacheSet('news-graph', g)
+      if (g.error) setError(g.error)
+      if (!applyGraph(g) && !g.error) {
         setError('No news returned.')
       }
     } catch (e: any) {

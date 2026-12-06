@@ -278,9 +278,13 @@ async fn fetch_live_articles() -> Vec<Value> {
         });
     }
     let mut all: Vec<Value> = Vec::new();
-    while let Some(res) = set.join_next().await {
+    // Overall deadline: return what arrived within 6s rather than waiting
+    // for the slowest feed (each fetch alone allows 20s).
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(6);
+    while let Ok(Some(res)) = tokio::time::timeout_at(deadline, set.join_next()).await {
         if let Ok(items) = res { all.extend(items); }
     }
+    set.abort_all();
     all.sort_by(|a, b| {
         let pa = a.get("publishedAt").and_then(|v| v.as_str()).unwrap_or("");
         let pb = b.get("publishedAt").and_then(|v| v.as_str()).unwrap_or("");
