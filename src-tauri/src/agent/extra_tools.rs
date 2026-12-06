@@ -1559,8 +1559,54 @@ fn tool_manage_agent(app: &Option<AppHandle>, args: &ManageAgentArgs) -> Value {
         }
     })
 }
+fn clean_benchmark_answer(a: &str) -> String {
+    let mut s = a.to_string();
+    for tag in ["think", "thinking", "thought", "reasoning"] {
+        let open = format!("<{}", tag);
+        let close = format!("</{}>", tag);
+        loop {
+            let lower = s.to_lowercase();
+            if let Some(start) = lower.find(&open) {
+                if let Some(end_rel) = lower[start..].find(&close) {
+                    let end = start + end_rel + close.len();
+                    s.replace_range(start..end, "");
+                    continue;
+                }
+            }
+            break;
+        }
+    }
+    s.trim().to_string()
+}
+
 fn score_answer(answer: &str, question: &Value) -> (f64, f64, Vec<Value>) {
     let lower = answer.to_lowercase();
+    // Parity with the Benchmark page scorer: rubric values may be a list of
+    // alternatives (any match passes); very short tokens must match as
+    // whole words so e.g. "ai" does not pass inside "said".
+    let padded: String = {
+        let mut p = String::from(" ");
+        for c in lower.chars() {
+            p.push(if c.is_ascii_alphanumeric() { c } else { ' ' });
+        }
+        p.push(' ');
+        p
+    };
+    let matches_one = |s: &str| -> bool {
+        let needle = s.to_lowercase();
+        if needle.len() <= 3 && needle.chars().all(|c| c.is_ascii_alphanumeric()) {
+            padded.contains(&format!(" {} ", needle))
+        } else {
+            lower.contains(&needle)
+        }
+    };
+    let matches_text = |value: &Value| -> bool {
+        match value {
+            Value::Array(arr) => arr.iter().any(|v| v.as_str().map(matches_one).unwrap_or(false)),
+            Value::String(s) => matches_one(s),
+            _ => false,
+        }
+    };
     let mut total = 0.0f64;
     let mut max_score = 0.0f64;
     let mut details: Vec<Value> = Vec::new();
@@ -1573,22 +1619,15 @@ fn score_answer(answer: &str, question: &Value) -> (f64, f64, Vec<Value>) {
         let mut earned = 0.0;
         match rtype {
             "must_contain" | "must_reason" => {
-                if let Some(s) = value.as_str() {
-                    if lower.contains(&s.to_lowercase()) {
-                        earned = points;
-                    }
-                }
+                if matches_text(&value) { earned = points; }
             }
             "must_not_contain" => {
-                if let Some(s) = value.as_str() {
-                    if !lower.contains(&s.to_lowercase()) {
-                        earned = points;
-                    }
-                }
+                if !matches_text(&value) { earned = points; }
             }
             "must_calculate" => {
                 if let Some(s) = value.as_str() {
-                    let cleaned: String = s.chars().filter(|c| !matches!(c, '~' | '$' | ',')).collect();
+                    let tol = rule.get("tolerance").and_then(|v| v.as_f64()).unwrap_or(0.1);
+                    let cleaned: String = s.chars().filter(|c| !matches!(c, '~' | '$' | ',' | '%')).collect();
                     let num_val: Option<f64> = {
                         let mut num_s = String::new();
                         for c in cleaned.chars() {
@@ -1603,25 +1642,31 @@ fn score_answer(answer: &str, question: &Value) -> (f64, f64, Vec<Value>) {
                     let found = match num_val {
                         Some(expected) => {
                             let mut found = false;
-                            let mut cur = String::new();
-                            let mut flush = |cur: &mut String, found: &mut bool| {
-                                if !cur.is_empty() {
-                                    if let Ok(n) = cur.replace(',', "").parse::<f64>() {
-                                        if (n - expected).abs() / expected.abs().max(1.0) < 0.15 {
-                                            *found = true;
-                                        }
-                                    }
-                                    cur.clear();
-                                }
-                            };
-                            for c in answer.chars() {
-                                if c.is_ascii_digit() || c == ',' || c == '.' {
-                                    cur.push(c);
-                                } else {
-                                    flush(&mut cur, &mut found);
+                            let chars: Vec<char> = answer.chars().collect();
+                            let mut idx = 0usize;
+                            while idx < chars.len() {
+                                let is_start = chars[idx].is_ascii_digit()
+                                    || (chars[idx] == '-' && idx + 1 < chars.len() && chars[idx + 1].is_ascii_digit());
+                                if !is_start { idx += 1; continue; }
+                                let nstart = idx;
+                                if chars[idx] == '-' { idx += 1; }
+                                while idx < chars.len() && (chars[idx].is_ascii_digit() || chars[idx] == ',' || chars[idx] == '.') { idx += 1; }
+                                let num_s: String = chars[nstart..idx].iter().filter(|c| **c != ',').collect();
+                                let mut k = idx;
+                                while k < chars.len() && chars[k] == ' ' { k += 1; }
+                                let wstart = k;
+                                while k < chars.len() && chars[k].is_ascii_alphabetic() { k += 1; }
+                                let unit: String = chars[wstart..k].iter().collect::<String>().to_lowercase();
+                                let factor = match unit.as_str() {
+                                    "crore" => 1e7, "lakh" => 1e5, "million" => 1e6,
+                                    "billion" => 1e9, "thousand" => 1e3, "k" => 1e3,
+                                    _ => 1.0,
+                                };
+                                if let Ok(n) = num_s.parse::<f64>() {
+                                    let scaled = n * factor;
+                                    if (scaled - expected).abs() / expected.abs().max(1.0) <= tol { found = true; }
                                 }
                             }
-                            flush(&mut cur, &mut found);
                             found
                         }
                         None => false,
@@ -1643,7 +1688,7 @@ fn score_answer(answer: &str, question: &Value) -> (f64, f64, Vec<Value>) {
         total += earned;
         details.push(json!({
             "description": rule.get("description").cloned().unwrap_or(Value::Null),
-            "earned": earned, "possible": points,
+            "earned": earned, "possible": points, "passed": earned > 0.0,
         }));
     }
     (total, max_score, details)
@@ -1712,20 +1757,38 @@ async fn tool_run_benchmark(app: &Option<AppHandle>, action: &str, limit: Option
     for q in &questions {
         let t0 = std::time::Instant::now();
         let question_text = q.get("question").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let messages = vec![
-            json!({"role": "system", "content": "You are a finance expert. Answer the following question precisely and concisely. Show your work and calculations where applicable. Be direct and factual."}),
-            json!({"role": "user", "content": question_text}),
-        ];
-        let answer = match crate::llm::chat_complete_with(&pid, &mdl, &base, &key, messages, 0.3, 1024).await {
-            Ok(a) => a,
-            Err(e) => format!("[error: {}]", e),
+        let (answer, error_text) = {
+            let mut ans = String::new();
+            let mut err = String::new();
+            for attempt in 0..2 {
+                let user_content = if attempt == 0 {
+                    question_text.clone()
+                } else {
+                    format!("{}\n\nAnswer directly: show brief steps, then give the final numeric answer clearly on its own line. Do not leave the answer empty.", question_text)
+                };
+                let messages = vec![
+                    json!({"role": "system", "content": "You are a finance expert being evaluated on a rigorous benchmark. Answer with structured steps: state the formula/method, show each calculation step, then give the final numeric answer clearly (with units) on its own line. Be direct and factual; do not hedge with generic disclaimers. If the question has multiple parts, answer every part."}),
+                    json!({"role": "user", "content": user_content}),
+                ];
+                match crate::llm::chat_complete_with(&pid, &mdl, &base, &key, messages, 0.3, 4096).await {
+                    Ok(a) => {
+                        let cleaned = clean_benchmark_answer(&a);
+                        if !cleaned.is_empty() { ans = cleaned; err.clear(); break; }
+                        err = "Model returned an empty answer".to_string();
+                    }
+                    Err(e) => { err = e; }
+                }
+            }
+            (ans, err)
         };
         let (score, max_score, details) = score_answer(&answer, q);
         results.push(json!({
             "questionId": q.get("id"), "correct": max_score > 0.0 && score >= max_score * 0.7,
             "score": score, "maxScore": max_score, "responseTimeMs": t0.elapsed().as_millis() as i64,
             "category": q.get("category"), "difficulty": q.get("difficulty"),
-            "answer": answer, "details": details,
+            "answered": !answer.is_empty(), "answer": answer,
+            "error": if error_text.is_empty() { Value::Null } else { json!(error_text) },
+            "details": details,
         }));
     }
     let model_name = mdl.clone();

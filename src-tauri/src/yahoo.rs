@@ -1041,41 +1041,93 @@ pub(crate) async fn market_coin_chart(payload: Option<Value>) -> Result<Value, S
 pub(crate) async fn options_chain(payload: Option<Value>) -> Result<Value, String> {
     let symbol = payload.as_ref().and_then(|p| p.get("symbol")).and_then(|v| v.as_str()).unwrap_or("");
     let expiration = payload.as_ref().and_then(|p| p.get("expiration")).and_then(|v| v.as_str()).map(|s| s.to_string());
-    let exp_ts = expiration.as_ref().and_then(|e| parse_date_only(e));
-    let mut data: Option<Value> = None;
-    for base in [YAHOO_BASE, YAHOO_BASE2] {
-        let mut url = format!("{}/v7/finance/options/{}", base, percent_encode(symbol));
-        if let Some(ts) = exp_ts { url = format!("{}?date={}", url, ts); }
-        let attempt = async {
-            if let Some((crumb, cookie)) = get_crumb_session(false).await {
-                let full = format!("{}&crumb={}", url, urlencoding_crumb(&crumb));
-                if let Ok(resp) = client()?.get(&full).header("cookie", &cookie).send().await {
-                    if resp.status().is_success() { return resp.json::<Value>().await.map_err(|e| e.to_string()); }
+
+    async fn fetch_options(symbol: &str, date_ts: Option<i64>) -> Option<Value> {
+        for base in [YAHOO_BASE, YAHOO_BASE2] {
+            let mut url = format!("{}/v7/finance/options/{}", base, percent_encode(symbol));
+            if let Some(ts) = date_ts { url = format!("{}?date={}", url, ts); }
+            let attempt = async {
+                if let Some((crumb, cookie)) = get_crumb_session(false).await {
+                    let full = format!("{}&crumb={}", url, urlencoding_crumb(&crumb));
+                    if let Ok(resp) = client()?.get(&full).header("cookie", &cookie).send().await {
+                        if resp.status().is_success() { return resp.json::<Value>().await.map_err(|e| e.to_string()); }
+                    }
+                    Err("crumb request failed".to_string())
+                } else {
+                    fetch_json(&url).await
                 }
-                Err("crumb request failed".to_string())
-            } else {
-                fetch_json(&url).await
+            };
+            if let Ok(parsed) = attempt.await {
+                if parsed.get("optionChain").and_then(|o| o.get("result")).and_then(|r| r.get(0)).is_some() { return Some(parsed); }
             }
-        };
-        if let Ok(parsed) = attempt.await {
-            if parsed.get("optionChain").and_then(|o| o.get("result")).and_then(|r| r.get(0)).is_some() { data = Some(parsed); break; }
         }
+        None
     }
-    let Some(data) = data else {
-        // Yahoo unavailable (rate-limited / no listed data): model a chain
-        // from the live spot price so the Lab remains functional.
-        return Ok(match synthetic_chain(symbol, expiration.as_deref()).await {
+
+    async fn synthetic_result(symbol: &str, expiration: Option<&str>) -> Value {
+        match synthetic_chain(symbol, expiration).await {
             Some(v) => v,
             None => Value::Null,
-        });
+        }
+    }
+
+    // Step 1: the nearest-expiry fetch teaches us Yahoo exact expiration
+    // timestamps. The UI sends a plain date (midnight UTC), which often is
+    // not Yahoo exact timestamp; querying with midnight made Yahoo reject
+    // the request or miss the expiry, leaving the Lab blank.
+    let Some(mut data) = fetch_options(symbol, None).await else {
+        return Ok(synthetic_result(symbol, expiration.as_deref()).await);
     };
+    let result0 = data.get("optionChain").and_then(|o| o.get("result")).and_then(|r| r.get(0)).cloned().unwrap_or(json!({}));
+    let exp_ts_list: Vec<i64> = result0.get("expirationDates").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or_default();
+
+    // Step 2: resolve the requested date to the matching Yahoo timestamp
+    // (exact date match first, then the next expiry on/after the date).
+    let target_ts: Option<i64> = match expiration.as_deref() {
+        Some(req) => exp_ts_list.iter().cloned().find(|ts| iso_from_ts(*ts)[..10].to_string() == req).or_else(|| {
+            let req_ts = parse_date_only(req)?;
+            exp_ts_list.iter().cloned().filter(|ts| *ts >= req_ts).min()
+        }),
+        None => exp_ts_list.first().cloned(),
+    };
+    if let Some(tts) = target_ts {
+        if exp_ts_list.first().cloned() != Some(tts) {
+            match fetch_options(symbol, Some(tts)).await {
+                Some(d2) => { data = d2; }
+                None => {
+                    if expiration.is_some() {
+                        return Ok(synthetic_result(symbol, expiration.as_deref()).await);
+                    }
+                }
+            }
+        }
+    } else if expiration.is_some() {
+        return Ok(synthetic_result(symbol, expiration.as_deref()).await);
+    }
+
     let res = data.get("optionChain").and_then(|o| o.get("result")).and_then(|r| r.get(0)).cloned().unwrap_or(json!({}));
-    let expirations: Vec<String> = res.get("expirationDates").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_i64()).map(|ts| iso_from_ts(ts)[..10].to_string()).collect()).unwrap_or_default();
+    let expirations_from_res: Vec<String> = res.get("expirationDates").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_i64()).map(|ts| iso_from_ts(ts)[..10].to_string()).collect()).unwrap_or_default();
+    let expirations: Vec<String> = if expirations_from_res.is_empty() {
+        exp_ts_list.iter().map(|ts| iso_from_ts(*ts)[..10].to_string()).collect()
+    } else {
+        expirations_from_res
+    };
     let underlying = res.get("quote").and_then(|q| get_f(q, "regularMarketPrice")).or_else(|| res.get("quote").and_then(|q| get_f(q, "strikePrice"))).unwrap_or(0.0);
-    let exp_final = expiration.clone().or_else(|| expirations.first().cloned());
-    let exp_ts_final = exp_ts.or_else(|| exp_final.as_ref().and_then(|e| parse_date_only(e)));
+    let exp_final = target_ts.map(|ts| iso_from_ts(ts)[..10].to_string()).or_else(|| expiration.clone()).or_else(|| expirations.first().cloned());
+    let exp_ts_final = target_ts.or_else(|| exp_final.as_ref().and_then(|e| parse_date_only(e)));
     let opt = res.get("options").and_then(|v| v.as_array()).and_then(|arr| {
-        if let Some(ts) = exp_ts_final { arr.iter().find(|o| o.get("expirationDate").and_then(|v| v.as_i64()) == Some(ts)).cloned() } else { arr.first().cloned() }
+        arr.iter()
+            .find(|o| {
+                let ots = o.get("expirationDate").and_then(|v| v.as_i64());
+                ots == target_ts
+                    || match (ots, exp_final.as_deref()) {
+                        (Some(ts), Some(d)) => iso_from_ts(ts)[..10].to_string() == d,
+                        _ => false,
+                    }
+            })
+            .or_else(|| arr.iter().find(|o| o.get("calls").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false)))
+            .or_else(|| arr.first())
+            .cloned()
     }).unwrap_or(json!({"calls": [], "puts": []}));
     let t_years = exp_ts_final
         .map(|ts| {
@@ -1142,6 +1194,12 @@ async fn synthetic_chain(symbol: &str, expiration: Option<&str>) -> Option<Value
     for k in 0..3 {
         let ts = (today_days + delta + 7 * k) * 86400;
         expirations.push(iso_from_ts(ts)[..10].to_string());
+    }
+    if let Some(req) = expiration {
+        if !expirations.iter().any(|e| e == req) {
+            expirations.push(req.to_string());
+            expirations.sort();
+        }
     }
     let exp_final = expiration.map(|e| e.to_string()).filter(|e| expirations.contains(e)).or_else(|| expirations.first().cloned())?;
     let exp_days = parse_date_only(&exp_final).map(|ts| (ts / 86400 - today_days).max(1)).unwrap_or(7);

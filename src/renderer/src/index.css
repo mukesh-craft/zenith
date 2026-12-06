@@ -17,6 +17,7 @@
   color: #f5f5f7;
   background-color: #000000;
   --mac-accent: #3CD1C6;
+  color-scheme: dark;
   --mac-hairline: rgba(255, 255, 255, 0.09);
 }
 

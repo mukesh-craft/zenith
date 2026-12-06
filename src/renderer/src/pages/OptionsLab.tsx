@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts'
 
 interface ChainRow { strike: number; lastPrice: number; bid: number; ask: number; volume: number; openInterest: number; impliedVolatility: number; delta: number; gamma: number; vega: number; theta: number; rho: number; inTheMoney: boolean }
@@ -8,7 +8,12 @@ interface Leg { type: 'call' | 'put'; side: 'buy' | 'sell'; strike: number; prem
 
 export default function OptionsLab() {
   const [symbol, setSymbol] = useState('RELIANCE.NS')
+  const [symbolInput, setSymbolInput] = useState('RELIANCE.NS')
+  const [suggestions, setSuggestions] = useState<any[]>([])
+  const [searching, setSearching] = useState(false)
   const [chain, setChain] = useState<Chain | null>(null)
+  const chainRef = useRef<Chain | null>(null)
+  const [expirations, setExpirations] = useState<string[]>([])
   const [expiration, setExpiration] = useState<string>('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -33,19 +38,66 @@ export default function OptionsLab() {
       const c = await window.api.getOptionChain(sym.trim(), exp || undefined)
       if (c && !c.error) {
         setChain(c)
+        chainRef.current = c
+        if (c.expirations?.length) setExpirations(c.expirations)
         if (!exp && c.expirations?.length) setExpiration(c.expiration)
         setS(c.underlyingPrice || 100)
       } else {
-        setChain(null)
-        setError(c?.error ? String(c.error) : `No option chain for "${sym}". Try a symbol with listed options (e.g. RELIANCE.NS, INFY.NS, AAPL).`)
+        // keep previous chain visible on transient errors
+        setError((chainRef.current ? 'Showing the previous chain. ' : '') + (c?.error ? String(c.error) : `No option chain for "${sym}". Try a symbol with listed options (e.g. RELIANCE.NS, INFY.NS, AAPL).`))
       }
     } catch (e: any) {
-      setChain(null)
-      setError(e?.message || 'Failed to load option chain')
+      // keep previous chain visible on transient errors
+      setError((chainRef.current ? 'Showing the previous chain. ' : '') + (e?.message || 'Failed to load option chain'))
     } finally { setLoading(false) }
   }, [])
 
   useEffect(() => { loadChain(symbol, expiration) }, [loadChain])
+
+  useEffect(() => {
+    const qtext = symbolInput.trim()
+    if (qtext.length < 2 || qtext === symbol) { setSuggestions([]); return }
+    let cancelled = false
+    const timer = setTimeout(async () => {
+      setSearching(true)
+      try {
+        let results: any[] = []
+        try { results = await window.api.searchMarketSymbols(qtext) } catch {}
+        if (!cancelled && (!results || results.length === 0)) {
+          try {
+            const ai = await window.api.aiSearchTickers(qtext)
+            const tick = ai?.tickers || []
+            results = tick.map((x: any) => ({ symbol: x.symbol || '', name: x.name || x.symbol || '', exchange: x.exchange || '', type: x.assetType || 'EQUITY' }))
+          } catch {}
+        }
+        if (cancelled) return
+        const filtered = (results || []).filter((r: any) => r?.symbol && r.type !== 'CRYPTOCURRENCY' && r.type !== 'CURRENCY')
+        setSuggestions(filtered.slice(0, 8))
+      } finally {
+        if (!cancelled) setSearching(false)
+      }
+    }, 350)
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [symbolInput, symbol])
+
+  const pickSymbol = (ticker: string) => {
+    const t = ticker.trim()
+    if (!t) return
+    setSymbol(t)
+    setSymbolInput(t)
+    setSuggestions([])
+    setExpiration('')
+    loadChain(t, '')
+  }
+
+  const submitSymbol = () => {
+    if (suggestions.length > 0) { pickSymbol(suggestions[0].symbol); return }
+    const t = symbolInput.trim()
+    if (!t || t === symbol) { setSuggestions([]); return }
+    setSymbol(t)
+    setExpiration('')
+    loadChain(t, '')
+  }
 
   const priceSingle = useCallback(async () => {
     if (![S, K, days, r, sigma].every((v) => Number.isFinite(v))) { setPriced(null); return }
@@ -201,12 +253,25 @@ export default function OptionsLab() {
       {/* Live chain */}
       <div className={card + ' mt-5'}>
         <div className="flex flex-wrap items-end gap-3 mb-3">
-          <div className="w-44"><div className={label}>Symbol</div>
-            <input className={inputCls} value={symbol} onChange={(e) => setSymbol(e.target.value)} onBlur={() => loadChain(symbol, '')} onKeyDown={(e) => { if (e.key === 'Enter') loadChain(symbol, '') }} />
+          <div className="relative w-56">
+            <div className={label}>Symbol <span className="normal-case text-[10px]">(type a company name)</span></div>
+            <input className={inputCls} value={symbolInput} placeholder="Reliance, AAPL, TCS…" onChange={(e) => setSymbolInput(e.target.value)} onBlur={submitSymbol} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); submitSymbol() } }} />
+            {searching && <div className="absolute right-2 top-9 text-[10px] text-ash font-body">Searching…</div>}
+            {suggestions.length > 0 && (
+              <div className="mac-popover absolute left-0 right-0 top-full z-50 mt-1 max-h-64 overflow-y-auto p-1">
+                {suggestions.map((r, i) => (
+                  <button key={i} onMouseDown={(e) => { e.preventDefault(); pickSymbol(r.symbol) }} className="w-full px-3 py-2 flex items-center justify-between hover:bg-white/[0.04] rounded text-left">
+                    <span className="min-w-0"><span className="text-[12px] text-ivory font-mono font-medium">{r.symbol}</span><span className="text-[11px] text-ash ml-2">{r.name}</span></span>
+                    <span className="text-[10px] text-fog bg-slate px-1.5 py-0.5 rounded shrink-0 ml-2">{r.exchange || r.type || ''}</span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
           <div className="w-44"><div className={label}>Expiration</div>
-            <select className={inputCls} value={expiration} onChange={(e) => { setExpiration(e.target.value); loadChain(symbol, e.target.value) }}>
-              {chain?.expirations?.map((e) => <option key={e} value={e}>{e}</option>)}
+            <select className={inputCls + ' [color-scheme:dark]'} value={expiration} onChange={(e) => { setExpiration(e.target.value); loadChain(symbol, e.target.value) }}>
+              {(expirations.length ? expirations : chain?.expirations || []).map((e) => <option key={e} value={e}>{e}</option>)}
+              {expiration && !(expirations.length ? expirations : chain?.expirations || []).includes(expiration) && <option value={expiration}>{expiration}</option>}
             </select>
           </div>
           <button onClick={() => loadChain(symbol, expiration)} className="btn-brass px-3 py-1.5 text-xs font-body">{loading ? 'Loading…' : 'Refresh'}</button>

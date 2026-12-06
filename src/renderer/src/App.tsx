@@ -40,6 +40,14 @@ function App() {
   const [ready, setReady] = useState(false)
   const [checkingAuth, setCheckingAuth] = useState(true)
   const [confirmReq, setConfirmReq] = useState<{ id: string; tool: string; detail: string } | null>(null)
+  // Keep-alive navigation: a page mounts on first visit and stays mounted
+  // (hidden via CSS) afterwards, so in-flight work - benchmark runs,
+  // backtests, option-chain loads, chat streams - keeps running and keeps
+  // its state when the user moves to another page and comes back.
+  const [visitedPages, setVisitedPages] = useState<ReadonlySet<string>>(() => new Set([currentPage]))
+  useEffect(() => {
+    setVisitedPages((prev) => (prev.has(currentPage) ? prev : new Set(prev).add(currentPage)))
+  }, [currentPage])
 
   useEffect(() => {
     const api: any = (window as any).api
@@ -91,24 +99,22 @@ function App() {
   }
 
   // Main app
-  const renderPage = () => {
-    switch (currentPage) {
-      case 'chat': return <Chat />
-      case 'market': return <MarketDashboard />
-      case 'stock-detail': return <StockDetail />
-      case 'portfolio': return <Portfolio />
-      case 'backtester': return <Backtester />
-      case 'benchmark': return <Benchmark />
-      case 'agents': return <AgentCreator />
-      case 'news': return <NewsWeb />
-      case 'options': return <OptionsLab />
-      case 'alerts': return <Alerts />
-      case 'history': return <History />
-      case 'settings': return <Settings />
-      case 'support': return <Support />
-      default: return <Chat />
-    }
+  const pageElements = {
+    chat: <Chat />,
+    market: <MarketDashboard />,
+    'stock-detail': <StockDetail />,
+    portfolio: <Portfolio />,
+    backtester: <Backtester />,
+    benchmark: <Benchmark />,
+    agents: <AgentCreator />,
+    news: <NewsWeb />,
+    options: <OptionsLab />,
+    alerts: <Alerts />,
+    history: <History />,
+    settings: <Settings />,
+    support: <Support />,
   }
+  const activePage = currentPage in pageElements ? currentPage : 'chat'
 
   return (
     <div className="flex h-screen overflow-hidden bg-black text-ivory">
@@ -118,7 +124,13 @@ function App() {
         <main className="relative flex-1 overflow-y-auto" aria-label="Content">
           <div className="px-4 pb-24 pt-4 md:px-6 md:pb-8 md:pt-5">
             <Suspense fallback={<LoadingSpinner />}>
-              {renderPage()}
+              {Object.entries(pageElements)
+                .filter(([id]) => visitedPages.has(id))
+                .map(([id, el]) => (
+                  <div key={id} className={id === activePage ? undefined : 'hidden'}>
+                    {el}
+                  </div>
+                ))}
             </Suspense>
           </div>
         </main>

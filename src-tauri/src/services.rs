@@ -862,16 +862,54 @@ pub(crate) async fn benchmark_run_question(state: State<'_, crate::DbState>, pay
     let question = ps(&payload, "question");
     let provider = ps(&payload, "provider");
     let model = ps(&payload, "model");
-    let messages = vec![
-        json!({"role": "system", "content": "You are a finance expert being evaluated on a rigorous benchmark. Answer with structured steps: state the formula/method, show each calculation step, then give the final numeric answer clearly (with units) on its own line. Be direct and factual; do not hedge with generic disclaimers. If the question has multiple parts, answer every part."}),
-        json!({"role": "user", "content": question}),
-    ];
     let (pid, mdl, base, key, cands) = { let conn = lock_conn(&state)?; let r = llm::resolve_provider(&conn, Some(&provider), Some(&model)); let c = llm::provider_models(&conn, &r.0); (r.0, r.1, r.2, r.3, c) };
-    let res = llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, messages, 0.3, 2048).await;
-    match res {
-        Ok((answer, _, _)) => Ok(json!({"answer": answer, "error": Value::Null})),
-        Err(e) => Ok(json!({"answer": "", "error": e})),
+    // Strip reasoning blocks some models inline in the content, so scoring
+    // only ever sees the visible answer (reasoning numbers must not count).
+    let clean_answer = |a: &str| -> String {
+        let mut s = a.to_string();
+        for tag in ["think", "thinking", "thought", "reasoning"] {
+            let open = format!("<{}", tag);
+            let close = format!("</{}>", tag);
+            loop {
+                let lower = s.to_lowercase();
+                if let Some(start) = lower.find(&open) {
+                    if let Some(end_rel) = lower[start..].find(&close) {
+                        let end = start + end_rel + close.len();
+                        s.replace_range(start..end, "");
+                        continue;
+                    }
+                }
+                break;
+            }
+        }
+        s.trim().to_string()
+    };
+    // Up to two attempts: reasoning-heavy models sometimes return empty
+    // content (tokens spent thinking), and transient provider errors are
+    // common. The retry asks explicitly for a direct visible answer.
+    let mut last_err = String::new();
+    for attempt in 0..2 {
+        let user_content = if attempt == 0 {
+            question.clone()
+        } else {
+            format!("{}\n\nAnswer directly: show brief steps, then give the final numeric answer clearly on its own line. Do not leave the answer empty.", question)
+        };
+        let messages = vec![
+            json!({"role": "system", "content": "You are a finance expert being evaluated on a rigorous benchmark. Answer with structured steps: state the formula/method, show each calculation step, then give the final numeric answer clearly (with units) on its own line. Be direct and factual; do not hedge with generic disclaimers. If the question has multiple parts, answer every part."}),
+            json!({"role": "user", "content": user_content}),
+        ];
+        match llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, messages, 0.3, 4096).await {
+            Ok((answer, _, _)) => {
+                let cleaned = clean_answer(&answer);
+                if !cleaned.is_empty() {
+                    return Ok(json!({"answer": cleaned, "error": Value::Null}));
+                }
+                last_err = "Model returned an empty answer".to_string();
+            }
+            Err(e) => { last_err = e; }
+        }
     }
+    Ok(json!({"answer": "", "error": last_err}))
 }
 
 // ---------------------------------------------------------------------------

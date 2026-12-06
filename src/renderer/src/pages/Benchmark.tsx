@@ -24,6 +24,7 @@ interface RunResult {
   difficulty: string
   answer: string
   answered: boolean
+  error?: string
   details: { description: string; earned: number; possible: number }[]
 }
 
@@ -37,6 +38,18 @@ interface BenchmarkState {
 
 function scoreAnswer(answer: string, question: Question): { score: number; maxScore: number; correct: boolean; details: any[] } {
   const lower = answer.toLowerCase()
+  // Rubric values may be a single phrase or a list of alternatives (any one
+  // match passes). Very short tokens (ai, pit) must match as whole words,
+  // otherwise they false-pass inside words like said/capital.
+  const padded = ' ' + lower.replace(/[^a-z0-9]+/g, ' ') + ' '
+  const matchesText = (value: unknown): boolean => {
+    const vals = Array.isArray(value) ? value : [value]
+    return vals.some((v) => {
+      const s = String(v)
+      if (/^[a-z0-9]{1,3}$/i.test(s)) return padded.includes(' ' + s.toLowerCase() + ' ')
+      return lower.includes(s.toLowerCase())
+    })
+  }
   const details: any[] = []
   let totalScore = 0
 
@@ -44,10 +57,10 @@ function scoreAnswer(answer: string, question: Question): { score: number; maxSc
     let earned = 0
     switch (rule.type) {
       case 'must_contain':
-        if (lower.includes((rule.value as string).toLowerCase())) earned = rule.points
+        if (matchesText(rule.value)) earned = rule.points
         break
       case 'must_not_contain':
-        if (!lower.includes((rule.value as string).toLowerCase())) earned = rule.points
+        if (!matchesText(rule.value)) earned = rule.points
         break
       case 'must_calculate': {
         const val = rule.value as string
@@ -85,7 +98,7 @@ function scoreAnswer(answer: string, question: Question): { score: number; maxSc
         break
       }
       case 'must_reason':
-        if (lower.includes((rule.value as string).toLowerCase())) earned = rule.points
+        if (matchesText(rule.value)) earned = rule.points
         break
       case 'min_length':
         if (answer.length >= (rule.value as number)) earned = rule.points
@@ -154,32 +167,57 @@ export default function Benchmark() {
     setShowResults(true)
   }
 
+  const askQuestion = async (q: Question): Promise<RunResult> => {
+    const start = Date.now()
+    let answer = ''
+    let errorText = ''
+    try {
+      const response = await window.api.runBenchmarkQuestion(q.question, selectedProvider, effectiveModel)
+      answer = response?.answer || ''
+      errorText = response?.error ? String(response.error) : ''
+    } catch (e: any) {
+      errorText = e?.message || 'Request failed'
+    }
+    const responseTimeMs = Date.now() - start
+    const { score, maxScore, correct, details } = scoreAnswer(answer, q)
+    return { questionId: q.id, correct, score, maxScore, responseTimeMs, category: q.category, difficulty: q.difficulty, answer, answered: answer.trim().length > 0, error: errorText || undefined, details }
+  }
+
   const runBenchmark = async () => {
     if (filteredQuestions.length === 0 || !selectedProvider) return
     setState({ running: true, progress: 0, currentQuestion: '', currentIndex: 0, results: [] })
     setShowResults(false)
-
     const results: RunResult[] = []
     for (let i = 0; i < filteredQuestions.length; i++) {
       const q = filteredQuestions[i]
       setState(prev => ({ ...prev, progress: (i / filteredQuestions.length) * 100, currentQuestion: q.question, currentIndex: i }))
-
-      const start = Date.now()
-      let answer = ''
-      try {
-        const response = await window.api.runBenchmarkQuestion(q.question, selectedProvider, effectiveModel)
-        answer = response?.answer || response?.error || ''
-      } catch { answer = '' }
-      const responseTimeMs = Date.now() - start
-
-      const { score, maxScore, correct, details } = scoreAnswer(answer, q)
-      results.push({ questionId: q.id, correct, score, maxScore, responseTimeMs, category: q.category, difficulty: q.difficulty, answer, answered: answer.trim().length > 0, details })
+      results.push(await askQuestion(q))
     }
-
     const run = await window.api.saveBenchmarkRun(effectiveModel, selectedProvider, results)
     setLastRunResult({ ...run, results, modelName: effectiveModel, provider: selectedProvider })
     setShowResults(true)
     setState({ running: false, progress: 100, currentQuestion: '', currentIndex: filteredQuestions.length, results })
+    window.api?.getBenchmarkRuns().then(r => setRuns(r || []))
+  }
+
+  const retryFailed = async () => {
+    if (!lastRunResult?.results?.length || state.running) return
+    const results = [...lastRunResult.results]
+    const failed = results.map((r, i) => ({ r, i })).filter(x => !x.r.answered)
+    if (!failed.length) return
+    setState(prev => ({ ...prev, running: true, progress: 0, currentIndex: 0 }))
+    for (let k = 0; k < failed.length; k++) {
+      const idx = failed[k].i
+      const q = questions.find(x => x.id === results[idx].questionId)
+      if (!q) continue
+      setState(prev => ({ ...prev, progress: (k / failed.length) * 100, currentQuestion: q.question, currentIndex: k }))
+      results[idx] = await askQuestion(q)
+    }
+    const modelName = effectiveModel || lastRunResult.modelName
+    const provider = lastRunResult.provider || selectedProvider
+    const run = await window.api.saveBenchmarkRun(modelName, provider, results)
+    setLastRunResult({ ...run, results, modelName, provider })
+    setState({ running: false, progress: 100, currentQuestion: '', currentIndex: failed.length, results })
     window.api?.getBenchmarkRuns().then(r => setRuns(r || []))
   }
 
@@ -384,6 +422,13 @@ export default function Benchmark() {
             </div>
           )}
 
+          {lastRunResult.results.some((r: RunResult) => !r.answered) && (
+            <div className="bg-slate border border-loss/30 rounded-lg p-4 flex items-center justify-between gap-3 flex-wrap">
+              <p className="text-[12px] text-fog font-body">{lastRunResult.results.filter((r: RunResult) => !r.answered).length} question(s) got no response from the model. Retrying asks only those again and saves a fresh scored run.</p>
+              <button onClick={retryFailed} disabled={state.running} className="btn-brass px-4 py-2 text-[12px] font-body disabled:opacity-40">{state.running ? 'Retrying…' : 'Retry failed questions'}</button>
+            </div>
+          )}
+
           {/* Question Details */}
           <div className="bg-slate border border-hairline rounded-lg p-5">
             <h3 className="text-[14px] font-semibold text-ivory font-body mb-4">Question Details</h3>
@@ -399,7 +444,7 @@ export default function Benchmark() {
                   <div key={i} className={`p-4 rounded-lg border ${pct >= 70 ? 'border-gain/30 bg-gain/[0.03]' : pct >= 40 ? 'border-brass/30 bg-brass/[0.03]' : 'border-loss/30 bg-loss/[0.03]'}`}>
                     <div className="flex items-center justify-between mb-2">
                       <div className="flex items-center gap-2">
-                        <span className={`text-[11px] font-mono font-medium px-2 py-0.5 rounded ${r.difficulty === 'L2' ? 'bg-brass/20 text-brass' : r.difficulty === 'L1' ? 'bg-fog/20 text-fog' : 'bg-ash/20 text-ash'}`}>{r.difficulty}</span>
+                        <span className={`text-[11px] font-mono font-medium px-2 py-0.5 rounded ${r.difficulty === 'L3' ? 'bg-brass/20 text-brass' : r.difficulty === 'L2' ? 'bg-gain/20 text-gain' : r.difficulty === 'L1' ? 'bg-fog/20 text-fog' : 'bg-ash/20 text-ash'}`}>{r.difficulty}</span>
                         <span className="text-[11px] text-ash font-body">{q?.category} → {q?.subcategory}</span>
                       </div>
                       <div className="flex items-center gap-3">
@@ -422,11 +467,11 @@ export default function Benchmark() {
 
                     <div className="mt-2 flex items-center gap-2">
                       <span className={`text-[10px] font-mono font-medium px-2 py-0.5 rounded ${answered ? 'bg-gain/20 text-gain' : 'bg-loss/20 text-loss'}`}>
-                        {answered ? 'AI answered' : 'No response'}
+                        {answered ? 'AI answered' : r.error ? 'No response — ' + r.error.slice(0, 90) : 'No response'}
                       </span>
                       <details className="flex-1">
                         <summary className="text-[11px] text-ash font-body cursor-pointer hover:text-ivory transition-colors">Show AI answer</summary>
-                        {answered ? (<div className="mt-1"><RenderMessage content={r.answer} /></div>) : (<p className="text-[12px] text-fog font-body mt-1 whitespace-pre-wrap break-words">The model returned no answer for this question. Check that the selected provider has a valid API key configured.</p>)}
+                        {answered ? (<div className="mt-1"><RenderMessage content={r.answer} /></div>) : (<p className="text-[12px] text-fog font-body mt-1 whitespace-pre-wrap break-words">{r.error ? 'The model returned no answer. Error: ' + r.error + '  Use Retry failed questions above to ask again.' : 'The model returned no answer for this question. Use Retry failed questions above, or check that the selected provider has a valid API key configured.'}</p>)}
                       </details>
                     </div>
                   </div>

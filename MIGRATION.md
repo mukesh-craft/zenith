@@ -258,3 +258,36 @@ untrusted web/social content, and local data exposure — not network DDoS.
   normalizes legacy names on load. The test button saves + activates
   the edited agent first (agent_run executes the active agent), then
   streams thinking, tool activity, and the reply live in a test panel.
+
+## Benchmark audit fixes, keep-alive navigation, Options Lab search/expiry (2026-12-06)
+
+- Benchmark dataset audit: several legacy questions had wrong expected
+  values or unanswerable parts, now corrected with verified math:
+  #1 terminal value $11,189M / EV $10,047M (was 1500/2000), #5 95% VaR
+  $246,750 (was one-sigma $150k), #4 WACC 9.9%, #17 price change +2.0%
+  (was 4.5%), #35 full-year margin 16.7% (was 18.1%), #9 delta numeric
+  0.32, #12 gained the missing peer multiple (10x -> $200M synergies),
+  #20 gained a share count (STCG tax Rs 10,000, LTCG below exemption),
+  #14 FCF rewritten self-contained (EBIT $150M, UFCF $45M, FCFE $41M
+  with interest/net-borrowing now given).
+- Benchmark scoring parity (page TS + Rig tool Rust): rubric values may
+  be alternative-phrase lists; short tokens (ai, pit) match whole words
+  only; per-rule tolerance; crore/lakh/million/billion/k unit scaling;
+  Rust details now include the passed flag the UI reads.
+- Benchmark backend: empty replies (reasoning-only models) and transient
+  provider errors get one direct-answer retry; reasoning tags stripped
+  before scoring; 4096-token budget. Errors are stored separately and
+  never scored as answers; the page shows the real error per question
+  and offers Retry failed questions (re-asks only unanswered ones).
+- Navigation keep-alive: App mounts each page on first visit and keeps
+  it mounted (CSS-hidden) afterwards, so in-flight benchmark runs,
+  backtests, chain loads, and chat streams survive page switches with
+  their state intact.
+- Options Lab: symbol box is now a company-name search (Yahoo search +
+  AI resolver fallback, same as Market) with a suggestion dropdown.
+  Backend resolves the requested expiry date to Yahoo's exact expiry
+  timestamp (learns the expiry list first, refetches that exact date)
+  instead of querying with midnight UTC, and the synthetic fallback
+  honors any requested date. The page preserves the previous chain and
+  expiry list across transient errors, and color-scheme: dark is set
+  globally so native selects render readable on the black theme.
