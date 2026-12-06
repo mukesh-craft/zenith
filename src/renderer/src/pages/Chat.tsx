@@ -306,6 +306,9 @@ export default function Chat() {
   const [uploading, setUploading] = useState(false)
   const [analysisMode, setAnalysisMode] = useState<'expert' | 'novice'>('expert')
   const [browserOpen, setBrowserOpen] = useState(false)
+  const [effort, setEffort] = useState('medium')
+  const [effortOpen, setEffortOpen] = useState(false)
+  useEffect(() => { window.api?.getSetting?.('reasoningEffort').then((v: any) => { if (v) setEffort(String(v)) }).catch(() => {}) }, [])
   const [showModelMenu, setShowModelMenu] = useState(false)
   const [slashIndex, setSlashIndex] = useState(0)
   const [showProviderMenu, setShowProviderMenu] = useState(false)
@@ -543,6 +546,18 @@ export default function Chat() {
   }, [slashQuery, activeProvider])
 
   useEffect(() => { setSlashIndex(0) }, [slashQuery])
+  const EFFORT_TIERS = [
+    { id: 'low', label: 'Low' },
+    { id: 'medium', label: 'Medium' },
+    { id: 'high', label: 'High' },
+    { id: 'deep', label: 'Deep' },
+  ]
+  const effortIdx = Math.max(0, EFFORT_TIERS.findIndex(t => t.id === effort))
+  const effortTier = EFFORT_TIERS[effortIdx] || EFFORT_TIERS[1]
+  const pickEffort = (tier: string) => {
+    setEffort(tier)
+    window.api?.setSetting?.('reasoningEffort', tier).catch(() => {})
+  }
   const modelLabel = selectedModel || activeProvider?.models?.[0] || selectedProviderId || 'Model'
 
   const phaseInfo = agentPhase ? (PHASE_LABELS[agentPhase] || PHASE_LABELS.thinking) : null
@@ -692,6 +707,52 @@ export default function Chat() {
                       )}
                     </div>
                     <div className="flex-1" />
+                    <div className="relative shrink-0">
+                      <button type="button" onClick={() => setEffortOpen(!effortOpen)} aria-haspopup="dialog" aria-expanded={effortOpen} title="Reasoning effort" className="flex items-center gap-1.5 h-[32px] px-3 rounded-full bg-white/[0.08] hover:bg-white/[0.14] text-[12px] text-fog hover:text-ivory transition-colors">
+                        <span className="text-ivory font-medium max-w-[110px] truncate">{modelLabel}</span>
+                        <span>{effortTier.label}</span>
+                        <span className="material-symbols-outlined text-[14px]" aria-hidden="true">expand_more</span>
+                      </button>
+                      {effortOpen && (
+                        <div className="fixed inset-0 z-40" onClick={() => setEffortOpen(false)} />
+                      )}
+                      {effortOpen && (
+                        <div className="absolute bottom-full right-0 mb-2 w-[300px] rounded-[18px] bg-[#1d1d1f]/95 backdrop-blur border border-white/[0.12] shadow-2xl p-4 z-50" role="dialog" aria-label="Reasoning effort">
+                          <div className="text-center">
+                            <div className="text-[15px] font-medium text-[#409cff] leading-tight">{effortTier.label}</div>
+                            <div className="text-[12px] text-fog leading-tight mt-0.5 truncate">{modelLabel} ›</div>
+                          </div>
+                          <div
+                            className="relative h-[30px] mt-3 rounded-full bg-white/[0.10] cursor-pointer touch-none"
+                            onPointerDown={(e) => {
+                              const el = e.currentTarget
+                              el.setPointerCapture(e.pointerId)
+                              const pick = (clientX: number) => {
+                                const r = el.getBoundingClientRect()
+                                const ratio = Math.min(1, Math.max(0, (clientX - r.left) / r.width))
+                                const idx = Math.min(3, Math.max(0, Math.round(((ratio * 100) - 8) / 28)))
+                                pickEffort(EFFORT_TIERS[idx].id)
+                              }
+                              pick(e.clientX)
+                              const move = (ev: PointerEvent) => pick(ev.clientX)
+                              const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up) }
+                              window.addEventListener('pointermove', move)
+                              window.addEventListener('pointerup', up)
+                            }}
+                          >
+                            {EFFORT_TIERS.map((t, i) => (
+                              <span key={t.id} className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-[5px] w-[5px] rounded-full bg-white/40 pointer-events-none" style={{ left: (8 + i * 28) + '%' }} />
+                            ))}
+                            <span className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-[24px] w-[24px] rounded-full bg-white shadow-md pointer-events-none" style={{ left: (8 + effortIdx * 28) + '%' }} />
+                          </div>
+                          <div className="flex justify-between text-[10px] text-ash mt-1 px-1">
+                            {EFFORT_TIERS.map((t) => (
+                              <span key={t.id}>{t.label}</span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
                     <div className="mac-segmented shrink-0" role="group" aria-label="Analysis mode">
                       <button type="button" onClick={() => setAnalysisMode('novice')} aria-pressed={analysisMode === 'novice'} className="flex items-center gap-1 px-2.5 text-[12px]">
                         <span className="material-symbols-outlined text-[14px]" aria-hidden="true">school</span>

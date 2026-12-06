@@ -17,12 +17,7 @@ const PAGE_TITLES: Record<string, string> = {
   support: 'Support',
 }
 
-const EFFORT_TIERS = [
-  { id: 'low', label: 'Low', title: 'Low effort — minimal thinking, fastest answers' },
-  { id: 'medium', label: 'Medium', title: 'Medium effort — balanced thinking' },
-  { id: 'high', label: 'High', title: 'High effort — deeper thinking plus one self-verification pass' },
-  { id: 'deep', label: 'Deep', title: 'Deep effort — maximum thinking plus two self-verification passes' },
-]
+// Effort picker lives in the chat composer (slider pill), not the TopBar.
 
 // Unified toolbar (HIG): sidebar toggle, view title, search field, actions,
 // account menu. Vibrancy material, 52pt height, standard controls.
@@ -35,32 +30,24 @@ export default function TopBar() {
   const setSidebarOpen = useChatStore((s) => s.setSidebarOpen)
   const [showMenu, setShowMenu] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
-  const [effort, setEffort] = useState('medium')
   const [browserOpen, setBrowserOpen] = useState(false)
   const [localOnly, setLocalOnly] = useState(false)
 
   useEffect(() => {
-    window.api?.getSetting?.('reasoningEffort').then((v: any) => { if (v) setEffort(String(v)) }).catch(() => {})
     window.api?.getSetting?.('localOnlyMode').then((v: any) => setLocalOnly(v === 'true' || v === '1')).catch(() => {})
   }, [])
 
-  const pickEffort = (tier: string) => {
-    setEffort(tier)
-    window.api?.setSetting?.('reasoningEffort', tier).catch(() => {})
-  }
-
   const toggleBrowser = () => {
-    if (browserOpen) { window.api?.closeBrowser?.().catch(() => {}); setBrowserOpen(false) }
-    else { window.api?.openBrowser?.('https://duckduckgo.com/').catch(() => {}); setBrowserOpen(true) }
+    window.dispatchEvent(new CustomEvent('zenith:toggle-browser-panel'))
   }
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey && e.shiftKey && e.key.toLowerCase() === 'b') { e.preventDefault(); toggleBrowser() }
-    }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [browserOpen])
+    const onState = (e: Event) => setBrowserOpen(!!(e as CustomEvent).detail?.open)
+    window.addEventListener('zenith:browser-panel-state', onState as EventListener)
+    return () => window.removeEventListener('zenith:browser-panel-state', onState as EventListener)
+  }, [])
+
+  // ⌘⇧B shortcut is owned by App (panel state lives there).
 
   useEffect(() => {
     if (!showMenu) return
@@ -121,14 +108,6 @@ export default function TopBar() {
           Local only
         </span>
       )}
-
-      <div className="mac-segmented hidden md:inline-flex shrink-0" role="group" aria-label="Reasoning effort">
-        {EFFORT_TIERS.map((t) => (
-          <button key={t.id} type="button" data-selected={effort === t.id} aria-pressed={effort === t.id} title={t.title} onClick={() => pickEffort(t.id)}>
-            {t.label}
-          </button>
-        ))}
-      </div>
 
       <button
         onClick={toggleBrowser}

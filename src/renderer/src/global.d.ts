@@ -59,6 +59,11 @@ interface Api {
   getVersion: () => Promise<string>
   openBrowser: (url?: string) => Promise<boolean>
   closeBrowser: () => Promise<boolean>
+  browserPanelOpen: (payload: any) => Promise<any>
+  browserPanelSetRect: (payload: any) => Promise<any>
+  browserPanelHide: () => Promise<any>
+  browserPanelNavigate: (url: string) => Promise<any>
+  browserPanelClose: () => Promise<any>
 
   // Auth
   register: (username: string, password: string, displayName: string) => Promise<{ user?: any; error?: string }>

@@ -1007,6 +1007,76 @@ fn browser_close(app: tauri::AppHandle) -> Result<bool, String> {
     Ok(true)
 }
 
+// --- Right-side browser panel (child webview in the main window) ---
+// The user-facing browser lives as a resizable sidebar panel docked to the
+// right edge of the main window (drag handle in the frontend); the agent's
+// browser_* tools keep using the standalone window above.
+
+fn panel_rect(payload: &Option<Value>) -> (f64, f64, f64, f64) {
+    let get = |k: &str, d: f64| payload.as_ref().and_then(|p| p.get(k)).and_then(|v| v.as_f64()).unwrap_or(d);
+    (get("x", 640.0), get("y", 52.0), get("width", 560.0), get("height", 700.0))
+}
+
+#[tauri::command]
+fn browser_panel_open(app: tauri::AppHandle, payload: Option<Value>) -> Result<bool, String> {
+    let url_text = payload_str(&payload, "url").unwrap_or_default();
+    let target = if url_text.starts_with("https://") || url_text.starts_with("http://") { url_text } else if url_text.trim().is_empty() { "https://duckduckgo.com/".to_string() } else { format!("https://{}", url_text.trim()) };
+    let (x, y, w, h) = panel_rect(&payload);
+    if let Some(wv) = app.get_webview("browser-panel") {
+        let _ = wv.set_position(tauri::LogicalPosition::new(x, y));
+        let _ = wv.set_size(tauri::LogicalSize::new(w, h));
+        let _ = wv.show();
+        if let Ok(js) = serde_json::to_string(&target) {
+            let _ = wv.eval(&format!("window.location.href = {};", js));
+        }
+        return Ok(true);
+    }
+    let window = app.get_webview_window("main").or_else(|| app.webview_windows().into_values().next()).ok_or("main window not found")?;
+    let parsed = tauri::Url::parse(&target).map_err(|e| e.to_string())?;
+    let host_webview = std::convert::AsRef::<tauri::Webview>::as_ref(&window);
+    let builder = tauri::webview::WebviewBuilder::new("browser-panel", tauri::WebviewUrl::External(parsed));
+    host_webview.window().add_child(builder, tauri::LogicalPosition::new(x, y), tauri::LogicalSize::new(w, h)).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn browser_panel_set_rect(app: tauri::AppHandle, payload: Option<Value>) -> Result<bool, String> {
+    if let Some(wv) = app.get_webview("browser-panel") {
+        let (x, y, w, h) = panel_rect(&payload);
+        let _ = wv.set_position(tauri::LogicalPosition::new(x, y));
+        let _ = wv.set_size(tauri::LogicalSize::new(w, h));
+        let _ = wv.show();
+    }
+    Ok(true)
+}
+
+#[tauri::command]
+fn browser_panel_hide(app: tauri::AppHandle) -> Result<bool, String> {
+    if let Some(wv) = app.get_webview("browser-panel") { let _ = wv.hide(); }
+    Ok(true)
+}
+
+#[tauri::command]
+fn browser_panel_navigate(app: tauri::AppHandle, payload: Option<Value>) -> Result<bool, String> {
+    let url_text = payload_str(&payload, "url").unwrap_or_default();
+    if let Some(wv) = app.get_webview("browser-panel") {
+        if url_text == "__reload__" {
+            let _ = wv.eval("window.location.reload();");
+        } else {
+            let target = if url_text.starts_with("https://") || url_text.starts_with("http://") { url_text } else { format!("https://{}", url_text.trim()) };
+            if let Ok(js) = serde_json::to_string(&target) {
+                let _ = wv.eval(&format!("window.location.href = {};", js));
+            }
+        }
+    }
+    Ok(true)
+}
+
+#[tauri::command]
+fn browser_panel_close(app: tauri::AppHandle) -> Result<bool, String> {
+    if let Some(wv) = app.get_webview("browser-panel") { let _ = wv.close(); }
+    Ok(true)
+}
 pub(crate) struct ConfirmState(pub std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<bool>>>);
 
 #[tauri::command]
@@ -1090,6 +1160,11 @@ pub fn run() {
             app_get_version,
             browser_open,
             browser_close,
+            browser_panel_open,
+            browser_panel_set_rect,
+            browser_panel_hide,
+            browser_panel_navigate,
+            browser_panel_close,
             agent_confirm_response,
             settings_get_providers,
             settings_save_key,

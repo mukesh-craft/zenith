@@ -101,6 +101,11 @@ const api: Api = {
   getVersion: () => call('app_get_version'),
   openBrowser: (url?: string) => call('browser_open', { url: url || 'https://duckduckgo.com/' }),
   closeBrowser: () => call('browser_close'),
+  browserPanelOpen: (payload: any) => call('browser_panel_open', payload),
+  browserPanelSetRect: (payload: any) => call('browser_panel_set_rect', payload),
+  browserPanelHide: () => call('browser_panel_hide'),
+  browserPanelNavigate: (url: string) => call('browser_panel_navigate', { url }),
+  browserPanelClose: () => call('browser_panel_close'),
 
   // Auth
   register: (username, password, displayName) =>

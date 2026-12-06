@@ -911,6 +911,40 @@ impl Tool for MarketChartTool {
 }
 
 #[derive(Clone)]
+#[derive(Debug, PartialEq, Eq)]
+enum SearchGate { Allowed, Duplicate, Budget }
+
+fn search_jaccard(a: &[String], b: &std::collections::HashSet<&str>) -> f64 {
+    if a.is_empty() || b.is_empty() { return 0.0; }
+    let set_a: std::collections::HashSet<&str> = a.iter().map(|s| s.as_str()).collect();
+    let inter = set_a.intersection(b).count() as f64;
+    let union = set_a.union(b).count() as f64;
+    if union == 0.0 { 0.0 } else { inter / union }
+}
+
+/// Gate a web search by normalized-token similarity to earlier searches in
+/// this run (near-duplicates in different wording count as duplicates) and
+/// a soft per-run budget of 5 searches, so one question cannot fireworks
+/// into a dozen overlapping queries before synthesizing.
+fn register_search(attempts: &Attempts, toks: &[String]) -> SearchGate {
+    match attempts.lock() {
+        Ok(mut g) => {
+            let mut search_count = 0usize;
+            for prev in g.iter() {
+                let Some(prev_toks) = prev.strip_prefix("search:") else { continue; };
+                search_count += 1;
+                let prev_set: std::collections::HashSet<&str> = prev_toks.split(' ').filter(|s| !s.is_empty()).collect();
+                if search_jaccard(toks, &prev_set) >= 0.6 {
+                    return SearchGate::Duplicate;
+                }
+            }
+            if search_count >= 5 { return SearchGate::Budget; }
+            g.insert(format!("search:{}", toks.join(" ")));
+            SearchGate::Allowed
+        }
+        Err(_) => SearchGate::Allowed,
+    }
+}
 pub(crate) struct WebSearchTool { sources: Sources, attempts: Attempts }
 impl Tool for WebSearchTool {
     const NAME: &'static str = "web_search";
@@ -933,12 +967,20 @@ impl Tool for WebSearchTool {
             .collect();
         toks.sort();
         toks.dedup();
-        let sig = format!("search:{}", toks.join(" "));
-        if already_attempted(&self.attempts, &sig) {
-            return Ok(wrap_untrusted(
-                "web_search",
-                json!({"error": "duplicate search already done this run; use the earlier results instead of searching again"}).to_string(),
-            ));
+        match register_search(&self.attempts, &toks) {
+            SearchGate::Duplicate => {
+                return Ok(wrap_untrusted(
+                    "web_search",
+                    json!({"error": "duplicate or near-duplicate search already done this run; use the earlier results instead of searching again"}).to_string(),
+                ));
+            }
+            SearchGate::Budget => {
+                return Ok(wrap_untrusted(
+                    "web_search",
+                    json!({"error": "search budget for this run reached (5 searches); synthesize the answer from the results already found"}).to_string(),
+                ));
+            }
+            SearchGate::Allowed => {}
         }
         Ok(wrap_untrusted("web_search", tool_web_search(&args.query, &self.sources).await.to_string()))
     }
@@ -1796,5 +1838,32 @@ mod tests_local_only_e2e {
         assert!(!crate::llm::local_only_active());
         assert!(dbg.1, "Yahoo fetch must be disabled in Local-Only mode");
         assert!(dbg.0.chars().any(|c| c.is_ascii_digit()) && dbg.0.trim().len() >= 3, "local-only Rig reply must carry a numeric answer: {}", &dbg.0[..dbg.0.len().min(300)]);
+    }
+}
+
+#[cfg(test)]
+mod tests_search_gate {
+    use super::*;
+
+    fn toks(words: &[&str]) -> Vec<String> { words.iter().map(|s| s.to_string()).collect() }
+
+    #[test]
+    fn near_duplicate_queries_are_gated() {
+        let attempts = new_attempts();
+        assert_eq!(register_search(&attempts, &toks(&["openai", "trillion", "valuation", "sam", "altman"])), SearchGate::Allowed);
+        // Same intent, reworded subset: Jaccard 3/5 = 0.6 -> duplicate.
+        assert_eq!(register_search(&attempts, &toks(&["openai", "trillion", "valuation"])), SearchGate::Duplicate);
+        // Genuinely different angle stays allowed.
+        assert_eq!(register_search(&attempts, &toks(&["openai", "cfo", "filing", "timeline"])), SearchGate::Allowed);
+    }
+
+    #[test]
+    fn search_budget_caps_the_run() {
+        let attempts = new_attempts();
+        for i in 0..5 {
+            let t = toks(&[&format!("topic{}", i), "finance"]);
+            assert_eq!(register_search(&attempts, &t), SearchGate::Allowed, "search {}", i);
+        }
+        assert_eq!(register_search(&attempts, &toks(&["extra", "finance"])), SearchGate::Budget);
     }
 }

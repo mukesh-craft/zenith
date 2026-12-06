@@ -596,3 +596,25 @@ cargo test: 29 passed + 5 ignored (all 5 real-Ollama tests pass,
 serialized). Note: local-only e2e reply-length assertion relaxed to
 digit-bearing content - the 0.5B local model legitimately answers
 tersely (e.g. a bare figure), which is a valid numeric reply.
+
+## Right-side browser panel + composer effort slider (2026-12-06)
+
+- Browser is now a resizable right sidebar inside the main window
+  (child webview via Window::add_child, tauri unstable feature):
+  52px tab/address header matching the TopBar, draggable left edge
+  (320px..75% of window), rect synced to the native child on open/
+  resize/drag, hide/show preserves page state. Toggled from the
+  TopBar browser button or Cmd+Shift+B (App owns shortcut + state,
+  TopBar mirrors pressed state via window events). The standalone
+  Zenith Browser window remains for agent browser_* tools, and the
+  panel header has an open-in-standalone-window button.
+- Effort chooser moved out of the TopBar into the chat composer as a
+  Codex-style pill (<model> <tier>) opening a slider popover: blue
+  tier name, model subtitle, track with 4 stops and a white knob,
+  click/drag to select. Persists to the same reasoningEffort setting,
+  so backend tiers/verifier/budgets are unchanged.
+- Search discipline: web_search now gates by Jaccard similarity
+  (>= 0.6 near-duplicates blocked) plus a 5-search per-run budget, and
+  the chat system prompt caps searches/fetches per question with a
+  synthesize-once-supported rule - addressing duplicate-query spam
+  observed in long research answers. Unit-tested (gate + budget).
