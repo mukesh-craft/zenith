@@ -103,6 +103,18 @@ export default function Benchmark() {
     window.api?.getSetting('selectedModel').then(s => { if (s) setSelectedModel(s) })
   }, [])
 
+  // Refresh this provider's live model list (persisted by the backend).
+  useEffect(() => {
+    if (!selectedProvider) return
+    let cancelled = false
+    window.api?.getModels?.(selectedProvider).then((ms: any) => {
+      if (cancelled) return
+      const ids = (ms || []).map((m: any) => (typeof m === 'string' ? m : m.id)).filter(Boolean)
+      if (ids.length) setProviders(prev => prev.map(p => p.id === selectedProvider ? { ...p, models: ids } : p))
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [selectedProvider])
+
   const providerModels: string[] = providers.find((p: any) => p.id === selectedProvider)?.models || []
   const effectiveModel = providerModels.includes(selectedModel) ? selectedModel : (providerModels[0] || selectedModel)
 
@@ -217,10 +229,12 @@ export default function Benchmark() {
             </select>
           </div>
           <div>
-            <label className="text-[12px] text-ash font-body block mb-1">Model (from Settings)</label>
-            <div className="flex h-[38px] items-center truncate rounded border border-hairline bg-ink px-3 text-[13px] text-ivory font-body" title={effectiveModel || undefined}>
-              {effectiveModel || '—'}
-            </div>
+            <label className="text-[12px] text-ash font-body block mb-1">Model</label>
+            <select value={effectiveModel} onChange={e => { setSelectedModel(e.target.value); window.api?.setSetting('selectedModel', e.target.value).catch(() => {}) }} disabled={providerModels.length === 0} className="w-full bg-ink border border-hairline rounded px-3 py-2 text-[13px] text-ivory font-body disabled:opacity-50">
+              {providerModels.length === 0 ? (
+                <option value="">No models loaded — save this provider's API key in Settings</option>
+              ) : providerModels.map(m => (<option key={m} value={m}>{m}</option>))}
+            </select>
           </div>
           <div>
             <label className="text-[12px] text-ash font-body block mb-1">Difficulty</label>
@@ -231,7 +245,7 @@ export default function Benchmark() {
             </select>
           </div>
           <div className="flex items-end">
-            <button onClick={runBenchmark} disabled={state.running || !selectedProvider} className="btn-brass px-5 py-2 text-[13px] w-full disabled:opacity-40 disabled:cursor-not-allowed">
+            <button onClick={runBenchmark} disabled={state.running || !selectedProvider || !effectiveModel} className="btn-brass px-5 py-2 text-[13px] w-full disabled:opacity-40 disabled:cursor-not-allowed">
               {state.running ? `Running ${state.currentIndex + 1}/${filteredQuestions.length}...` : `Run Benchmark (${filteredQuestions.length} Q)`}
             </button>
           </div>

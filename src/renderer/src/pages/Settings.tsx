@@ -143,7 +143,7 @@ export default function Settings() {
             >
               <span className="text-[13px] font-medium text-ivory font-body block">{p.name}</span>
               <span className="text-[11px] text-ash font-body">
-                {p.models.length > 0 ? `${p.models.length} models` : p.id === 'custom' ? 'Any model' : 'Enter key'}
+                {p.models.length > 0 ? `${p.models.length} models` : p.hasKey ? 'Key saved — fetch models' : p.requiresApiKey ? 'Enter key' : 'No key needed'}
               </span>
             </button>
           ))}

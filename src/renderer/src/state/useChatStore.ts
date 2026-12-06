@@ -55,6 +55,7 @@ export interface ProviderConfig {
   apiKey: string
   models: string[]
   requiresApiKey: boolean
+  hasKey?: boolean
 }
 
 export interface User {
@@ -119,12 +120,13 @@ interface ChatState {
   setSelectedStock: (stock: { symbol: string; name: string; assetType?: 'stock' | 'index' | 'crypto' | 'currency' } | null) => void
 }
 
-const DEFAULT_PROVIDERS: ProviderConfig[] = Object.entries(PROVIDER_MODELS).filter(([id]) => id !== 'nim').map(([id, models]) => ({
+const DEFAULT_PROVIDERS: ProviderConfig[] = Object.entries(PROVIDER_MODELS).filter(([id]) => id !== 'nim').map(([id]) => ({
   id,
   name: PROVIDER_NAMES[id],
   baseUrl: PROVIDER_BASE_URLS[id],
   apiKey: '',
-  models,
+  // No seeded models: lists come only from the live /models fetch per key.
+  models: [],
   requiresApiKey: id !== 'ollama' && id !== 'lmstudio',
 }))
 
@@ -414,7 +416,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         window.api.getProviders(),
         new Promise<any[]>((_, r) => setTimeout(() => r(new Error('t')), 5000))
       ])
-      set({ customProviders: providers.map((p: any) => ({ id: p.id, name: p.name, baseUrl: p.base_url, apiKey: '', models: p.models || [], requiresApiKey: p.requires_api_key })) })
+      set({ customProviders: providers.map((p: any) => ({ id: p.id, name: p.name, baseUrl: p.base_url, apiKey: '', models: p.models || [], requiresApiKey: p.requires_api_key, hasKey: p.has_key ?? p.hasKey ?? false })) })
     } catch (e) { console.error(e) }
   },
 

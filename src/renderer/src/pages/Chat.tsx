@@ -74,6 +74,10 @@ const TOOL_LABELS: Record<string, string> = {
   run_backtest: 'Backtest',
   analyze_backtest: 'Backtest analysis',
   run_strategy_loop: 'Strategy loop',
+  browser_navigate: 'Browser navigate',
+  browser_read: 'Browser read',
+  browser_click: 'Browser click',
+  browser_scroll: 'Browser scroll',
 }
 
 const TOOL_ICONS: Record<string, string> = {
@@ -101,6 +105,10 @@ const TOOL_ICONS: Record<string, string> = {
   run_backtest: 'science',
   analyze_backtest: 'analytics',
   run_strategy_loop: 'hub',
+  browser_navigate: 'public',
+  browser_read: 'web_asset',
+  browser_click: 'ads_click',
+  browser_scroll: 'swap_vert',
 }
 
 function fmtDuration(ms: number): string {
@@ -260,6 +268,7 @@ export default function Chat() {
     setSelectedProvider,
     setSelectedModel,
     loadProviders,
+    saveApiKeyAction,
     streamingReasoning,
     streamingToolCalls,
   } = useChatStore() as any
@@ -270,11 +279,17 @@ export default function Chat() {
   const [analysisMode, setAnalysisMode] = useState<'expert' | 'novice'>('expert')
   const [browserOpen, setBrowserOpen] = useState(false)
   const [showModelMenu, setShowModelMenu] = useState(false)
+  const [showProviderMenu, setShowProviderMenu] = useState(false)
+  const [keyEntryProvider, setKeyEntryProvider] = useState<any>(null)
+  const [keyInput, setKeyInput] = useState('')
+  const [keyBusy, setKeyBusy] = useState(false)
+  const [keyError, setKeyError] = useState('')
   const [liveModels, setLiveModels] = useState<string[]>([])
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const modelMenuRef = useRef<HTMLDivElement>(null)
+  const providerMenuRef = useRef<HTMLDivElement>(null)
   const scrollRaf = useRef<number | null>(null)
   const currentConvId = currentConversation?.id
 
@@ -303,18 +318,28 @@ export default function Chat() {
   }, [])
 
   useEffect(() => {
-    if (!showModelMenu) return
+    if (!showModelMenu && !showProviderMenu && !keyEntryProvider) return
     const onPointer = (e: MouseEvent) => {
-      if (modelMenuRef.current && !modelMenuRef.current.contains(e.target as Node)) setShowModelMenu(false)
+      const t = e.target as Node
+      if (modelMenuRef.current?.contains(t) || providerMenuRef.current?.contains(t)) return
+      setShowModelMenu(false)
+      setShowProviderMenu(false)
+      setKeyEntryProvider(null)
     }
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setShowModelMenu(false) }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowModelMenu(false)
+        setShowProviderMenu(false)
+        setKeyEntryProvider(null)
+      }
+    }
     document.addEventListener('mousedown', onPointer)
     document.addEventListener('keydown', onKey)
     return () => {
       document.removeEventListener('mousedown', onPointer)
       document.removeEventListener('keydown', onKey)
     }
-  }, [showModelMenu])
+  }, [showModelMenu, showProviderMenu, keyEntryProvider])
 
   useEffect(() => {
     if (!showModelMenu || !selectedProviderId) return
@@ -327,9 +352,57 @@ export default function Chat() {
     return () => { cancelled = true }
   }, [showModelMenu, selectedProviderId])
 
+  const chooseProvider = useCallback(async (p: any) => {
+    setSelectedProvider?.(p.id)
+    setLiveModels(p.models || [])
+    setInput('')
+    if (textareaRef.current) textareaRef.current.style.height = 'auto'
+    setShowProviderMenu(false)
+    if (p.requiresApiKey && !p.hasKey) {
+      setKeyEntryProvider(p)
+      setKeyInput('')
+      setKeyError('')
+    } else {
+      setShowModelMenu(true)
+    }
+  }, [setSelectedProvider])
+
+  const connectProviderKey = useCallback(async () => {
+    const prov = keyEntryProvider
+    if (!prov || !keyInput.trim() || keyBusy) return
+    setKeyBusy(true)
+    setKeyError('')
+    try {
+      const ok = await saveApiKeyAction?.(prov.id, keyInput.trim())
+      if (!ok) {
+        setKeyError('Could not save the API key.')
+        return
+      }
+      loadProviders?.()
+      let ids: string[] = []
+      try {
+        const ms = await window.api?.getModels?.(prov.id)
+        ids = (ms || []).map((m: any) => (typeof m === 'string' ? m : m.id)).filter(Boolean)
+      } catch {}
+      if (ids.length > 0) {
+        setLiveModels(ids)
+        setKeyInput('')
+        setKeyEntryProvider(null)
+        setShowModelMenu(true)
+      } else {
+        setKeyError('Key saved, but no models returned — check the key (you can also pick models in Settings).')
+      }
+    } finally {
+      setKeyBusy(false)
+    }
+  }, [keyEntryProvider, keyInput, keyBusy, saveApiKeyAction, loadProviders])
+
   const handleSubmit = useCallback(async (e?: React.FormEvent) => {
     if (e) e.preventDefault()
     if (!input.trim() || isStreaming) return
+    const trimmedCmd = input.trim().toLowerCase()
+    if (trimmedCmd === '/provider') { setShowProviderMenu(true); return }
+    if (trimmedCmd === '/model') { setInput(''); setShowModelMenu(true); return }
     const userMessage = input.trim()
     setInput('')
     if (textareaRef.current) textareaRef.current.style.height = 'auto'
@@ -339,6 +412,9 @@ export default function Chat() {
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
+      const cmd = input.trim().toLowerCase()
+      if (cmd === '/provider') { setShowProviderMenu(true); return }
+      if (cmd === '/model') { setInput(''); setShowModelMenu(true); return }
       handleSubmit()
     }
   }, [handleSubmit])
@@ -374,6 +450,7 @@ export default function Chat() {
   const hasMessages = messages.length > 0
 
   const activeProvider = (customProviders || []).find((p: any) => p.id === selectedProviderId)
+  const slashOpen = input.startsWith('/') && !showProviderMenu && !keyEntryProvider && !showModelMenu
   const modelLabel = selectedModel || activeProvider?.models?.[0] || selectedProviderId || 'Model'
 
   const phaseInfo = agentPhase ? (PHASE_LABELS[agentPhase] || PHASE_LABELS.thinking) : null
@@ -446,6 +523,54 @@ export default function Chat() {
           <div className="shrink-0 px-3 pb-3 pt-1 md:px-4">
             <div className="mx-auto w-full max-w-[760px]">
               <form onSubmit={handleSubmit} className="relative">
+                <div ref={providerMenuRef} className="contents">
+                  {slashOpen && (
+                    <div className="mac-menu-popover absolute bottom-full left-3 z-50 mb-2 w-80 py-1" role="menu" aria-label="Slash commands">
+                      <button onClick={() => setShowProviderMenu(true)} className="mac-menu-item">
+                        <span className="material-symbols-outlined text-[15px] text-accent" aria-hidden="true">swap_horiz</span>
+                        <span className="font-mono text-[12px]">/provider</span>
+                        <span className="text-[11px] text-ash">Switch provider &amp; model</span>
+                      </button>
+                      <button onClick={() => { setInput(''); setShowModelMenu(true) }} className="mac-menu-item">
+                        <span className="material-symbols-outlined text-[15px] text-accent" aria-hidden="true">smart_toy</span>
+                        <span className="font-mono text-[12px]">/model</span>
+                        <span className="text-[11px] text-ash">Choose model for {activeProvider?.name || 'current provider'}</span>
+                      </button>
+                    </div>
+                  )}
+                  {showProviderMenu && (
+                    <div className="mac-menu-popover absolute bottom-full left-3 z-50 mb-2 max-h-[320px] w-80 overflow-y-auto py-1" role="menu" aria-label="Select provider">
+                      <p className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-ash">Provider</p>
+                      {(customProviders || []).map((p: any) => (
+                        <button key={p.id} onClick={() => chooseProvider(p)} className="mac-menu-item">
+                          <span className="w-4 shrink-0 text-accent" aria-hidden="true">{p.id === selectedProviderId && <span className="material-symbols-outlined text-[15px]">check</span>}</span>
+                          <span className="flex-1 truncate text-left">{p.name}</span>
+                          <span className="text-[11px] text-ash">{p.requiresApiKey ? (p.hasKey ? 'Key saved' : 'Needs key') : 'No key needed'}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {keyEntryProvider && (
+                    <div className="mac-menu-popover absolute bottom-full left-3 z-50 mb-2 w-80 p-3" role="dialog" aria-label={'API key for ' + keyEntryProvider.name}>
+                      <p className="text-[13px] font-medium text-ivory font-body">{keyEntryProvider.name} API key</p>
+                      <p className="mt-0.5 text-[11px] text-ash font-body">Saved to your OS keychain. Models load right after connecting.</p>
+                      <input
+                        type="password"
+                        value={keyInput}
+                        onChange={e => setKeyInput(e.target.value)}
+                        onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); connectProviderKey() } }}
+                        placeholder="Paste API key"
+                        autoFocus
+                        className="mt-2 w-full rounded-lg border border-white/[0.1] bg-black/40 px-2.5 py-2 text-[13px] text-ivory outline-none focus:border-accent/60"
+                      />
+                      {keyError && <p className="mt-1.5 text-[11px] text-loss font-body">{keyError}</p>}
+                      <div className="mt-2 flex items-center justify-end gap-2">
+                        <button onClick={() => setKeyEntryProvider(null)} className="rounded-full px-3 py-1.5 text-[12px] text-fog hover:bg-white/[0.08] hover:text-ivory">Cancel</button>
+                        <button onClick={connectProviderKey} disabled={!keyInput.trim() || keyBusy} className="rounded-full bg-accent px-3.5 py-1.5 text-[12px] font-medium text-white disabled:opacity-40">{keyBusy ? 'Connecting…' : 'Connect'}</button>
+                      </div>
+                    </div>
+                  )}
+                </div>
                 <div className="rounded-[24px] border border-white/[0.1] bg-[#141415] px-3 pb-2 pt-3 transition-all duration-150 focus-within:border-accent/60 focus-within:ring-[3px] focus-within:ring-accent/25">
                   {attachedFileIds.length > 0 && (
                     <div className="mb-2 flex flex-wrap gap-1.5">
@@ -501,26 +626,40 @@ export default function Chat() {
                       </button>
                       {showModelMenu && (
                         <div className="mac-menu-popover absolute bottom-full left-0 z-50 mb-2 max-h-[320px] w-72 overflow-y-auto" role="menu" aria-label="Select model">
-                          {(customProviders || []).map((p: any) => (
-                            <div key={p.id}>
-                              <p className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-ash">{p.name}</p>
-                              {(p.id === selectedProviderId && liveModels.length ? liveModels : (p.models && p.models.length ? p.models : [''])).map((m: string) => {
-                                const active = p.id === selectedProviderId && m === selectedModel
-                                return (
-                                  <button
-                                    key={p.id + ':' + m}
-                                    role="menuitemradio"
-                                    aria-checked={active}
-                                    onClick={() => { setSelectedProvider?.(p.id); if (m) setSelectedModel?.(m); setShowModelMenu(false) }}
-                                    className="mac-menu-item"
-                                  >
-                                    <span className="w-4 shrink-0 text-accent" aria-hidden="true">{active && <span className="material-symbols-outlined text-[15px]">check</span>}</span>
-                                    <span className="truncate">{m || p.name + ' (default model)'}</span>
-                                  </button>
-                                )
-                              })}
-                            </div>
-                          ))}
+                          <p className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-ash">{activeProvider?.name || selectedProviderId}</p>
+                          {(() => {
+                            const models: string[] = liveModels.length ? liveModels : (activeProvider?.models || [])
+                            if (models.length === 0) {
+                              return (
+                                <div className="px-3 py-2">
+                                  <p className="text-[12px] text-fog font-body">No models loaded for this provider yet.</p>
+                                  {activeProvider?.requiresApiKey && !activeProvider?.hasKey ? (
+                                    <button onClick={() => { setShowModelMenu(false); setKeyEntryProvider(activeProvider); setKeyInput(''); setKeyError('') }} className="mt-1.5 text-[12px] font-medium text-accent hover:brightness-110">Add API key…</button>
+                                  ) : (
+                                    <button onClick={() => { loadProviders?.() }} className="mt-1.5 text-[12px] font-medium text-accent hover:brightness-110">Retry loading models</button>
+                                  )}
+                                </div>
+                              )
+                            }
+                            return models.map((m: string) => {
+                              const active = m === selectedModel
+                              return (
+                                <button
+                                  key={m}
+                                  role="menuitemradio"
+                                  aria-checked={active}
+                                  onClick={() => { setSelectedModel?.(m); setShowModelMenu(false) }}
+                                  className="mac-menu-item"
+                                >
+                                  <span className="w-4 shrink-0 text-accent" aria-hidden="true">{active && <span className="material-symbols-outlined text-[15px]">check</span>}</span>
+                                  <span className="truncate">{m}</span>
+                                </button>
+                              )
+                            })
+                          })()}
+                          <div className="border-t border-white/[0.06] px-3 py-1.5">
+                            <span className="text-[11px] text-ash font-body">Switch provider: type /provider</span>
+                          </div>
                         </div>
                       )}
                     </div>

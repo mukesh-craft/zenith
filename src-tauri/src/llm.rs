@@ -32,7 +32,6 @@ pub(crate) fn resolve_provider(conn: &Connection, provider_override: Option<&str
             }
         }
     }
-    if model.is_empty() { model = "gpt-4o".to_string(); }
     // Stale-model guard: a saved model belonging to a *different* provider
     // (e.g. 'gpt-4o' left over after switching to Gemini) would 403/404 at the
     // provider. If the resolved model is in another provider's known list but

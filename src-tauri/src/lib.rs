@@ -218,6 +218,33 @@ async fn fetch_model_ids(base_url: &str, api_key: &str) -> Result<Vec<String>, S
     Ok(ids)
 }
 
+async fn anthropic_model_ids(base_url: &str, api_key: &str) -> Result<Vec<String>, String> {
+    let base = base_url.trim_end_matches('/');
+    if base.is_empty() {
+        return Err("Missing base URL".to_string());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut req = client
+        .get(format!("{}/models", base))
+        .header("anthropic-version", "2023-06-01");
+    if !api_key.is_empty() {
+        req = req.header("x-api-key", api_key);
+    }
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status().as_u16()));
+    }
+    let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let items = body.get("data").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    Ok(items
+        .iter()
+        .filter_map(|it| it.get("id").and_then(|v| v.as_str()).map(|x| x.to_string()))
+        .collect())
+}
+
 pub(crate) fn provider_base_url(conn: &Connection, provider_id: &str) -> String {
     match conn.query_row("SELECT base_url FROM providers WHERE id = ?1", params![provider_id], |r| r.get::<_, String>(0)).optional() {
         Ok(Some(url)) if !url.is_empty() => return url,
@@ -441,11 +468,25 @@ fn init_db(conn: &Connection) -> Result<(), String> {
             let models = prov.get("models").cloned().unwrap_or(json!([]));
             let requires = if prov.get("requiresApiKey").and_then(|v| v.as_bool()).unwrap_or(true) { 1 } else { 0 };
             conn.execute(
-                "INSERT OR IGNORE INTO providers (id, name, base_url, models, requires_api_key) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![id, name, base_url, models.to_string(), requires],
+                "INSERT OR IGNORE INTO providers (id, name, base_url, models, requires_api_key) VALUES (?1, ?2, ?3, '[]', ?4)",
+                params![id, name, base_url, requires],
             ).map_err(|e| e.to_string())?;
-            // Keep seeded metadata (models/base URL/name) in sync across builds.
-            let _ = conn.execute("UPDATE providers SET models = ?1, base_url = ?2, name = ?3 WHERE id = ?4", params![models.to_string(), base_url, name, id]);
+            // Keep provider metadata (base URL/name) in sync across builds.
+            // Models are NEVER seeded: they come only from the live /models
+            // fetch (settings_get_models) and persist in this table.
+            let _ = conn.execute("UPDATE providers SET base_url = ?1, name = ?2 WHERE id = ?3", params![base_url, name, id]);
+            // One-time cleanup: DBs written by older builds hold the seeded
+            // list verbatim — clear it so only live-fetched models remain.
+            let stored: Option<String> = conn
+                .query_row("SELECT models FROM providers WHERE id = ?1", params![id], |r| r.get(0))
+                .optional()
+                .ok()
+                .flatten();
+            if let Some(raw) = stored {
+                if serde_json::from_str::<Value>(&raw).ok() == Some(models.clone()) {
+                    let _ = conn.execute("UPDATE providers SET models = '[]' WHERE id = ?1", params![id]);
+                }
+            }
         }
     }
     Ok(())
@@ -826,13 +867,19 @@ async fn settings_validate_key(state: tauri::State<'_, DbState>, payload: Option
 async fn settings_get_models(state: tauri::State<'_, DbState>, payload: Option<Value>) -> Result<Value, String> {
     let provider = payload_str(&payload, "provider").unwrap_or_default();
     if provider == "anthropic" {
-        let names = [
-            ("claude-fable-5", "Claude Fable 5"), ("claude-sonnet-5", "Claude Sonnet 5"),
-            ("claude-opus-4.8", "Claude Opus 4.8"), ("claude-opus-4.7", "Claude Opus 4.7"),
-            ("claude-sonnet-4.6", "Claude Sonnet 4.6"), ("claude-3-7-sonnet-20250219", "Claude 3.7 Sonnet"),
-            ("claude-3-5-haiku-20241022", "Claude 3.5 Haiku"),
-        ];
-        return Ok(json!(names.iter().map(|(id, name)| json!({"id": id, "name": name, "contextLength": 200000})).collect::<Vec<_>>()));
+        let (base, api_key) = {
+            let conn = state.0.lock().map_err(|e| e.to_string())?;
+            let base = provider_base_url(&conn, &provider);
+            let user_id = session_user_id(&conn);
+            let api_key = keychain_get(&provider, user_id.as_deref()).unwrap_or_default();
+            (base, api_key)
+        };
+        let ids = anthropic_model_ids(&base, &api_key).await.unwrap_or_default();
+        if !ids.is_empty() {
+            let conn = state.0.lock().map_err(|e| e.to_string())?;
+            let _ = conn.execute("UPDATE providers SET models = ?1 WHERE id = ?2", params![json!(ids).to_string(), provider]);
+        }
+        return Ok(json!(ids.iter().map(|id| json!({"id": id, "name": id, "description": ""})).collect::<Vec<_>>()));
     }
     let (base, api_key) = {
         let conn = state.0.lock().map_err(|e| e.to_string())?;

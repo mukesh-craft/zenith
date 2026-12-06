@@ -13,7 +13,7 @@ use rig::{AgentBuilder, DynModel};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 pub(crate) mod extra_tools;
 
@@ -305,6 +305,120 @@ async fn tool_fetch_page(url: &str, sources: &Sources) -> Value {
     json!({"url": url, "title": title, "content": truncated})
 }
 
+// ---------------------------------------------------------------------------
+// AI-driven browser tools: drive the visible Zenith Browser webview the way
+// ChatGPT/Codex-style agents do — navigate, click, scroll, read — while the
+// user watches. Actions run via host-side JS eval in the webview; readable
+// page content is extracted from the current URL.
+// ---------------------------------------------------------------------------
+
+fn browser_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    app.get_webview_window("browser")
+}
+
+fn last_browser_url() -> std::sync::Arc<std::sync::Mutex<String>> {
+    static LAST: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<String>>> = std::sync::OnceLock::new();
+    LAST.get_or_init(|| std::sync::Arc::new(std::sync::Mutex::new(String::new()))).clone()
+}
+
+fn set_last_browser_url(url: &str) {
+    if let Ok(mut g) = last_browser_url().lock() {
+        *g = url.to_string();
+    }
+}
+
+fn browser_current_url(app: &AppHandle) -> Option<String> {
+    if let Some(win) = browser_window(app) {
+        if let Ok(u) = win.url() {
+            let s = u.to_string();
+            if s.starts_with("http") {
+                return Some(s);
+            }
+        }
+    }
+    let tracked = last_browser_url().lock().map(|g| g.clone()).unwrap_or_default();
+    if tracked.is_empty() { None } else { Some(tracked) }
+}
+
+async fn browser_wait(ms: u64) {
+    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+}
+
+fn browser_unsupported_domain(url: &str) -> Option<String> {
+    let lower = url.to_lowercase();
+    for host in ["youtube.com", "youtu.be", "tiktok.com", "instagram.com", "facebook.com", "x.com", "twitter.com"] {
+        if lower.contains(&format!("://{}/", host)) || lower.contains(&format!("://www.{}/", host)) {
+            return Some(host.to_string());
+        }
+    }
+    None
+}
+
+async fn tool_browser_navigate(app: &AppHandle, url: &str, sources: &Sources) -> Value {
+    let target = if url.starts_with("https://") || url.starts_with("http://") {
+        url.to_string()
+    } else {
+        format!("https://{}", url)
+    };
+    if let Some(host) = browser_unsupported_domain(&target) {
+        return json!({"error": format!("refusing to open JS-walled domain {} in the agent browser; pick a readable source", host), "url": target});
+    }
+    if let Err(e) = crate::open_browser_window(app, &target) {
+        return json!({"error": format!("could not open browser window: {}", e), "url": target});
+    }
+    browser_wait(1800).await;
+    let current = browser_current_url(app).unwrap_or_else(|| target.clone());
+    set_last_browser_url(&current);
+    let page = tool_fetch_page(&current, sources).await;
+    json!({"action": "navigate", "url": current, "page": page})
+}
+
+async fn tool_browser_read(app: &AppHandle, sources: &Sources) -> Value {
+    let Some(url) = browser_current_url(app) else {
+        return json!({"error": "no page is open in the Zenith Browser yet; use browser_navigate first"});
+    };
+    let page = tool_fetch_page(&url, sources).await;
+    json!({"action": "read", "url": url, "page": page})
+}
+
+async fn tool_browser_click(app: &AppHandle, text: Option<&str>, selector: Option<&str>, sources: &Sources) -> Value {
+    let target_desc = selector.or(text).unwrap_or("");
+    if target_desc.is_empty() {
+        return json!({"error": "provide text (visible label) or selector (CSS) to click"});
+    }
+    let Some(win) = browser_window(app) else {
+        return json!({"error": "browser window is not open; use browser_navigate first"});
+    };
+    let text_js = serde_json::to_string(text.unwrap_or("")).unwrap_or_else(|_| "\"\"".into());
+    let sel_js = serde_json::to_string(selector.unwrap_or("")).unwrap_or_else(|_| "\"\"".into());
+    let js = format!(
+        "(()=>{{const t={}.toLowerCase(); const s={}; let el=null; if(s){{try{{el=document.querySelector(s);}}catch(e){{}}}} if(!el&&t){{const c=[...document.querySelectorAll('a,button,[role=button],input[type=submit]')]; el=c.find(e=>(e.innerText||e.value||'').toLowerCase().includes(t));}} if(el){{el.scrollIntoView({{block:'center'}}); el.click();}}}})();",
+        text_js, sel_js
+    );
+    let _ = win.eval(&js);
+    let _ = win.show();
+    browser_wait(1600).await;
+    let current = browser_current_url(app);
+    if let Some(u) = &current {
+        set_last_browser_url(u);
+    }
+    let page = match &current {
+        Some(u) => tool_fetch_page(u, sources).await,
+        None => json!({"error": "could not determine the current page after the click; use browser_read"}),
+    };
+    json!({"action": "click", "target": target_desc, "url": current, "page": page})
+}
+
+async fn tool_browser_scroll(app: &AppHandle, direction: &str, amount: f64) -> Value {
+    let Some(win) = browser_window(app) else {
+        return json!({"error": "browser window is not open; use browser_navigate first"});
+    };
+    let dy = if direction.eq_ignore_ascii_case("up") { -amount } else { amount };
+    let _ = win.eval(&format!("window.scrollBy(0, {});", dy as i64));
+    browser_wait(600).await;
+    json!({"action": "scroll", "direction": direction, "amount": amount, "url": browser_current_url(app)})
+}
+
 async fn tool_stock_news(symbol: &str, sources: &Sources) -> Value {
     let items = crate::yahoo::get_stock_news(symbol).await;
     for it in &items {
@@ -479,6 +593,118 @@ impl Tool for FetchPageTool {
     }
 }
 
+#[derive(Deserialize)]
+pub(crate) struct BrowserClickArgs {
+    text: Option<String>,
+    selector: Option<String>,
+}
+#[derive(Deserialize)]
+pub(crate) struct BrowserScrollArgs {
+    direction: Option<String>,
+    amount: Option<f64>,
+}
+
+#[derive(Clone)]
+pub(crate) struct BrowserNavigateTool {
+    sources: Sources,
+    app: Option<AppHandle>,
+}
+impl Tool for BrowserNavigateTool {
+    const NAME: &'static str = "browser_navigate";
+    type Error = AgentToolError;
+    type Args = UrlArgs;
+    type Output = String;
+    fn description(&self) -> String {
+        "Open a URL in the visible Zenith Browser window (the user watches you browse, like Codex/ChatGPT browser use) and return the page's readable text. Use this to visit source pages yourself instead of only fetching them in the background.".into()
+    }
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {"url": {"type": "string", "description": "URL to open in the browser"}}, "required": ["url"]})
+    }
+    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+        match &self.app {
+            Some(app) => Ok(tool_browser_navigate(app, &args.url, &self.sources).await.to_string()),
+            None => Ok(json!({"error": "browser unavailable"}).to_string()),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct BrowserReadTool {
+    sources: Sources,
+    app: Option<AppHandle>,
+}
+impl Tool for BrowserReadTool {
+    const NAME: &'static str = "browser_read";
+    type Error = AgentToolError;
+    type Args = extra_tools::EmptyArgs;
+    type Output = String;
+    fn description(&self) -> String {
+        "Read the current page in the Zenith Browser window (whatever page you or the user navigated to) as readable text. Use after browser_navigate/browser_click, or to read a page the user already opened.".into()
+    }
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {}})
+    }
+    async fn call(&self, _context: &mut ToolContext, _args: Self::Args) -> Result<Self::Output, Self::Error> {
+        match &self.app {
+            Some(app) => Ok(tool_browser_read(app, &self.sources).await.to_string()),
+            None => Ok(json!({"error": "browser unavailable"}).to_string()),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct BrowserClickTool {
+    sources: Sources,
+    app: Option<AppHandle>,
+}
+impl Tool for BrowserClickTool {
+    const NAME: &'static str = "browser_click";
+    type Error = AgentToolError;
+    type Args = BrowserClickArgs;
+    type Output = String;
+    fn description(&self) -> String {
+        "Click an element in the Zenith Browser window by its visible text (e.g. a link label like 'Read more') or by CSS selector, then return the resulting page's readable text. The user sees the click happen live.".into()
+    }
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {
+            "text": {"type": "string", "description": "Visible text of the link/button to click"},
+            "selector": {"type": "string", "description": "CSS selector alternative"},
+        }})
+    }
+    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+        match &self.app {
+            Some(app) => Ok(tool_browser_click(app, args.text.as_deref(), args.selector.as_deref(), &self.sources).await.to_string()),
+            None => Ok(json!({"error": "browser unavailable"}).to_string()),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct BrowserScrollTool {
+    app: Option<AppHandle>,
+}
+impl Tool for BrowserScrollTool {
+    const NAME: &'static str = "browser_scroll";
+    type Error = AgentToolError;
+    type Args = BrowserScrollArgs;
+    type Output = String;
+    fn description(&self) -> String {
+        "Scroll the Zenith Browser window up or down by a pixel amount, so the user can follow along as you move through a long page.".into()
+    }
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {
+            "direction": {"type": "string", "enum": ["down", "up"]},
+            "amount": {"type": "number", "description": "Pixels to scroll (default 600)"},
+        }})
+    }
+    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+        match &self.app {
+            Some(app) => Ok(tool_browser_scroll(app, args.direction.as_deref().unwrap_or("down"), args.amount.unwrap_or(600.0)).await.to_string()),
+            None => Ok(json!({"error": "browser unavailable"}).to_string()),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct ResearchSymbolTool { sources: Sources }
 impl Tool for ResearchSymbolTool {
@@ -576,6 +802,10 @@ pub(crate) async fn run_rig_chat(
             .tool(MarketChartTool { sources: sources.clone() })
             .tool(WebSearchTool { sources: sources.clone() })
             .tool(FetchPageTool { sources: sources.clone(), app: Some(app.clone()) })
+            .tool(BrowserNavigateTool { sources: sources.clone(), app: Some(app.clone()) })
+            .tool(BrowserReadTool { sources: sources.clone(), app: Some(app.clone()) })
+            .tool(BrowserClickTool { sources: sources.clone(), app: Some(app.clone()) })
+            .tool(BrowserScrollTool { app: Some(app.clone()) })
             .tool(extra_tools::GetNewsTool { sources: sources.clone() })
             .tool(ResearchSymbolTool { sources: sources.clone() })
             .tool(extra_tools::GetRatiosTool)

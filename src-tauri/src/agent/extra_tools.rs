@@ -368,7 +368,7 @@ fn create_bar_svg(data: &[(String, f64)], title: &str) -> String {
     if data.is_empty() {
         return "<svg></svg>".to_string();
     }
-    let (width, height) = (600.0, 350.0);
+    let (width, height) = (600.0, 370.0);
     let max_val = data.iter().map(|(_, v)| *v).fold(f64::NEG_INFINITY, f64::max).max(0.0);
     let bar_w = (50.0f64).min((width - 80.0) / data.len() as f64 - 8.0).max(4.0);
     let chart_h = height - 80.0;
@@ -376,19 +376,19 @@ fn create_bar_svg(data: &[(String, f64)], title: &str) -> String {
     let off_x = (width - chart_w) / 2.0;
     let mut parts: Vec<String> = Vec::new();
     for i in 0..=4 {
-        let y = 40.0 + chart_h - (chart_h * i as f64) / 4.0;
+        let y = 54.0 + chart_h - (chart_h * i as f64) / 4.0;
         let val = max_val * i as f64 / 4.0;
         parts.push(format!(
-            "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#26282c\" stroke-width=\"0.5\"/><text x=\"{}\" y=\"{}\" text-anchor=\"end\" fill=\"#8899aa\" font-size=\"10\">{:.0}</text>",
-            off_x - 5.0, y, off_x + chart_w + 5.0, y, off_x - 10.0, y + 3.0, val
+            "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#26282c\" stroke-width=\"0.5\"/><text x=\"{}\" y=\"{}\" text-anchor=\"end\" fill=\"#8899aa\" font-size=\"10\">{}</text>",
+            off_x - 5.0, y, off_x + chart_w + 5.0, y, off_x - 10.0, y + 3.0, fmt_num(val)
         ));
     }
     for (i, (label, value)) in data.iter().enumerate() {
         let color = CHART_COLORS[i % CHART_COLORS.len()];
         let bar_h = if max_val > 0.0 { (value / max_val) * chart_h } else { 0.0 };
         let x = off_x + i as f64 * (bar_w + 8.0);
-        let y = 40.0 + chart_h - bar_h;
-        let (label_y, label_fill) = if y < 46.0 {
+        let y = 54.0 + chart_h - bar_h;
+        let (label_y, label_fill) = if y < 72.0 {
             (y + 16.0, "#101012")
         } else {
             (y - 6.0, "#c8d6e5")
@@ -400,11 +400,11 @@ fn create_bar_svg(data: &[(String, f64)], title: &str) -> String {
         let short: String = if label.chars().count() > 13 { format!("{}...", label.chars().take(12).collect::<String>()) } else { label.clone() };
         parts.push(format!(
             "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" fill=\"#8899aa\" font-size=\"10\" transform=\"rotate(-25 {:.1} {:.1})\">{}</text>",
-            x + bar_w / 2.0, 40.0 + chart_h + 16.0, x + bar_w / 2.0, 40.0 + chart_h + 16.0, esc_svg(&short)
+            x + bar_w / 2.0, 54.0 + chart_h + 16.0, x + bar_w / 2.0, 54.0 + chart_h + 16.0, esc_svg(&short)
         ));
     }
     format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 600 350\" width=\"600\" height=\"350\" style=\"background:#101012;border-radius:12px;\"><text x=\"300\" y=\"24\" text-anchor=\"middle\" fill=\"#e2e8f0\" font-size=\"14\" font-weight=\"700\">{}</text><g>{}</g></svg>",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 600 370\" width=\"600\" height=\"370\" style=\"background:#101012;border-radius:12px;\"><text x=\"300\" y=\"24\" text-anchor=\"middle\" fill=\"#e2e8f0\" font-size=\"14\" font-weight=\"700\">{}</text><g>{}</g></svg>",
         esc_svg(title),
         parts.join("\n")
     )
