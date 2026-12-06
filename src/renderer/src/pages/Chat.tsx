@@ -559,7 +559,7 @@ export default function Chat() {
   }, [selectedProviderId, selectedModel])
   const effortIdx = Math.max(0, effortOptions.findIndex(t => t.id === effort))
   const effortTier = effortOptions[effortIdx] || effortOptions[0]
-  const stopLeft = (i: number) => effortOptions.length <= 1 ? 50 : 8 + i * (84 / (effortOptions.length - 1))
+  const stopLeft = (i: number) => effortOptions.length <= 1 ? 92 : 8 + i * (84 / (effortOptions.length - 1))
   const pickEffort = (tier: string) => {
     setEffort(tier)
     window.api?.setSetting?.('reasoningEffort', tier).catch(() => {})
@@ -751,7 +751,7 @@ export default function Chat() {
                             ))}
                             <span className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-[24px] w-[24px] rounded-full bg-white shadow-md pointer-events-none" style={{ left: stopLeft(effortIdx) + '%' }} />
                           </div>
-                          <div className={"flex text-[10px] text-ash mt-1 px-1 " + (effortOptions.length <= 1 ? 'justify-center' : 'justify-between')}>
+                          <div className={"flex text-[10px] text-ash mt-1 px-1 " + (effortOptions.length <= 1 ? 'justify-end' : 'justify-between')}>
                             {effortOptions.map((t, i) => (
                               <span key={t.id} style={{ color: i <= effortIdx ? '#3CD1C6' : undefined }}>{t.label}</span>
                             ))}

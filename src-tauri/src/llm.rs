@@ -231,35 +231,34 @@ pub(crate) async fn local_autodetect(state: State<'_, crate::DbState>) -> Result
 pub(crate) fn effort_options_for(provider_id: &str, model: &str) -> Vec<Value> {
     let m = model.to_lowercase();
     let opt = |id: &str, label: &str| json!({"id": id, "label": label});
+    // Model-name vocabulary first: providers route the same families under
+    // many provider ids (openai, openrouter, custom, ...), and the effort
+    // ladder belongs to the model family, not the transport provider id.
     if m.contains("tinsel") {
         return vec![opt("deep", "Max")];
     }
+    if m.contains("claude") {
+        return vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High"), opt("deep", "Deep")];
+    }
+    if m.contains("gemini-3") {
+        return vec![opt("low", "Low"), opt("high", "High")];
+    }
+    if m.contains("gemini-2.5") {
+        return vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High")];
+    }
+    if m.contains("gpt-5") {
+        return vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High"), opt("xhigh", "Extra High")];
+    }
+    if m.contains("o1-") || m.contains("/o1") || m.contains("o3-") || m.contains("/o3") || m.contains("o4-") || m.contains("/o4") {
+        return vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High")];
+    }
+    // Provider-native fallbacks when the model name carries no signal.
     match provider_id {
-        "openai" => {
-            if m.starts_with("gpt-5") {
-                vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High"), opt("xhigh", "Extra High")]
-            } else if m.starts_with("o1") || m.starts_with("o3") || m.starts_with("o4") {
-                vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High")]
-            } else {
-                vec![opt("default", "Default")]
-            }
-        }
-        "google" => {
-            if m.contains("gemini-3") {
-                vec![opt("low", "Low"), opt("high", "High")]
-            } else if m.contains("gemini-2.5") {
-                vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High")]
-            } else {
-                vec![opt("default", "Default")]
-            }
-        }
         "anthropic" => vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High"), opt("deep", "Deep")],
         "ollama" => vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High")],
-        "lmstudio" => vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High")],
         _ => vec![opt("default", "Default")],
     }
 }
-
 #[tauri::command]
 pub(crate) async fn effort_options(state: State<'_, crate::DbState>) -> Result<Value, String> {
     let (pid, mdl, base) = {
@@ -707,5 +706,9 @@ mod tests_effort_catalog {
         assert_eq!(labels(&effort_options_for("custom", "some-model")), vec!["Default"]);
         assert_eq!(effort_from_str("xhigh").openai_effort, "xhigh");
         assert_eq!(effort_from_str("default").tier, "default");
+        // Model-family vocabulary wins over the transport provider id.
+        assert_eq!(labels(&effort_options_for("custom", "openai/gpt-5")), vec!["Low", "Medium", "High", "Extra High"]);
+        assert_eq!(labels(&effort_options_for("openrouter", "anthropic/claude-sonnet-4.5")), vec!["Low", "Medium", "High", "Deep"]);
+        assert_eq!(labels(&effort_options_for("lmstudio", "qwen2.5-7b")), vec!["Default"]);
     }
 }
