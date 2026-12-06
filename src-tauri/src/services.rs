@@ -953,7 +953,7 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
         (conv_id, hist, ctx)
     };
 
-    let system = "You are Zenith, a finance research assistant. Answer directly with no preamble about yourself. For any current price, news, or factual market claim, use the provided tools to get live data first. Cite sources inline as [title](url). Never mention tool names, internal steps, or raw epoch timestamps — convert dates to human-readable form. If a metric (market cap, margins, etc.) is unavailable from tools, say so plainly instead of guessing. Be explicit about uncertainty. This is informational only, not financial advice. Never claim to execute trades.";
+    let system = "You are Zenith, a finance research assistant. Answer directly with no preamble about yourself. For any current price, news, or factual market claim, use the provided tools to get live data first. Cite sources inline as [Source Name](url) using a short source name (e.g. Moneycontrol, NSE, Reuters), never raw page titles. Do not use footnote markers or asterisks unless you also include the footnote text. Keep tables clean: one row per instrument with level, change and range. Never mention tool names, internal steps, or raw epoch timestamps — convert dates to human-readable form. If a metric (market cap, margins, etc.) is unavailable from tools, say so plainly instead of guessing. Be explicit about uncertainty. This is informational only, not financial advice. Never claim to execute trades.";
     let mut messages = vec![json!({"role": "system", "content": system})];
     if !file_context.is_empty() {
         messages.push(json!({"role": "system", "content": format!("Attached file contents:\n{}", file_context)}));
