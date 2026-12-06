@@ -20,7 +20,6 @@ export default function Sidebar() {
   const currentPage = useChatStore((s) => s.currentPage)
   const setCurrentPage = useChatStore((s) => s.setCurrentPage)
   const sidebarOpen = useChatStore((s) => s.sidebarOpen)
-  const setSidebarOpen = useChatStore((s) => s.setSidebarOpen)
   const conversations = useChatStore((s) => s.conversations)
   const currentConversation = useChatStore((s) => s.currentConversation)
   const loadConversation = useChatStore((s) => s.loadConversation)
@@ -60,9 +59,6 @@ export default function Sidebar() {
       <div className="flex items-center gap-2 px-4 pb-4">
         <img src="/logo.png" alt="Zenith Finance" className="h-6 w-6 rounded-[6px] object-cover" />
         <span className="text-[13px] font-semibold text-ivory tracking-[-0.01em]">Zenith Finance</span>
-        <button onClick={() => setSidebarOpen(false)} aria-label="Collapse sidebar" title="Collapse sidebar" className="ml-auto flex h-6 w-6 items-center justify-center rounded-md text-fog transition-colors hover:bg-white/[0.08] hover:text-ivory">
-          <span className="material-symbols-outlined text-[16px] leading-none" aria-hidden="true">chevron_left</span>
-        </button>
       </div>
 
       <nav className="flex-1 overflow-y-auto px-2 pb-2" aria-label="Primary">

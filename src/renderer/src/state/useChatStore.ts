@@ -135,7 +135,7 @@ const DEFAULT_PROVIDERS: ProviderConfig[] = Object.entries(PROVIDER_MODELS).filt
 
 function stripLeadingNarration(text: string): string {
   const t = text.trimStart()
-  const starters = ['running your', 'running the', 'starting with', 'starting', 'testing', 'test run', 'let me', "let's", "i'll", 'i will', 'working on', 'gathering', 'pulling', 'fetching', 'to begin', 'first,', 'now checking', 'now gathering', 'now pulling', "here's", 'here is']
+  const starters = ['running your', 'running the', 'starting with', 'starting', 'testing', 'test run', 'let me', "let's", "i'll", 'i will', 'working on', 'gathering', 'pulling', 'fetching', 'to begin', 'first,', 'now checking', 'now gathering', 'now pulling', "here's", 'here is', 'the first calculation attempt failed', 'calculation attempt failed', 'exponent operators', "i'll retry", 'retrying with', 'let me retry', 'that approach failed']
   const isNarration = (first: string) => {
     const f = first.trim()
     const lower = f.toLowerCase()
