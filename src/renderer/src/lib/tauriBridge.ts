@@ -88,6 +88,8 @@ const api: Api = {
 
   // App
   getVersion: () => call('app_get_version'),
+  openBrowser: (url?: string) => call('browser_open', { url: url || 'https://duckduckgo.com/' }),
+  closeBrowser: () => call('browser_close'),
 
   // Auth
   register: (username, password, displayName) =>

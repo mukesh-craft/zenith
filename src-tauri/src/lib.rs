@@ -840,6 +840,42 @@ async fn settings_fetch_remote_models(payload: Option<Value>) -> Result<Value, S
 // App bootstrap
 // ---------------------------------------------------------------------------
 
+// --- Visible browser window (user/agent shared web view) ---
+
+pub(crate) fn open_browser_window(app: &tauri::AppHandle, url: &str) -> Result<(), String> {
+    let target = if url.starts_with("https://") || url.starts_with("http://") { url.to_string() } else { format!("https://{}", url) };
+    if let Some(win) = app.get_webview_window("browser") {
+        if let Ok(js_url) = serde_json::to_string(&target) {
+            let _ = win.eval(&format!("window.location.href = {};", js_url));
+        }
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+    let parsed = tauri::Url::parse(&target).map_err(|e| e.to_string())?;
+    tauri::WebviewWindowBuilder::new(app, "browser", tauri::WebviewUrl::External(parsed))
+        .title("Zenith Browser")
+        .inner_size(1100.0, 800.0)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn browser_open(app: tauri::AppHandle, payload: Option<Value>) -> Result<bool, String> {
+    let url = payload.as_ref().and_then(|p| p.get("url")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("https://duckduckgo.com/");
+    open_browser_window(&app, url)?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn browser_close(app: tauri::AppHandle) -> Result<bool, String> {
+    if let Some(win) = app.get_webview_window("browser") {
+        win.close().map_err(|e| e.to_string())?;
+    }
+    Ok(true)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -856,6 +892,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_get_version,
+            browser_open,
+            browser_close,
             settings_get_providers,
             settings_save_key,
             settings_get_setting,

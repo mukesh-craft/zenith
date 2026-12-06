@@ -105,6 +105,7 @@ export default function Chat() {
   const [uploading, setUploading] = useState(false)
   const [analysisMode, setAnalysisMode] = useState<'expert' | 'novice'>('expert')
   const [isInputFocused, setIsInputFocused] = useState(false)
+  const [browserOpen, setBrowserOpen] = useState(false)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -408,6 +409,26 @@ export default function Chat() {
                 placeholder={attachedFileIds.length > 0 ? 'Ask about your data...' : 'Ask your intelligent financial query here…'}
                 disabled={isStreaming}
               />
+
+              {/* Browser toggle — opens Zenith's web view window */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (browserOpen) {
+                    window.api?.closeBrowser?.().catch(() => {})
+                    setBrowserOpen(false)
+                  } else {
+                    window.api?.openBrowser?.('https://duckduckgo.com/').catch(() => {})
+                    setBrowserOpen(true)
+                  }
+                }}
+                aria-pressed={browserOpen}
+                aria-label="Toggle browser window"
+                title="Browser window"
+                className={`flex-shrink-0 p-2 transition-colors ${browserOpen ? 'text-accent' : 'text-fog hover:text-ivory'}`}
+              >
+                <span className="material-symbols-outlined text-[20px]" aria-hidden="true">public</span>
+              </button>
 
               {/* Mic */}
               <button type="button" className="flex-shrink-0 p-2 text-fog hover:text-ivory transition-colors">

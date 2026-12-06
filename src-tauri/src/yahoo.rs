@@ -132,7 +132,7 @@ pub(crate) async fn get_quote(symbol: &str) -> Option<Value> {
         }
         let change = if prev_close > 0.0 { price - prev_close } else { 0.0 };
         let change_pct = if prev_close > 0.0 { change / prev_close * 100.0 } else { 0.0 };
-        return Some(json!({
+        let mut quote = json!({
             "symbol": get_s(meta, "symbol").unwrap_or(symbol),
             "name": get_s(meta, "shortName").or_else(|| get_s(meta, "longName")).unwrap_or(symbol),
             "price": price,
@@ -140,9 +140,32 @@ pub(crate) async fn get_quote(symbol: &str) -> Option<Value> {
             "changePercent": change_pct,
             "marketCap": get_f(meta, "marketCap"),
             "volume": get_f(meta, "regularMarketVolume"),
+            "high52Week": get_f(meta, "fiftyTwoWeekHigh"),
+            "low52Week": get_f(meta, "fiftyTwoWeekLow"),
             "exchange": get_s(meta, "exchangeName"),
             "currency": get_s(meta, "currency"),
-        }));
+        });
+        // Chart meta often lacks marketCap/52w for non-US listings; enrich via
+        // quoteSummary (crumb-authenticated) when available.
+        if quote.get("marketCap").map(|v| v.is_null()).unwrap_or(true) {
+            let url = format!("{}/v10/finance/quoteSummary/{}?modules=price,summaryDetail,defaultKeyStatistics", YAHOO_BASE, percent_encode(symbol));
+            if let Ok(detail) = fetch_yahoo_with_crumb(&url).await {
+                if let Some(res0) = detail.get("quoteSummary").and_then(|q| q.get("result")).and_then(|r| r.get(0)) {
+                    let price_mod = res0.get("price").cloned().unwrap_or(json!({}));
+                    let summary_mod = res0.get("summaryDetail").cloned().unwrap_or(json!({}));
+                    let stats_mod = res0.get("defaultKeyStatistics").cloned().unwrap_or(json!({}));
+                    let mc = raw_field(&price_mod, "marketCap").or_else(|| raw_field(&summary_mod, "marketCap"));
+                    if let Some(mc) = mc { quote["marketCap"] = json!(mc); }
+                    if quote.get("high52Week").map(|v| v.is_null()).unwrap_or(true) {
+                        if let Some(v) = raw_field(&summary_mod, "fiftyTwoWeekHigh").or_else(|| raw_field(&stats_mod, "fiftyTwoWeekHigh")) { quote["high52Week"] = json!(v); }
+                    }
+                    if quote.get("low52Week").map(|v| v.is_null()).unwrap_or(true) {
+                        if let Some(v) = raw_field(&summary_mod, "fiftyTwoWeekLow").or_else(|| raw_field(&stats_mod, "fiftyTwoWeekLow")) { quote["low52Week"] = json!(v); }
+                    }
+                }
+            }
+        }
+        return Some(quote);
     }
     // Secondary: v7 quote endpoint.
     let url = format!("{}/v7/finance/quote?symbols={}", YAHOO_BASE, percent_encode(symbol));

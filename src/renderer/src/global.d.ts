@@ -53,6 +53,8 @@ interface Api {
 
   // App
   getVersion: () => Promise<string>
+  openBrowser: (url?: string) => Promise<boolean>
+  closeBrowser: () => Promise<boolean>
 
   // Auth
   register: (username: string, password: string, displayName: string) => Promise<{ user?: any; error?: string }>

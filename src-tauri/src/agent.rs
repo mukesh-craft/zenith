@@ -171,6 +171,81 @@ fn push_source(sources: &mut Vec<Value>, url: &str, title: &str, excerpt: &str) 
     sources.push(json!({"url": url, "title": title, "excerpt": excerpt}));
 }
 
+fn b64_decode(input: &str) -> Option<String> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let clean: String = input.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut vals: Vec<u8> = Vec::new();
+    let mut buf: u32 = 0;
+    let mut bits = 0u32;
+    for ch in clean.bytes() {
+        if ch == b'=' { break; }
+        let v = match ch {
+            b'A'..=b'Z' => ch - b'A',
+            b'a'..=b'z' => ch - b'a' + 26,
+            b'0'..=b'9' => ch - b'0' + 52,
+            b'-' => 62,
+            b'_' => 63,
+            b'+' => 62,
+            b'/' => 63,
+            _ => continue,
+        };
+        buf = (buf << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            vals.push((buf >> bits) as u8);
+        }
+    }
+    let _ = ALPHABET;
+    String::from_utf8(vals).ok()
+}
+
+async fn tool_web_search_bing(query: &str, sources: &mut Vec<Value>) -> Vec<Value> {
+    let url = format!("https://www.bing.com/search?q={}", crate::yahoo::query_encode(query));
+    let Ok(html) = crate::yahoo::fetch_text(&url).await else { return Vec::new() };
+    let mut results: Vec<Value> = Vec::new();
+    let mut rest = html.as_str();
+    while results.len() < 6 {
+        let Some(pos) = rest.find("b_algo") else { break };
+        let block_start = pos;
+        let next = rest[block_start + 6..].find("b_algo").map(|n| block_start + 6 + n).unwrap_or(rest.len());
+        let block = &rest[block_start..next];
+        rest = &rest[next..];
+        let Some(h2) = block.find("<h2") else { continue };
+        let Some(href_rel) = block[h2..].find("href=\"") else { continue };
+        let href_start = h2 + href_rel + 6;
+        let Some(href_end_rel) = block[href_start..].find('"') else { continue };
+        let href = &block[href_start..href_start + href_end_rel];
+        let title_start = block_start + href_start + href_end_rel + 1 + block[h2 + href_rel..].find('>').unwrap_or(0);
+        let _ = title_start;
+        let after_href = &block[href_start + href_end_rel..];
+        let Some(gt) = after_href.find('>') else { continue };
+        let title_slice = &after_href[gt + 1..];
+        let title_end = title_slice.find("</a>").unwrap_or(title_slice.len());
+        let title = collapse_ws(&crate::yahoo::decode_entities(&strip_tags(&title_slice[..title_end])));
+        let snippet = match block.find("<p") {
+            Some(pi) => {
+                let seg = &block[pi..];
+                let gt2 = seg.find('>').unwrap_or(0);
+                let end2 = seg[gt2..].find('<').unwrap_or(0);
+                collapse_ws(&crate::yahoo::decode_entities(&strip_tags(&seg[gt2..gt2 + end2])))
+            }
+            None => String::new(),
+        };
+        let real_url = if href.contains("ck/a?") || href.contains("bing.com/ck") {
+            let u_param = href.split("u=").nth(1).unwrap_or("").split('&').next().unwrap_or("");
+            let stripped = u_param.strip_prefix("a1").unwrap_or(u_param);
+            b64_decode(stripped).unwrap_or_else(|| href.to_string())
+        } else {
+            href.to_string()
+        };
+        if title.is_empty() || !real_url.starts_with("http") { continue; }
+        push_source(sources, &real_url, &title, &snippet.chars().take(300).collect::<String>());
+        results.push(json!({"title": title, "url": real_url, "snippet": snippet}));
+    }
+    results
+}
+
 async fn tool_web_search(query: &str, sources: &mut Vec<Value>) -> Value {
     let url = format!("https://html.duckduckgo.com/html/?q={}", crate::yahoo::query_encode(query));
     let Ok(html) = crate::yahoo::fetch_text(&url).await else {
@@ -215,6 +290,30 @@ async fn tool_web_search(query: &str, sources: &mut Vec<Value>) -> Value {
         }
         rest = &rest[title_start..];
     }
+    if results.is_empty() {
+        let bing = tool_web_search_bing(query, sources).await;
+        if !bing.is_empty() {
+            return json!({"query": query, "results": bing});
+        }
+    }
+    if results.is_empty() {
+        // Google News RSS search as the last resort (reliable, no key).
+        let items = crate::yahoo::get_stock_news(query).await;
+        for it in &items {
+            push_source(sources,
+                it.get("link").and_then(|v| v.as_str()).unwrap_or(""),
+                it.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                it.get("publisher").and_then(|v| v.as_str()).unwrap_or(""));
+        }
+        let rss_results: Vec<Value> = items.iter().map(|it| json!({
+            "title": it.get("title").cloned().unwrap_or(Value::Null),
+            "url": it.get("link").cloned().unwrap_or(Value::Null),
+            "snippet": it.get("publisher").cloned().unwrap_or(Value::Null),
+        })).collect();
+        if !rss_results.is_empty() {
+            return json!({"query": query, "results": rss_results});
+        }
+    }
     json!({"query": query, "results": results})
 }
 
@@ -225,6 +324,10 @@ async fn tool_fetch_page(url: &str, sources: &mut Vec<Value>) -> Value {
     let Ok(html) = crate::yahoo::fetch_text(url).await else {
         return json!({"error": "failed to fetch page"});
     };
+    // Show the user the actual page in Zenith's browser window while reading it.
+    if let Some(app) = APP_HANDLE.with(|h| h.borrow().clone()) {
+        let _ = crate::open_browser_window(&app, url);
+    }
     let title = {
         let lower = html.to_lowercase();
         match (lower.find("<title>"), lower.find("</title>")) {
@@ -269,10 +372,13 @@ async fn execute_tool(name: &str, args: &Value, sources: &mut Vec<Value>) -> Val
             let last = closes.last().cloned().unwrap_or(0.0);
             let high = closes.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
             let low = closes.iter().cloned().fold(f64::INFINITY, f64::min);
-            let recent: Vec<Value> = points.iter().rev().take(10).map(|p| json!({
-                "timestamp": p.get("timestamp").cloned().unwrap_or(json!(0)),
-                "close": p.get("close").cloned().unwrap_or(json!(0)),
-            })).collect();
+            let recent: Vec<Value> = points.iter().rev().take(10).map(|p| {
+                let ts_ms = p.get("timestamp").and_then(|v| v.as_i64()).unwrap_or(0);
+                json!({
+                    "date": crate::yahoo::iso_from_ts(ts_ms / 1000)[..10].to_string(),
+                    "close": p.get("close").cloned().unwrap_or(json!(0)),
+                })
+            }).collect();
             json!({
                 "symbol": symbol, "range": range, "points": points.len(),
                 "firstClose": first, "lastClose": last,
@@ -311,6 +417,10 @@ fn emit_status(app: &AppHandle, phase: &str, message: &str) {
 /// Run the tool-calling loop. Returns (final_content, sources).
 /// Errors only when the provider call itself fails (e.g. tools unsupported);
 /// the caller then falls back to the single-shot cascade.
+thread_local! {
+    static APP_HANDLE: std::cell::RefCell<Option<AppHandle>> = const { std::cell::RefCell::new(None) };
+}
+
 pub(crate) async fn run_chat_agent(
     app: AppHandle,
     provider_id: &str,
@@ -321,6 +431,7 @@ pub(crate) async fn run_chat_agent(
     temperature: f64,
     max_tokens: u32,
 ) -> Result<(String, Vec<Value>), String> {
+    APP_HANDLE.with(|h| *h.borrow_mut() = Some(app.clone()));
     let mut messages = initial_messages;
     let mut sources: Vec<Value> = Vec::new();
     let tools = tool_defs();
