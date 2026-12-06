@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import ForceGraph3D from 'react-force-graph-3d'
+import * as THREE from 'three'
 import { useChatStore } from '@/state/useChatStore'
 import { cacheGetStale, cacheSet } from '@/utils/pageCache'
 
@@ -25,13 +26,13 @@ interface NewsLink {
 }
 
 const SECTORS: { id: string; label: string; color: string }[] = [
-  { id: 'banks_regulators', label: 'Banks & Regulators', color: '#4f9dff' },
-  { id: 'commodities', label: 'Commodities', color: '#e0a93a' },
+  { id: 'banks_regulators', label: 'Banks', color: '#4f9dff' },
+  { id: 'commodities', label: 'Oil & metals', color: '#e0a93a' },
   { id: 'crypto', label: 'Crypto', color: '#b06bff' },
-  { id: 'fx_macro', label: 'FX & Rates', color: '#37c2a8' },
+  { id: 'fx_macro', label: 'Money & rates', color: '#37c2a8' },
   { id: 'tech', label: 'Technology', color: '#ff6b9d' },
   { id: 'equities', label: 'Equities', color: '#d4af6a' },
-  { id: 'macro', label: 'Macro & Policy', color: '#9aa3b2' },
+  { id: 'macro', label: 'Economy', color: '#9aa3b2' },
 ]
 const SECTOR_COLOR = new Map(SECTORS.map((s) => [s.id, s.color]))
 const SECTOR_LABEL = new Map(SECTORS.map((s) => [s.id, s.label]))
@@ -77,9 +78,9 @@ export default function NewsWeb() {
   const fgRef = useRef<any>(null)
 
   const GLOBE_RADIUS = 120
-  const MIN_DISTANCE = 70
-  const MAX_DISTANCE = 230
-  const FRAME_DISTANCE = 200
+  const MIN_DISTANCE = 140
+  const MAX_DISTANCE = 340
+  const FRAME_DISTANCE = 235
 
   const graphData = useMemo(() => ({ nodes, links }), [nodes, links])
 
@@ -158,7 +159,8 @@ export default function NewsWeb() {
     return () => window.removeEventListener('resize', measure)
   }, [])
 
-  // Cap zoom-out so the globe always fills/overs the view; frame it on each load.
+  // Frame the globe, stop the force simulation scattering the pinned
+  // nodes, and add a visible dot-matrix sphere shell (no texture needed).
   useEffect(() => {
     const fg = fgRef.current
     if (!fg || nodes.length === 0) return
@@ -168,6 +170,45 @@ export default function NewsWeb() {
       controls.maxDistance = MAX_DISTANCE
     }
     fg.cameraPosition({ x: 0, y: 0, z: FRAME_DISTANCE }, { x: 0, y: 0, z: 0 }, 0)
+    try {
+      fg.d3Force('charge', null)
+      fg.d3Force('link', null)
+      fg.d3Force('center', null)
+      fg.d3Force('collide', null)
+    } catch {}
+    let shell: any = null
+    let geo: any = null
+    let mat: any = null
+    const t = setTimeout(() => {
+      try {
+        const scene = fg.scene?.()
+        if (!scene || scene.getObjectByName('zenith-globe-shell')) return
+        const N = 1800
+        const pts: number[] = []
+        const golden = Math.PI * (3 - Math.sqrt(5))
+        for (let i = 0; i < N; i++) {
+          const y = 1 - (i / Math.max(1, N - 1)) * 2
+          const r = Math.sqrt(Math.max(0, 1 - y * y))
+          const th = golden * i
+          pts.push(Math.cos(th) * r * GLOBE_RADIUS, y * GLOBE_RADIUS, Math.sin(th) * r * GLOBE_RADIUS)
+        }
+        geo = new THREE.BufferGeometry()
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3))
+        mat = new THREE.PointsMaterial({ color: 0x2dd4bf, size: 1.6, transparent: true, opacity: 0.42, sizeAttenuation: true })
+        shell = new THREE.Points(geo, mat)
+        shell.name = 'zenith-globe-shell'
+        scene.add(shell)
+      } catch {}
+    }, 60)
+    return () => {
+      clearTimeout(t)
+      try {
+        const scene = fg.scene?.()
+        if (shell && scene) scene.remove(shell)
+      } catch {}
+      geo?.dispose?.()
+      mat?.dispose?.()
+    }
   }, [graphVersion, nodes.length])
 
   // Fetch an AI summary + connection explanation when a node is selected.
@@ -186,6 +227,13 @@ export default function NewsWeb() {
         return rn ? { title: rn.title, reason: a.reason } : null
       })
       .filter((x): x is { title: string; reason: string } => !!x)
+    const seenTitles = new Set<string>()
+    const uniqueNeighbors = neighbors.filter((n) => {
+      const k = n.title.toLowerCase()
+      if (seenTitles.has(k)) return false
+      seenTitles.add(k)
+      return true
+    })
     window.api
       .explainNewsNode({
         node: {
@@ -196,7 +244,7 @@ export default function NewsWeb() {
           sector: node.sector,
           sentiment: node.sentiment,
         },
-        neighbors,
+        neighbors: uniqueNeighbors,
       })
       .then((res) => {
         if (cancelled) return
@@ -204,7 +252,7 @@ export default function NewsWeb() {
         else setAiExplain({ story: res.story || '', connections: res.connections || '', loading: false })
       })
       .catch((e: any) => {
-        if (!cancelled) setAiExplain({ story: '', connections: '', loading: false, error: e?.message || 'Failed to get AI explanation' })
+        if (!cancelled) setAiExplain({ story: '', connections: '', loading: false, error: e?.message || 'Could not make the AI summary. Try again in a moment.' })
       })
     return () => {
       cancelled = true
@@ -212,78 +260,69 @@ export default function NewsWeb() {
   }, [selectedId, graphVersion])
 
   const nodeColor = (n: any) => {
-    if (colorMode === 'sector') {
-      const base = SECTOR_COLOR.get(n.sector) || '#9aa3b2'
-      if (selectedId) {
-        if (n.id === selectedId) return '#ffd479'
-        if (adjacency.get(selectedId)?.some((a) => a.id === n.id)) return base
-        return '#2b2b2b'
-      }
-      return base
-    }
-    if (!selectedId) return '#d4af6a'
-    if (n.id === selectedId) return '#ffd479'
-    if (adjacency.get(selectedId)?.some((a) => a.id === n.id)) return '#e0b85a'
-    return '#3a3a3a'
+    const sectorColor = SECTOR_COLOR.get(n.sector) || '#9aa3b2'
+    const base = colorMode === 'sector' ? sectorColor : '#2dd4bf'
+    if (!selectedId) return base
+    if (n.id === selectedId) return '#a7f3ea'
+    if (adjacency.get(selectedId)?.some((a) => a.id === n.id)) return base
+    return '#22303a'
   }
   const linkColor = (l: any) => {
     if (selectedId && (l.source?.id === selectedId || l.source === selectedId || l.target?.id === selectedId || l.target === selectedId))
-      return 'rgba(212,175,106,0.6)'
-    return 'rgba(120,120,120,0.12)'
+      return 'rgba(45,212,191,0.55)'
+    return 'rgba(140,170,180,0.13)'
   }
 
   return (
     <div className="max-w-[1400px] mx-auto">
       <div className="mb-5">
-        <div className="text-center">
-          <h1 className="font-display text-[26px] leading-tight text-ivory">
-            {company ? `${company} — News Globe` : 'Finance News Globe'}
-          </h1>
-          <p className="text-[13px] text-fog font-body mt-1">
-            {company
-              ? `Company-specific news for ${company}. Each node opens its source — click to read.`
-              : 'One living globe of finance news. Touch a node to read its summary and see the news it connects to.'}
-          </p>
-        </div>
-        <div className="flex items-center justify-center gap-2 flex-wrap mt-4">
-          <button
-            onClick={() => setColorMode((m) => (m === 'sector' ? 'source' : 'sector'))}
-            className={`text-[12px] font-body border border-hairline rounded-md px-3 py-2 hover:bg-white/[0.04] ${colorMode === 'sector' ? 'text-brass' : 'text-fog'}`}
-          >
-            {colorMode === 'sector' ? 'Color: By sector' : 'Color: By source'}
-          </button>
+        <h1 className="font-display text-[22px] font-semibold text-ivory tracking-tight">
+          {company ? company + ' news' : 'News globe'}
+        </h1>
+        <p className="text-[12px] text-ash font-body mt-1">
+          {company
+            ? 'Stories about ' + company + ' from many sources. Click a glowing point to read one.'
+            : 'Live news from many sources as points on a globe. Click a glowing point to read that story.'}
+        </p>
+        <div className="flex items-center gap-2 flex-wrap mt-4">
+          <div className="flex items-center gap-2 bg-slate rounded-lg pl-3 pr-2 py-2 border border-hairline focus-within:border-brass transition-colors">
+            <span className="material-symbols-outlined text-[16px] text-fog">search</span>
             <input
               value={symbol}
               onChange={(e) => setSymbol(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter' && symbol.trim()) load({ symbol: symbol.trim() }) }}
-              placeholder="Search ticker / company"
-              className="text-[12px] font-body bg-ink border border-hairline rounded-md px-3 py-2 text-ivory placeholder:text-ash/70 focus:outline-none focus:border-brass/50 w-[220px]"
+              placeholder="Search a company or ticker"
+              className="naked-input w-[200px] border-none bg-transparent text-[12px] text-ivory shadow-none outline-none placeholder:text-ash/70 font-body"
             />
             <button
               onClick={() => symbol.trim() && load({ symbol: symbol.trim() })}
               disabled={loading || !symbol.trim()}
-              className="text-[12px] font-body bg-accent text-white rounded-md px-3 py-2 font-semibold hover:brightness-110 disabled:opacity-50"
+              className="text-[12px] font-body bg-accent text-white rounded-md px-3 py-1.5 font-semibold hover:brightness-110 disabled:opacity-50"
             >
-              Search news
+              Search
             </button>
-            <button
-              onClick={() => load({})}
-              className="text-[12px] font-body text-fog border border-hairline rounded-md px-3 py-2 hover:bg-white/[0.04]"
-            >
-              Sample set
-            </button>
-            <button
-              onClick={() => load({ live: true })}
-              disabled={loading}
-            className="text-[12px] font-body bg-accent text-white rounded-md px-3 py-2 font-semibold hover:brightness-110 disabled:opacity-50"
+          </div>
+          <select
+            value={colorMode}
+            onChange={(e) => setColorMode(e.target.value as 'source' | 'sector')}
+            className="text-[12px] font-body bg-slate border border-hairline rounded-lg px-3 py-2 text-fog focus:outline-none focus:border-brass/50"
+            aria-label="Point colors"
           >
-            {loading ? 'Building globe…' : 'Fetch live finance news'}
+            <option value="source">All points one color</option>
+            <option value="sector">Color by topic</option>
+          </select>
+          <button
+            onClick={() => load({})}
+            className="text-[12px] font-body text-fog border border-hairline rounded-lg px-3 py-2 hover:bg-white/[0.04]"
+          >
+            Try sample stories
           </button>
           <button
-            onClick={() => setCurrentPage('chat')}
-            className="text-[12px] font-body text-fog hover:text-brass transition-colors"
+            onClick={() => load({ live: true })}
+            disabled={loading}
+            className="text-[12px] font-body bg-accent text-white rounded-lg px-3 py-2 font-semibold hover:brightness-110 disabled:opacity-50"
           >
-            ← Dashboard
+            {loading ? 'Loading…' : 'Get live news'}
           </button>
         </div>
       </div>
@@ -292,7 +331,7 @@ export default function NewsWeb() {
         <div
           ref={wrapRef}
           className="relative bg-ink border border-hairline rounded-xl overflow-hidden"
-          style={{ height: size.h, background: 'radial-gradient(circle at 50% 45%, rgba(212,175,106,0.07), rgba(0,0,0,0) 60%)' }}
+          style={{ height: size.h, background: 'radial-gradient(circle at 50% 45%, rgba(45,212,191,0.08), rgba(0,0,0,0) 62%)' }}
           onMouseMove={(e) => {
             const rect = wrapRef.current?.getBoundingClientRect()
             if (rect) setMouse({ x: e.clientX - rect.left, y: e.clientY - rect.top })
@@ -302,7 +341,7 @@ export default function NewsWeb() {
             <div className="absolute inset-0 flex items-center justify-center z-10">
               <div className="flex flex-col items-center gap-3">
                 <div className="w-10 h-10 border-2 border-brass/30 border-t-brass rounded-full animate-spin" />
-                <span className="text-[13px] text-fog font-body">Weaving the news globe…</span>
+                <span className="text-[13px] text-fog font-body">Loading news…</span>
               </div>
             </div>
           )}
@@ -327,7 +366,7 @@ export default function NewsWeb() {
               style={{ left: Math.min(mouse.x + 14, size.w - 290), top: Math.min(mouse.y + 14, size.h - 90) }}
             >
               <p className="text-[12px] font-display text-ivory leading-snug">{hover.title}</p>
-              <p className="text-[11px] font-body text-fog mt-1 line-clamp-3">{hover.summary || 'Hovering…'}</p>
+              <p className="text-[11px] font-body text-fog mt-1 line-clamp-3">{hover.summary || 'Click to read this story.'}</p>
               <p className="text-[10px] font-body text-brass/80 mt-1">
                 {hover.source}{hover.sector ? ` · ${SECTOR_LABEL.get(hover.sector) || hover.sector}` : ''}
               </p>
@@ -342,8 +381,8 @@ export default function NewsWeb() {
               backgroundColor="rgba(0,0,0,0)"
               nodeLabel={(n: any) => ''}
               nodeColor={nodeColor}
-              nodeRelSize={5}
-              nodeVal={(n: any) => 1 + (degree.get(n.id) || 0) * 0.8}
+              nodeRelSize={1.6}
+              nodeVal={(n: any) => 1 + Math.min(3, degree.get(n.id) || 0) * 0.5}
               nodeResolution={16}
               nodeOpacity={0.95}
               linkColor={linkColor}
@@ -351,7 +390,7 @@ export default function NewsWeb() {
               linkDirectionalParticles={(l: any) => (selectedId && (l.source?.id === selectedId || l.source === selectedId || l.target?.id === selectedId || l.target === selectedId) ? 2 : 0)}
               linkDirectionalParticleWidth={1.6}
               linkDirectionalParticleSpeed={0.006}
-              linkDirectionalParticleColor={() => '#e0b85a'}
+              linkDirectionalParticleColor={() => '#5eead4'}
               onNodeHover={(n: any) => setHover(n || null)}
               onNodeClick={(n: any) => {
                 setSelectedId(n.id)
@@ -361,19 +400,19 @@ export default function NewsWeb() {
           )}
         </div>
 
-        <div className="bg-slateRaised border border-hairline rounded-xl p-4 h-[600px] overflow-y-auto">
+        <div className="bg-obsidian border border-hairline rounded-xl p-4 overflow-y-auto" style={{ height: size.h }}>
           {!selected && (
-            <div className="text-fog font-body text-[13px]">
-              <p className="mb-3 text-ivory font-display text-[15px]">How to read the globe</p>
-              <ul className="list-disc pl-4 space-y-2 text-[12px] text-fog">
-                <li>Each glowing node is one finance news story.</li>
-                <li>A line between two nodes means they are connected — same company, event, policy or market move.</li>
-                <li>Rotate by dragging. Scroll to zoom.</li>
-                <li>Click a node to read its AI summary and expand the connected stories (the "extensions").</li>
+            <div className="text-fog font-body">
+              <p className="mb-3 text-ivory font-display text-[15px]">How to read this globe</p>
+              <ul className="list-disc pl-4 space-y-2 text-[12px] text-fog leading-relaxed">
+                <li>Each glowing point is one news story.</li>
+                <li>A line between two points means the stories are about the same company or topic.</li>
+                <li>Drag to spin the globe. Scroll to zoom in or out.</li>
+                <li>Click a point to read that story, plus a short AI summary and related stories.</li>
               </ul>
-                <p className="mt-4 text-[12px] text-ash">
-                  {company ? `For ${company}: ` : ''}{nodes.length} stories · {links.length} connections loaded.
-                </p>
+              <p className="mt-4 text-[12px] text-ash">
+                {company ? 'For ' + company + ': ' : ''}{nodes.length} stories · {links.length} links
+              </p>
             </div>
           )}
           {selected && (
@@ -382,17 +421,17 @@ export default function NewsWeb() {
                 onClick={() => setSelectedId(null)}
                 className="text-[11px] text-fog hover:text-brass mb-3 font-body"
               >
-                ← Back to globe
+                ← All stories
               </button>
               <h2 className="font-display text-[16px] text-ivory leading-snug">{selected.title}</h2>
               <div className="flex items-center gap-2 mt-1 text-[11px] text-fog font-body">
                 <span>{selected.source}</span>
                 <span>·</span>
-                <span>{new Date(selected.publishedAt).toLocaleString()}</span>
+                <span>{new Date(selected.publishedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + ', ' + new Date(selected.publishedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</span>
               </div>
               {selected.sentiment && (
                 <span className={`text-[10px] font-mono rounded px-1.5 py-0.5 mr-1 ${selected.sentiment === 'pos' ? 'bg-gain/15 text-gain' : selected.sentiment === 'neg' ? 'bg-loss/15 text-loss' : 'bg-white/10 text-fog'}`}>
-                  {selected.sentiment === 'pos' ? 'Bullish' : selected.sentiment === 'neg' ? 'Bearish' : 'Neutral'}
+                  {selected.sentiment === 'pos' ? 'Good news' : selected.sentiment === 'neg' ? 'Bad news' : 'Neutral'}
                 </span>
               )}
               {selected.tickers && selected.tickers.length > 0 && (
@@ -405,13 +444,13 @@ export default function NewsWeb() {
                 </div>
               )}
               <p className="mt-3 text-[13px] text-ivory font-body leading-relaxed">
-                {selected.summary || 'No summary available for this story.'}
+                {selected.summary || 'No short summary for this story. Open the source to read it.'}
               </p>
 
               {aiExplain && (
                 <div className="mt-4 space-y-3 border-t border-hairline pt-3">
                   <div>
-                    <p className="text-[11px] uppercase tracking-wide text-brass font-body mb-1">AI summary</p>
+                    <p className="text-[12px] font-semibold text-ivory font-body mb-1">AI summary</p>
                     {aiExplain.loading ? (
                       <p className="text-[12px] text-fog font-body">Thinking…</p>
                     ) : aiExplain.error ? (
@@ -422,7 +461,7 @@ export default function NewsWeb() {
                   </div>
                   {aiExplain.connections && !aiExplain.loading && !aiExplain.error && (
                     <div>
-                      <p className="text-[11px] uppercase tracking-wide text-brass font-body mb-1">Why it connects</p>
+                      <p className="text-[12px] font-semibold text-ivory font-body mb-1">Why it connects</p>
                       <p className="text-[13px] text-ivory font-body leading-relaxed">{aiExplain.connections}</p>
                     </div>
                   )}
@@ -439,8 +478,8 @@ export default function NewsWeb() {
               </a>
 
               <div className="mt-5">
-                <p className="text-[12px] uppercase tracking-wide text-fog font-body mb-2">
-                  Connected stories ({related.length})
+                <p className="text-[13px] font-semibold text-ivory font-body mb-2">
+                  {'Related stories (' + related.length + ')'}
                 </p>
                 <div className="flex flex-col gap-2">
                   {related.map((r, i) => {

@@ -91,6 +91,24 @@ fn xml_link(block: &str) -> String {
     xml_tag(block, "link")
 }
 
+fn strip_markup(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '<' {
+            for n in chars.by_ref() {
+                if n == '>' {
+                    break;
+                }
+            }
+            out.push(' ');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn parse_feed(xml: &str, source_name: &str, category: &str) -> Vec<Value> {
     let parsed = crate::yahoo::parse_rss_items(xml);
     let mut items: Vec<Value> = Vec::new();
@@ -99,7 +117,7 @@ fn parse_feed(xml: &str, source_name: &str, category: &str) -> Vec<Value> {
         if n >= 4 {
             break;
         }
-        let title_raw = crate::yahoo::decode_entities(it.get("title").and_then(|v| v.as_str()).unwrap_or(""));
+        let title_raw = crate::yahoo::decode_entities(&strip_markup(it.get("title").and_then(|v| v.as_str()).unwrap_or("")));
         if title_raw.trim().is_empty() {
             continue;
         }
@@ -136,7 +154,7 @@ fn parse_feed(xml: &str, source_name: &str, category: &str) -> Vec<Value> {
         let tickers = extract_tickers(&title);
         let sector = classify_sector(&title, &tickers);
         let id = format!("{}{}", category.chars().next().unwrap_or('x'), (items.len() * 7919 + title.len() * 31 + ts as usize % 99991));
-        let summary_raw = crate::yahoo::decode_entities(it.get("description").and_then(|v| v.as_str()).unwrap_or(""));
+        let summary_raw = crate::yahoo::decode_entities(&strip_markup(it.get("description").and_then(|v| v.as_str()).unwrap_or("")));
         let summary: String = summary_raw.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect();
         items.push(json!({
             "id": format!("{}-{}", id, n),
@@ -180,7 +198,7 @@ fn parse_feed_legacy(xml: &str, source_name: &str, category: &str) -> Vec<Value>
         };
         let advance = if is_entry { "</entry>".len() } else { "</item>".len() };
         rest = &rest[block.len() + advance..];
-        let title_raw = crate::yahoo::decode_entities(&xml_tag(block, "title"));
+        let title_raw = crate::yahoo::decode_entities(&strip_markup(&xml_tag(block, "title")));
         if title_raw.is_empty() { continue; }
         let dash = title_raw.rfind(" - ");
         let title = match dash { Some(i) if i > 0 => title_raw[..i].trim().to_string(), _ => title_raw };
@@ -348,6 +366,29 @@ pub(crate) async fn news_get_graph(state: tauri::State<'_, crate::DbState>, payl
     Ok(graph)
 }
 
+fn dedupe_sentences(text: &str) -> String {
+    let mut seen: Vec<String> = Vec::new();
+    let mut out: Vec<String> = Vec::new();
+    for part in text.split(". ") {
+        let sent = part.trim().trim_end_matches('.');
+        if sent.is_empty() {
+            continue;
+        }
+        let key = sent.to_lowercase();
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        out.push(sent.to_string());
+    }
+    if out.is_empty() {
+        text.trim().to_string()
+    } else {
+        out.join(". ") + "."
+    }
+}
+
+
 #[tauri::command]
 pub(crate) async fn news_explain_node(state: tauri::State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
     let node = payload.as_ref().and_then(|p| p.get("node")).cloned().unwrap_or(json!({}));
@@ -357,7 +398,7 @@ pub(crate) async fn news_explain_node(state: tauri::State<'_, crate::DbState>, p
     // Try the configured LLM first; fall back to a deterministic explanation.
     let (pid, mdl, base, key, cands) = { let conn = state.0.lock().map_err(|e| e.to_string())?; let r = crate::llm::resolve_provider(&conn, None, None); let c = crate::llm::provider_models(&conn, &r.0); (r.0, r.1, r.2, r.3, c) };
     let llm_result = {
-        let needs: Vec<&str> = vec!["Explain this finance headline in 2-3 sentences: what happened and why it matters.", "Then list how it connects to each neighbouring headline with a one-line reason each.", "Reply with JSON only: {\"story\":\"...\",\"connections\":\"...\"}"];
+        let needs: Vec<&str> = vec!["Explain this finance headline in 2-3 sentences in simple, plain English: what happened and why it matters. Do not repeat any sentence. Do not include HTML, links, or markup.", "Then list how it connects to each neighbouring headline with a one-line reason each.", "Reply with JSON only: {\"story\":\"...\",\"connections\":\"...\"}"];
         let user = format!("Headline: {}\nSummary: {}\nNeighbours: {}", title, summary, neighbors.iter().map(|n| n.get("title").and_then(|v| v.as_str()).unwrap_or("")).collect::<Vec<_>>().join("; "));
         let messages = vec![
             json!({"role": "system", "content": needs.join(" ")}),
@@ -370,17 +411,22 @@ pub(crate) async fn news_explain_node(state: tauri::State<'_, crate::DbState>, p
         let end = text.rfind('}');
         if let (Some(a), Some(b)) = (start, end) {
             if let Ok(parsed) = serde_json::from_str::<Value>(&text[a..=b]) {
-                let story = parsed.get("story").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let connections = parsed.get("connections").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let story = dedupe_sentences(parsed.get("story").and_then(|v| v.as_str()).unwrap_or(""));
+                let connections = dedupe_sentences(parsed.get("connections").and_then(|v| v.as_str()).unwrap_or(""));
                 if !story.is_empty() { return Ok(json!({"story": story, "connections": connections})); }
             }
         }
     }
-    let connections = neighbors.iter().map(|n| {
+    let mut conn_lines: Vec<String> = Vec::new();
+    for n in &neighbors {
         let t = n.get("title").and_then(|v| v.as_str()).unwrap_or("");
         let r = n.get("reason").and_then(|v| v.as_str()).unwrap_or("Related coverage");
-        format!("{} — {}", t, r)
-    }).collect::<Vec<_>>().join("\n");
+        let line = format!("{} — {}", t, r);
+        if !conn_lines.contains(&line) {
+            conn_lines.push(line);
+        }
+    }
+    let connections = conn_lines.join("\n");
     let story = if !summary.is_empty() {
         summary
     } else {
