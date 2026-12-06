@@ -1626,7 +1626,7 @@ fn score_answer(answer: &str, question: &Value) -> (f64, f64, Vec<Value>) {
             }
             "must_calculate" => {
                 if let Some(s) = value.as_str() {
-                    let tol = rule.get("tolerance").and_then(|v| v.as_f64()).unwrap_or(0.1);
+                    let tol = rule.get("tolerance").and_then(|v| v.as_f64()).unwrap_or_else(|| match question.get("difficulty").and_then(|v| v.as_str()) { Some("L4") => 0.03, Some("L3") => 0.05, _ => 0.1 });
                     let cleaned: String = s.chars().filter(|c| !matches!(c, '~' | '$' | ',' | '%')).collect();
                     let num_val: Option<f64> = {
                         let mut num_s = String::new();
@@ -1760,11 +1760,17 @@ async fn tool_run_benchmark(app: &Option<AppHandle>, action: &str, limit: Option
         let (answer, error_text) = {
             let mut ans = String::new();
             let mut err = String::new();
+            let context_text = q.get("context").and_then(|v| v.as_str()).unwrap_or("");
+            let base_user = if context_text.trim().is_empty() {
+                question_text.clone()
+            } else {
+                format!("Use only the following source excerpt to answer.\n\nExcerpt:\n{}\n\nQuestion: {}", context_text, question_text)
+            };
             for attempt in 0..2 {
                 let user_content = if attempt == 0 {
-                    question_text.clone()
+                    base_user.clone()
                 } else {
-                    format!("{}\n\nAnswer directly: show brief steps, then give the final numeric answer clearly on its own line. Do not leave the answer empty.", question_text)
+                    format!("{}\n\nAnswer directly: show brief steps, then give the final numeric answer clearly on its own line. Do not leave the answer empty.", base_user)
                 };
                 let messages = vec![
                     json!({"role": "system", "content": "You are a finance expert being evaluated on a rigorous benchmark. Answer with structured steps: state the formula/method, show each calculation step, then give the final numeric answer clearly (with units) on its own line. Be direct and factual; do not hedge with generic disclaimers. If the question has multiple parts, answer every part."}),

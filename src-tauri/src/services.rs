@@ -887,12 +887,18 @@ pub(crate) async fn benchmark_run_question(state: State<'_, crate::DbState>, pay
     // Up to two attempts: reasoning-heavy models sometimes return empty
     // content (tokens spent thinking), and transient provider errors are
     // common. The retry asks explicitly for a direct visible answer.
+    let context = ps(&payload, "context");
+    let base_user = if context.trim().is_empty() {
+        question.clone()
+    } else {
+        format!("Use only the following source excerpt to answer. Show brief steps, then the final numeric answer.\n\nExcerpt:\n{}\n\nQuestion: {}", context, question)
+    };
     let mut last_err = String::new();
     for attempt in 0..2 {
         let user_content = if attempt == 0 {
-            question.clone()
+            base_user.clone()
         } else {
-            format!("{}\n\nAnswer directly: show brief steps, then give the final numeric answer clearly on its own line. Do not leave the answer empty.", question)
+            format!("{}\n\nAnswer directly: show brief steps, then give the final numeric answer clearly on its own line. Do not leave the answer empty.", base_user)
         };
         let messages = vec![
             json!({"role": "system", "content": "You are a finance expert being evaluated on a rigorous benchmark. Answer with structured steps: state the formula/method, show each calculation step, then give the final numeric answer clearly (with units) on its own line. Be direct and factual; do not hedge with generic disclaimers. If the question has multiple parts, answer every part."}),

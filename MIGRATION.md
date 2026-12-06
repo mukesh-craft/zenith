@@ -291,3 +291,44 @@ untrusted web/social content, and local data exposure — not network DDoS.
   honors any requested date. The page preserves the previous chain and
   expiry list across transient errors, and color-scheme: dark is set
   globally so native selects render readable on the black theme.
+
+## Benchmark expansion: full audit, external datasets, L4 open-book tier (2026-12-06)
+
+Dataset grew 84 -> 107 questions (L1 10, L2 48, L3 26, L4 23).
+- Full re-audit of the original 84: every computed rubric value was
+  recomputed. Additional fixes beyond the previous round: #7 gained a
+  numeric gain-to-pain (1.4), #8 correlation=1 rubric reworded (the old
+  "1.0" substring passed on "21.0"), #21 gained its missing numeric
+  answer (Cornish-Fisher 99% VaR ≈ 5.1%), #35 rubric now scores the
+  asked H2 growth (17.6%) instead of an unasked margin, #45 Beneish
+  descriptions corrected (the claimed -1.1 was fabricated; the index
+  pattern flags risk vs the -1.78 threshold), #51 "cap" stem fixed for
+  whole-word matching, #20 second investor now has a share count,
+  #13/#29/#32 descriptions corrected.
+- External datasets (with attribution; see source field per question):
+  FinanceBench open-book sample (Patronus AI, CC-BY-NC-4.0): 11 items
+  imported with their filing excerpts as context (9 numeric extraction
+  + Adobe margin trend + AES inventory turnover), answers verified
+  against the excerpt evidence. FinQA via the FLARE mirror (MIT):
+  6 items (earnings tables + text) with percent answers normalized to
+  percent units and verified against the context tables.
+  Samaya AI FrontierFinance: NOT imported - the dataset is gated with
+  a no-reshare/anti-contamination condition, so its 220 queries cannot
+  be redistributed inside the app. Instead 6 original workflow-style
+  L4 questions were authored in that spirit (credit comparison,
+  covenant analysis, DCF sensitivity, options hedging, rates/FX,
+  earnings-table reasoning) on synthetic excerpts with verified math.
+  FinBen/PIXIU similarly informed task types only (extraction +
+  forecasting style), not imported data.
+- Scoring hardening: numeric tolerance now scales by difficulty when a
+  rule has no explicit tolerance (L1/L2 10%, L3 5%, L4 3%) in both the
+  page scorer and the Rig-tool Rust scorer, so frontier models get no
+  free passes on the hardest tier. Open-book questions send their
+  source excerpt with the question (page, backend command, and Rig
+  benchmark tool) and the details view shows the excerpt + source.
+- Benchmark page bug fixes: misleading "questions never leave your
+  device" copy corrected; a failed save no longer strands the running
+  state or loses the results; legacy Rig-run answers starting with
+  "[error:" are shown as no-response; in-progress runs are persisted
+  to localStorage after every question and can be resumed/discarded
+  after a restart (previously a closed app lost the whole run).

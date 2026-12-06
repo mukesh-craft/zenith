@@ -135,8 +135,8 @@ const api: Api = {
   getBenchmarkRuns: () => call('benchmark_get_runs'),
   saveBenchmarkRun: (modelName, provider, results) =>
     call('benchmark_save_run', { modelName, provider, results }),
-  runBenchmarkQuestion: (question, provider, model) =>
-    call('benchmark_run_question', { question, provider, model }),
+  runBenchmarkQuestion: (question, provider, model, context) =>
+    call('benchmark_run_question', { question, provider, model, context: context || '' }),
 
   // Market
   getMarketQuote: (symbol) => call('market_quote', { symbol }),

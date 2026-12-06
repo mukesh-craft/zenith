@@ -8,6 +8,8 @@ interface Question {
   category: string
   subcategory: string
   question: string
+  context?: string
+  source?: string
   difficulty: string
   points: number
   rubric: any[]
@@ -65,7 +67,7 @@ function scoreAnswer(answer: string, question: Question): { score: number; maxSc
       case 'must_calculate': {
         const val = rule.value as string
         const numVal = parseFloat(val.replace(/[~$,%]/g, ''))
-        const tol = typeof rule.tolerance === 'number' ? rule.tolerance : 0.1
+        const tol = typeof rule.tolerance === 'number' ? rule.tolerance : question.difficulty === 'L4' ? 0.03 : question.difficulty === 'L3' ? 0.05 : 0.1
         if (!isNaN(numVal)) {
           // Unit-aware numeric match: handles negatives, %, and Indian/global
           // scale words (crore, lakh, million, billion, thousand, k) so an
@@ -123,7 +125,14 @@ export default function Benchmark() {
   const [providers, setProviders] = useState<any[]>([])
   const [showResults, setShowResults] = useState(false)
   const [lastRunResult, setLastRunResult] = useState<any>(null)
-  const [difficulty, setDifficulty] = useState<'all' | 'L1' | 'L2' | 'L3'>('all')
+  const [difficulty, setDifficulty] = useState<'all' | 'L1' | 'L2' | 'L3' | 'L4'>('all')
+  const [partial, setPartial] = useState<any>(null)
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem('zenith-benchmark-partial')
+      if (raw) { const p = JSON.parse(raw); if (p?.results?.length) setPartial(p) }
+    } catch {}
+  }, [])
   const [selectedCategories, setSelectedCategories] = useState<string[]>([])
 
   useEffect(() => {
@@ -172,7 +181,7 @@ export default function Benchmark() {
     let answer = ''
     let errorText = ''
     try {
-      const response = await window.api.runBenchmarkQuestion(q.question, selectedProvider, effectiveModel)
+      const response = await window.api.runBenchmarkQuestion(q.question, selectedProvider, effectiveModel, q.context || '')
       answer = response?.answer || ''
       errorText = response?.error ? String(response.error) : ''
     } catch (e: any) {
@@ -192,14 +201,41 @@ export default function Benchmark() {
       const q = filteredQuestions[i]
       setState(prev => ({ ...prev, progress: (i / filteredQuestions.length) * 100, currentQuestion: q.question, currentIndex: i }))
       results.push(await askQuestion(q))
+      try { localStorage.setItem('zenith-benchmark-partial', JSON.stringify({ provider: selectedProvider, model: effectiveModel, results, savedAt: Date.now() })) } catch {}
     }
-    const run = await window.api.saveBenchmarkRun(effectiveModel, selectedProvider, results)
-    setLastRunResult({ ...run, results, modelName: effectiveModel, provider: selectedProvider })
+    let run: any = null
+    try { run = await window.api.saveBenchmarkRun(effectiveModel, selectedProvider, results) } catch {}
+    setLastRunResult(run ? { ...run, results, modelName: effectiveModel, provider: selectedProvider } : { results, modelName: effectiveModel, provider: selectedProvider })
+    try { localStorage.removeItem('zenith-benchmark-partial') } catch {}
+    setPartial(null)
     setShowResults(true)
     setState({ running: false, progress: 100, currentQuestion: '', currentIndex: filteredQuestions.length, results })
     window.api?.getBenchmarkRuns().then(r => setRuns(r || []))
   }
 
+  const resumePartial = async () => {
+    if (!partial?.results?.length || state.running) return
+    const results: RunResult[] = [...partial.results]
+    const doneIds = new Set(results.map(r => r.questionId))
+    const remaining = questions.filter(q => !doneIds.has(q.id))
+    if (!remaining.length) { setPartial(null); return }
+    setState(prev => ({ ...prev, running: true, progress: 0, currentIndex: 0 }))
+    setShowResults(false)
+    for (let k = 0; k < remaining.length; k++) {
+      const q = remaining[k]
+      setState(prev => ({ ...prev, progress: (k / remaining.length) * 100, currentQuestion: q.question, currentIndex: k }))
+      results.push(await askQuestion(q))
+      try { localStorage.setItem('zenith-benchmark-partial', JSON.stringify({ provider: selectedProvider, model: effectiveModel, results, savedAt: Date.now() })) } catch {}
+    }
+    let run: any = null
+    try { run = await window.api.saveBenchmarkRun(effectiveModel, selectedProvider, results) } catch {}
+    setLastRunResult(run ? { ...run, results, modelName: effectiveModel, provider: selectedProvider } : { results, modelName: effectiveModel, provider: selectedProvider })
+    try { localStorage.removeItem('zenith-benchmark-partial') } catch {}
+    setPartial(null)
+    setShowResults(true)
+    setState({ running: false, progress: 100, currentQuestion: '', currentIndex: remaining.length, results })
+    window.api?.getBenchmarkRuns().then(r => setRuns(r || []))
+  }
   const retryFailed = async () => {
     if (!lastRunResult?.results?.length || state.running) return
     const results = [...lastRunResult.results]
@@ -215,8 +251,11 @@ export default function Benchmark() {
     }
     const modelName = effectiveModel || lastRunResult.modelName
     const provider = lastRunResult.provider || selectedProvider
-    const run = await window.api.saveBenchmarkRun(modelName, provider, results)
-    setLastRunResult({ ...run, results, modelName, provider })
+    let run: any = null
+    try { run = await window.api.saveBenchmarkRun(modelName, provider, results) } catch {}
+    setLastRunResult(run ? { ...run, results, modelName, provider } : { results, modelName, provider })
+    try { localStorage.removeItem('zenith-benchmark-partial') } catch {}
+    setPartial(null)
     setState({ running: false, progress: 100, currentQuestion: '', currentIndex: failed.length, results })
     window.api?.getBenchmarkRuns().then(r => setRuns(r || []))
   }
@@ -266,14 +305,23 @@ export default function Benchmark() {
       <div className="flex items-center justify-between mb-6 flex-wrap gap-2">
         <div className="min-w-0">
           <h2 className="font-display text-[22px] font-semibold text-ivory tracking-tight">ZenithFinanceBench</h2>
-          <p className="text-[12px] text-ash font-body mt-0.5">Proprietary closed-source finance AI benchmark — {questions.length} questions, {categories.length} categories, 3 difficulty levels (L1 Applied · L2 Expert · L3 Frontier)</p>
+          <p className="text-[12px] text-ash font-body mt-0.5">Proprietary closed-source finance AI benchmark — {questions.length} questions, {categories.length} categories, 4 difficulty levels (L1 Applied · L2 Expert · L3 Frontier · L4 Open-Book)</p>
         </div>
         <div className="flex items-center gap-2">
           <span className="material-symbols-outlined text-brass" style={{ fontSize: 20 }}>verified</span>
-          <span className="text-[11px] text-fog font-body">Questions never leave your device</span>
+          <span className="text-[11px] text-fog font-body">Questions go only to your selected provider</span>
         </div>
       </div>
 
+      {partial && !showResults && !state.running && (
+        <div className="bg-slate border border-brass/40 rounded-lg p-4 mb-6 flex items-center justify-between gap-3 flex-wrap">
+          <p className="text-[12px] text-fog font-body">Unfinished benchmark run found ({partial.results.length} answered). Resume it with the currently selected provider/model, or discard it.</p>
+          <div className="flex gap-2">
+            <button onClick={resumePartial} className="btn-brass px-4 py-2 text-[12px] font-body">Resume run</button>
+            <button onClick={() => { try { localStorage.removeItem('zenith-benchmark-partial') } catch {} setPartial(null) }} className="border border-hairline text-fog font-body text-[12px] rounded-md px-4 py-2 hover:bg-white/[0.04]">Discard</button>
+          </div>
+        </div>
+      )}
       {/* Controls */}
       <div className="bg-slate border border-hairline rounded-lg p-5 mb-6">
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-4">
@@ -299,6 +347,7 @@ export default function Benchmark() {
               <option value="L1">L1 — Applied ({questions.filter(q => q.difficulty === 'L1').length})</option>
               <option value="L2">L2 — Expert ({questions.filter(q => q.difficulty === 'L2').length})</option>
               <option value="L3">L3 — Frontier ({questions.filter(q => q.difficulty === 'L3').length})</option>
+              <option value="L4">L4 — Open-Book Research ({questions.filter(q => q.difficulty === 'L4').length})</option>
             </select>
           </div>
           <div className="flex items-end">
@@ -410,7 +459,7 @@ export default function Benchmark() {
                     <div className="relative w-20 h-20 mx-auto mb-2">
                       <svg className="w-20 h-20 transform -rotate-90">
                         <circle cx="40" cy="40" r="36" stroke="#2A2D35" strokeWidth="6" fill="none" />
-                        <circle cx="40" cy="40" r="36" stroke={d.level === 'L3' ? '#3CD1C6' : d.level === 'L2' ? '#30D158' : d.level === 'L1' ? '#8C9099' : '#565A62'} strokeWidth="6" fill="none" strokeDasharray={`${d.accuracy * 2.26} 226`} strokeLinecap="round" />
+                        <circle cx="40" cy="40" r="36" stroke={d.level === 'L4' ? '#3CD1C6' : d.level === 'L3' ? '#30D158' : d.level === 'L2' ? '#8C9099' : '#565A62'} strokeWidth="6" fill="none" strokeDasharray={`${d.accuracy * 2.26} 226`} strokeLinecap="round" />
                       </svg>
                       <span className="absolute inset-0 flex items-center justify-center text-[16px] font-mono font-medium text-ivory">{Math.round(d.accuracy)}%</span>
                     </div>
@@ -438,13 +487,13 @@ export default function Benchmark() {
             <div className="space-y-3 max-h-[500px] overflow-y-auto pr-2">
               {lastRunResult.results.map((r: RunResult, i: number) => {
                 const q = questions.find(q => q.id === r.questionId)
-                const answered = r.answered ?? (r.answer ? r.answer.trim().length > 0 : false)
+                const answered = r.answered ?? (r.answer ? r.answer.trim().length > 0 && !r.answer.trim().startsWith('[error') : false)
                 const pct = r.maxScore > 0 ? (r.score / r.maxScore) * 100 : 0
                 return (
                   <div key={i} className={`p-4 rounded-lg border ${pct >= 70 ? 'border-gain/30 bg-gain/[0.03]' : pct >= 40 ? 'border-brass/30 bg-brass/[0.03]' : 'border-loss/30 bg-loss/[0.03]'}`}>
                     <div className="flex items-center justify-between mb-2">
                       <div className="flex items-center gap-2">
-                        <span className={`text-[11px] font-mono font-medium px-2 py-0.5 rounded ${r.difficulty === 'L3' ? 'bg-brass/20 text-brass' : r.difficulty === 'L2' ? 'bg-gain/20 text-gain' : r.difficulty === 'L1' ? 'bg-fog/20 text-fog' : 'bg-ash/20 text-ash'}`}>{r.difficulty}</span>
+                        <span className={`text-[11px] font-mono font-medium px-2 py-0.5 rounded ${r.difficulty === 'L4' ? 'bg-brass/20 text-brass' : r.difficulty === 'L3' ? 'bg-gain/20 text-gain' : r.difficulty === 'L2' ? 'bg-fog/20 text-fog' : 'bg-ash/20 text-ash'}`}>{r.difficulty}</span>
                         <span className="text-[11px] text-ash font-body">{q?.category} → {q?.subcategory}</span>
                       </div>
                       <div className="flex items-center gap-3">
@@ -453,6 +502,13 @@ export default function Benchmark() {
                       </div>
                     </div>
                     <p className="text-[13px] text-ivory font-body mb-2">{q?.question}</p>
+
+                    {q?.context && (
+                      <details className="mb-2">
+                        <summary className="text-[11px] text-brass font-body cursor-pointer hover:text-ivory">Source excerpt{q?.source ? ' — ' + q.source : ''}</summary>
+                        <p className="text-[11px] text-ash font-body mt-1 whitespace-pre-wrap break-words max-h-48 overflow-y-auto pr-2">{q.context}</p>
+                      </details>
+                    )}
 
                     {/* Rubric details */}
                     <div className="space-y-1 mt-3">
