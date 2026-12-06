@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use std::sync::Mutex;
 use tauri::Manager;
 
+pub(crate) mod agent;
 pub(crate) mod backtest;
 pub(crate) mod llm;
 pub(crate) mod news;

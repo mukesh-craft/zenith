@@ -103,6 +103,9 @@ export default function Benchmark() {
     window.api?.getSetting('selectedModel').then(s => { if (s) setSelectedModel(s) })
   }, [])
 
+  const providerModels: string[] = providers.find((p: any) => p.id === selectedProvider)?.models || []
+  const effectiveModel = providerModels.includes(selectedModel) ? selectedModel : (providerModels[0] || selectedModel)
+
   const categories = [...new Set(questions.map(q => q.category))]
   const filteredQuestions = questions.filter(q => {
     if (difficulty !== 'all' && q.difficulty !== difficulty) return false
@@ -134,7 +137,7 @@ export default function Benchmark() {
       const start = Date.now()
       let answer = ''
       try {
-        const response = await window.api.runBenchmarkQuestion(q.question, selectedProvider, selectedModel)
+        const response = await window.api.runBenchmarkQuestion(q.question, selectedProvider, effectiveModel)
         answer = response?.answer || response?.error || ''
       } catch { answer = '' }
       const responseTimeMs = Date.now() - start
@@ -143,8 +146,8 @@ export default function Benchmark() {
       results.push({ questionId: q.id, correct, score, maxScore, responseTimeMs, category: q.category, difficulty: q.difficulty, answer, answered: answer.trim().length > 0, details })
     }
 
-    const run = await window.api.saveBenchmarkRun(selectedModel, selectedProvider, results)
-    setLastRunResult({ ...run, results, modelName: selectedModel, provider: selectedProvider })
+    const run = await window.api.saveBenchmarkRun(effectiveModel, selectedProvider, results)
+    setLastRunResult({ ...run, results, modelName: effectiveModel, provider: selectedProvider })
     setShowResults(true)
     setState({ running: false, progress: 100, currentQuestion: '', currentIndex: filteredQuestions.length, results })
     window.api?.getBenchmarkRuns().then(r => setRuns(r || []))
@@ -214,11 +217,10 @@ export default function Benchmark() {
             </select>
           </div>
           <div>
-            <label className="text-[12px] text-ash font-body block mb-1">Model</label>
-            <select value={selectedModel} onChange={e => setSelectedModel(e.target.value)} className="w-full bg-ink border border-hairline rounded px-3 py-2 text-[13px] text-ivory font-body">
-              {(providers.find((p: any) => p.id === selectedProvider)?.models || []).map((m: string) => (<option key={m} value={m}>{m}</option>))}
-              {!(providers.find((p: any) => p.id === selectedProvider)?.models?.length) && (<option value={selectedModel}>{selectedModel || 'Default model'}</option>)}
-            </select>
+            <label className="text-[12px] text-ash font-body block mb-1">Model (from Settings)</label>
+            <div className="flex h-[38px] items-center truncate rounded border border-hairline bg-ink px-3 text-[13px] text-ivory font-body" title={effectiveModel || undefined}>
+              {effectiveModel || '—'}
+            </div>
           </div>
           <div>
             <label className="text-[12px] text-ash font-body block mb-1">Difficulty</label>
@@ -252,7 +254,7 @@ export default function Benchmark() {
             <div className="w-full h-2 bg-ink rounded-full overflow-hidden mb-2">
               <div className="h-full bg-brass rounded-full transition-all duration-300" style={{ width: `${state.progress}%` }} />
             </div>
-            <p className="text-[12px] text-brass font-body truncate">Querying {selectedModel || selectedProvider} — Q{state.currentIndex + 1}: {state.currentQuestion}</p>
+            <p className="text-[12px] text-brass font-body truncate">Querying {effectiveModel || selectedProvider} — Q{state.currentIndex + 1}: {state.currentQuestion}</p>
           </div>
         )}
       </div>

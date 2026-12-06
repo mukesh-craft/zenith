@@ -521,6 +521,56 @@ pub(crate) async fn get_exchange_rates(base: &str) -> Value {
 
 // --- Crypto (CoinGecko, Yahoo fallback) ---
 
+pub(crate) async fn kraken_quotes() -> Vec<Value> {
+    let pairs: Vec<String> = POPULAR_CRYPTO.iter().map(|c| format!("{}USD", c.1)).collect();
+    let url = format!("https://api.kraken.com/0/public/Ticker?pair={}", pairs.join(","));
+    let Ok(data) = fetch_json(&url).await else { return Vec::new() };
+    let Some(result) = data.get("result") else { return Vec::new() };
+    let num = |v: &Value| -> f64 { v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok())).unwrap_or(0.0) };
+    let mut out = Vec::new();
+    for (id, sym, name) in POPULAR_CRYPTO {
+        let key = result.as_object().and_then(|obj| obj.keys().find(|k| k.ends_with(&format!("{}USD", sym)) || k.ends_with(&format!("Z{}", sym))));
+        let Some(k) = key else { continue };
+        let Some(t) = result.get(k) else { continue };
+        let arr = |field: &str, idx: usize| -> f64 {
+            t.get(field).and_then(|v| v.as_array()).and_then(|a| a.get(idx)).map(num).unwrap_or(0.0)
+        };
+        let price = arr("c", 0);
+        let open = arr("o", 0);
+        if price <= 0.0 { continue; }
+        let change = price - open;
+        out.push(json!({
+            "id": id, "symbol": sym, "name": name, "price": price,
+            "change24h": change,
+            "changePercent24h": if open > 0.0 { change / open * 100.0 } else { 0.0 },
+            "marketCap": 0,
+            "volume24h": arr("v", 1),
+            "high24h": arr("h", 1),
+            "low24h": arr("l", 1),
+        }));
+    }
+    out
+}
+
+pub(crate) async fn kraken_ohlc(coin_id: &str, days: i64) -> Vec<Value> {
+    let Some((_, sym, _)) = POPULAR_CRYPTO.iter().find(|c| c.0 == coin_id) else { return Vec::new() };
+    let pair = format!("{}USD", sym);
+    let interval = if days <= 1 { 15 } else if days <= 7 { 60 } else if days <= 30 { 240 } else { 1440 };
+    let url = format!("https://api.kraken.com/0/public/OHLC?pair={}&interval={}", pair, interval);
+    let Ok(data) = fetch_json(&url).await else { return Vec::new() };
+    let Some(result) = data.get("result") else { return Vec::new() };
+    let Some(key) = result.as_object().and_then(|o| o.keys().find(|k| k.ends_with(&pair) || k.ends_with(&format!("Z{}", sym)))) else { return Vec::new() };
+    let num = |v: &Value| -> f64 { v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok())).unwrap_or(0.0) };
+    result.get(key).and_then(|v| v.as_array()).map(|rows| rows.iter().filter_map(|r| {
+        let a = r.as_array()?;
+        Some(json!({
+            "timestamp": (a.first().and_then(|v| v.as_i64())?) * 1000,
+            "price": num(a.get(4)?),
+            "volume": num(a.get(6)?),
+        }))
+    }).collect()).unwrap_or_default()
+}
+
 pub(crate) async fn get_crypto_quotes() -> Vec<Value> {
     let ids = POPULAR_CRYPTO.iter().map(|c| c.0).collect::<Vec<_>>().join(",");
     let url = format!("https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids={}&order=market_cap_desc&per_page=20&page=1&sparkline=false", ids);
@@ -542,6 +592,8 @@ pub(crate) async fn get_crypto_quotes() -> Vec<Value> {
             }
         }
     }
+    let kraken = kraken_quotes().await;
+    if !kraken.is_empty() { return kraken; }
     // Yahoo fallback: BTC-USD style symbols.
     let symbols: Vec<String> = POPULAR_CRYPTO.iter().map(|c| format!("{}-USD", c.1)).collect();
     let quotes = get_quotes_concurrent(symbols).await;
@@ -747,6 +799,8 @@ pub(crate) async fn market_crypto_chart(payload: Option<Value>) -> Result<Value,
             return Ok(json!(pts));
         }
     }
+    let kraken_pts = kraken_ohlc(coin_id, days).await;
+    if !kraken_pts.is_empty() { return Ok(json!(kraken_pts)); }
     let (range, interval) = if days <= 7 { ("5d", "1h") } else if days <= 30 { ("1mo", "1d") } else if days <= 90 { ("3mo", "1d") } else { ("1y", "1d") };
     let sym = format!("{}-USD", POPULAR_CRYPTO.iter().find(|c| c.0 == coin_id).map(|c| c.1).unwrap_or("BTC"));
     let pts: Vec<Value> = get_chart(&sym, range, interval).await.iter().map(|p| json!({

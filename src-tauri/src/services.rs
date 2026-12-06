@@ -953,7 +953,7 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
         (conv_id, hist, ctx)
     };
 
-    let system = "You are Zenith, a finance research assistant. Answer with current, cited reasoning; be explicit about uncertainty and timestamps. This is informational only, not financial advice. Never claim to execute trades.";
+    let system = "You are Zenith, a finance research assistant. Answer directly with no preamble about yourself or your tools. For any current price, news, or factual market claim, use the provided tools (market_quote, market_chart, web_search, fetch_page, stock_news) to get live data first, then cite the sources you used. Be explicit about uncertainty and timestamps. This is informational only, not financial advice. Never claim to execute trades.";
     let mut messages = vec![json!({"role": "system", "content": system})];
     if !file_context.is_empty() {
         messages.push(json!({"role": "system", "content": format!("Attached file contents:\n{}", file_context)}));
@@ -963,7 +963,21 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
     let (provider_override, model_override): (Option<String>, Option<String>) = (None, None);
     let (pid, mdl, base, key, cands) = { let conn = lock_conn(&state)?; let r = llm::resolve_provider(&conn, provider_override.as_deref(), model_override.as_deref()); let c = llm::provider_models(&conn, &r.0); (r.0, r.1, r.2, r.3, c) };
     let (err_pid, err_mdl) = (pid.clone(), mdl.clone());
-    let result = llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, messages, 0.4, 4096).await;
+    // Agent harness first (live tools); fall back to single-shot cascade.
+    let mut tool_sources: Vec<Value> = Vec::new();
+    let agent_result: Result<(String, String, String), String> = if pid != "anthropic" {
+        match crate::agent::run_chat_agent(app.clone(), &pid, &mdl, &base, &key, messages.clone(), 0.4, 4096).await {
+            Ok((content, sources)) if !content.trim().is_empty() => { tool_sources = sources; Ok((content, pid.clone(), mdl.clone())) }
+            Ok(_) => Err("empty agent response".to_string()),
+            Err(e) => Err(e),
+        }
+    } else {
+        Err("anthropic single-shot".to_string())
+    };
+    let result = match agent_result {
+        Ok(v) => Ok(v),
+        Err(_) => llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, messages, 0.4, 8192).await,
+    };
     let full_response = match result {
         Ok((content, _, _)) if !content.is_empty() => content,
         Ok(_) => "I was unable to generate a response. Please try rephrasing your question.".to_string(),
@@ -998,12 +1012,21 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
         ).map_err(|e| e.to_string())?;
         let _ = conn.execute("UPDATE conversations SET updated_at = datetime('now') WHERE id = ?1", params![conversation_id]);
     }
+    {
+        let conn = lock_conn(&state)?;
+        for src in &tool_sources {
+            let _ = conn.execute(
+                "INSERT INTO sources (id, message_id, url, title, excerpt) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![uid(), message_id, src.get("url").and_then(|v| v.as_str()).unwrap_or(""), src.get("title").and_then(|v| v.as_str()).unwrap_or(""), src.get("excerpt").and_then(|v| v.as_str()).unwrap_or("")],
+            );
+        }
+    }
     let _ = app.emit("chat-end", "");
     Ok(json!({
         "conversationId": conversation_id,
         "messageId": message_id,
         "content": full_response,
-        "sources": [],
+        "sources": tool_sources,
         "toolCalls": [],
         "confidence": 0.5,
     }))

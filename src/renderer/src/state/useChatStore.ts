@@ -293,8 +293,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
         new Promise<null>((_, reject) => setTimeout(() => reject(new Error('timeout')), 120000))
       ])
       pendingResult = result
-      if (result && (result as any).conversationId && currentConversation && !currentConversation.id) {
-        set({ currentConversation: { ...get().currentConversation!, id: (result as any).conversationId } })
+      // Always adopt the backend conversation id (the captured variable is null for new chats,
+      // which previously lost the id and orphaned every follow-up into a fresh conversation).
+      const now = get().currentConversation
+      if (result && (result as any).conversationId && now) {
+        const withId = now.id ? now : { ...now, id: (result as any).conversationId }
+        const patchedMessages = withId.messages.map((m, i) =>
+          i === withId.messages.length - 1 && m.role === 'assistant'
+            ? { ...m, sources: (result as any).sources || m.sources, confidence: (result as any).confidence ?? m.confidence }
+            : m
+        )
+        set({ currentConversation: { ...withId, messages: patchedMessages } })
       }
     } catch (err) {
       console.error('Failed to send message:', err)
