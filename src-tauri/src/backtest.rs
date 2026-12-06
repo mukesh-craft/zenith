@@ -626,10 +626,24 @@ fn eval_regimes(points: &[Value], cfg: &Value, symbol: &str) -> Value {
 /// AST-sandboxed execution path: the spec file is validated by spec_bounds
 /// rules (no imports, allowlisted calls) before its functions are used to
 /// friction-adjust candidate scores in the evolve cycle.
-pub(crate) fn spec_execution(points: &[Value]) -> Option<(f64, f64, i64)> {
+pub(crate) fn manifest_spec_path() -> String {
+    format!("{}/assets/backtest_math.py", env!("CARGO_MANIFEST_DIR"))
+}
+
+/// Production spec resolution: the bundled resource inside the .app
+/// (tauri.conf bundle.resources), falling back to the manifest path in dev.
+fn resolve_spec_path(app: &tauri::AppHandle) -> String {
+    use tauri::Manager;
+    if let Ok(dir) = app.path().resource_dir() {
+        let p = dir.join("assets/backtest_math.py");
+        if p.exists() { return p.to_string_lossy().into_owned(); }
+    }
+    manifest_spec_path()
+}
+pub(crate) fn spec_execution(points: &[Value], spec_path: &str) -> Option<(f64, f64, i64)> {
     let closes: Vec<f64> = points.iter().filter_map(|v| v.get("close").and_then(|x| x.as_f64())).collect();
     if closes.len() < 21 { return None; }
-    let path = format!("{}/assets/backtest_math.py", env!("CARGO_MANIFEST_DIR"));
+    let path = spec_path;
     let script = r#"
 import importlib.util, json, sys, math
 data = json.load(sys.stdin)
@@ -673,10 +687,10 @@ pub(crate) struct SpecVariantExec {
 /// sandbox rules, execute it with restricted builtins on this series, and
 /// return per-variant (vol_scale, slippage_bps, position_size). Empty when
 /// python3 is unavailable - evolve then runs on typed mutations only.
-pub(crate) fn spec_variants(points: &[Value]) -> Vec<SpecVariantExec> {
+pub(crate) fn spec_variants(points: &[Value], spec_path: &str) -> Vec<SpecVariantExec> {
     let closes: Vec<f64> = points.iter().filter_map(|v| v.get("close").and_then(|x| x.as_f64())).collect();
     if closes.len() < 21 { return Vec::new(); }
-    let path = format!("{}/assets/backtest_math.py", env!("CARGO_MANIFEST_DIR"));
+    let path = spec_path;
     let script = r#"
 import ast, copy, importlib.util, json, math, sys
 data = json.load(sys.stdin)
@@ -761,8 +775,8 @@ print(json.dumps(out))
     }
     result
 }
-pub(crate) fn spec_bounds() -> (f64, f64, bool) {
-    let path = format!("{}/assets/backtest_math.py", env!("CARGO_MANIFEST_DIR"));
+pub(crate) fn spec_bounds(spec_path: &str) -> (f64, f64, bool) {
+    let path = spec_path;
     let script = r#"
 import ast, importlib.util, json, sys
 src = open(sys.argv[1]).read()
@@ -848,7 +862,7 @@ fn mutation_space(strategy: &str) -> Vec<(&'static str, Vec<f64>)> {
 }
 
 #[tauri::command]
-pub(crate) async fn backtest_evolve(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+pub(crate) async fn backtest_evolve(app: tauri::AppHandle, state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
     let symbol = payload.as_ref().and_then(|p| p.get("symbol")).and_then(|v| v.as_str()).unwrap_or("").to_string();
     let strategy = payload.as_ref().and_then(|p| p.get("strategy")).and_then(|v| v.as_str()).unwrap_or("sma_crossover").to_string();
     let range = payload.as_ref().and_then(|p| p.get("range")).and_then(|v| v.as_str()).unwrap_or("2y").to_string();
@@ -858,10 +872,11 @@ pub(crate) async fn backtest_evolve(state: State<'_, crate::DbState>, payload: O
     let points = crate::yahoo::get_chart(&symbol, &range, &interval).await;
     if points.len() < 60 { return Ok(json!({"error": "Insufficient data for self-evolution (need at least 60 bars)"})); }
 
-    let (max_stop, max_slip, spec_validated) = spec_bounds();
-    let mut variants = spec_variants(&points);
+    let spec_path = resolve_spec_path(&app);
+    let (max_stop, max_slip, spec_validated) = spec_bounds(&spec_path);
+    let mut variants = spec_variants(&points, &spec_path);
     if variants.is_empty() {
-        if let Some((vs, slip, pos)) = spec_execution(&points) {
+        if let Some((vs, slip, pos)) = spec_execution(&points, &spec_path) {
             variants.push(SpecVariantExec { name: "baseline".to_string(), vol_scale: vs, slippage_bps: slip, position_size: pos });
         }
     }
@@ -1379,7 +1394,7 @@ mod tests {
 
     #[test]
     fn backtest_math_py_passes_ast_sandbox() {
-        let path = format!("{}/assets/backtest_math.py", env!("CARGO_MANIFEST_DIR"));
+        let path = manifest_spec_path();
         let script = r#"
 import ast, importlib.util, json, sys
 src = open(sys.argv[1]).read()
@@ -1469,7 +1484,7 @@ mod tests_regime {
 
     #[test]
     fn spec_bounds_read_from_python_ast() {
-        let (max_stop, max_slip, validated) = spec_bounds();
+        let (max_stop, max_slip, validated) = spec_bounds(&manifest_spec_path());
         assert!(validated, "backtest_math.py must pass AST validation");
         assert!((max_stop - 0.15).abs() < 1e-9);
         assert!((max_slip - 1.0).abs() < 1e-9);
@@ -1493,7 +1508,7 @@ mod tests_spec_exec {
             let close = (100.0 * 1.001f64.powi(i as i32)) * (1.0 + 0.01 * (i as f64 / 9.0).sin());
             json!({"timestamp": (i as i64) * 86_400_000, "open": close, "high": close, "low": close, "close": close, "volume": 1})
         }).collect();
-        let (vol_scale, slip, pos) = spec_execution(&pts).expect("python3 spec execution must succeed on this host");
+        let (vol_scale, slip, pos) = spec_execution(&pts, &manifest_spec_path()).expect("python3 spec execution must succeed on this host");
         assert!((0.25..=2.0).contains(&vol_scale), "vol scale in clamp range: {}", vol_scale);
         assert!(slip > 0.0, "slippage bps must be positive: {}", slip);
         assert!(pos > 0, "position size must be positive: {}", pos);
@@ -1503,7 +1518,7 @@ mod tests_spec_exec {
     fn evolve_with_spec_execution_still_triggers_and_composes_safely() {
         let pts = gen_declining();
         let cfg = merge_config("sma_crossover", &json!({}));
-        let variants = spec_variants(&pts);
+        let variants = spec_variants(&pts, &manifest_spec_path());
         assert!(!variants.is_empty());
         let out = evolve_on_points_with_bounds(&pts, &cfg, "TEST", 0.15, 1.0, &variants);
         assert_eq!(out.get("triggered").and_then(|v| v.as_bool()), Some(true), "out: {}", out);
@@ -1531,7 +1546,7 @@ mod tests_variants {
     #[test]
     fn spec_variants_execute_mutated_functions() {
         let pts = gen_declining();
-        let variants = spec_variants(&pts);
+        let variants = spec_variants(&pts, &manifest_spec_path());
         assert!(variants.len() >= 5, "expected AST variants, got {}: {:?}", variants.len(), variants.iter().map(|v| &v.name).collect::<Vec<_>>());
         let names: Vec<&str> = variants.iter().map(|v| v.name.as_str()).collect();
         assert!(names.contains(&"baseline") && names.contains(&"risk50") && names.contains(&"slipload20"));
@@ -1551,7 +1566,7 @@ mod tests_variants {
     fn evolve_with_variants_evaluates_each_variant_safely() {
         let pts = gen_declining();
         let cfg = merge_config("sma_crossover", &json!({}));
-        let variants = spec_variants(&pts);
+        let variants = spec_variants(&pts, &manifest_spec_path());
         assert!(!variants.is_empty(), "python3 spec execution required for this test");
         let variant_names: Vec<&str> = variants.iter().map(|v| v.name.as_str()).collect();
         let out = evolve_on_points_with_bounds(&pts, &cfg, "TEST", 0.15, 1.0, &variants);

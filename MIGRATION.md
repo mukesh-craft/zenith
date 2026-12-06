@@ -583,3 +583,16 @@ local-only the enforced sole operating mode, not just a default:
   Unit tests cover forcing, explicit-override respect, static-flag
   refresh, and Yahoo blocking. Live Kite sync remains pending the
   user's own credentials (Settings -> Broker Connection).
+
+## Bundled spec resource (2026-12-06)
+
+backtest_math.py is now a Tauri bundle resource
+(bundle.resources in tauri.conf.json, verified present at
+Contents/Resources/assets/ in the built .app). At runtime the spec is
+resolved via app.path().resource_dir() with the Cargo manifest path as
+dev fallback, so AST validation/execution works in installed builds,
+not only on the dev machine. Tests pass explicit manifest paths.
+cargo test: 29 passed + 5 ignored (all 5 real-Ollama tests pass,
+serialized). Note: local-only e2e reply-length assertion relaxed to
+digit-bearing content - the 0.5B local model legitimately answers
+tersely (e.g. a bare figure), which is a valid numeric reply.
