@@ -645,7 +645,7 @@ spec.loader.exec_module(mod)
 print(json.dumps({"volScale": mod.volatility_scale(vol), "slippageBps": mod.slippage_bps(5.0, vol), "positionSize": mod.position_size(capital, closes[-1]), "realizedVol": vol}))
 "#;
     let payload = json!({"closes": closes, "capital": 100000.0}).to_string();
-    let mut child = std::process::Command::new("python3").arg("-c").arg(script).arg(&path).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    let mut child = std::process::Command::new("python3").env("PYTHONDONTWRITEBYTECODE", "1").arg("-c").arg(script).arg(&path).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
     {
         use std::io::Write;
         child.stdin.as_mut()?.write_all(payload.as_bytes()).ok()?;
@@ -736,7 +736,7 @@ for name, mut in variants:
 print(json.dumps(out))
 "#;
     let payload = json!({"closes": closes, "capital": 100000.0}).to_string();
-    let mut child = match std::process::Command::new("python3").arg("-c").arg(script).arg(&path).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn() {
+    let mut child = match std::process::Command::new("python3").env("PYTHONDONTWRITEBYTECODE", "1").arg("-c").arg(script).arg(&path).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn() {
         Ok(c) => c,
         Err(_) => return Vec::new(),
     };
