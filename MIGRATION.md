@@ -618,3 +618,16 @@ tersely (e.g. a bare figure), which is a valid numeric reply.
   the chat system prompt caps searches/fetches per question with a
   synthesize-once-supported rule - addressing duplicate-query spam
   observed in long research answers. Unit-tested (gate + budget).
+
+## Composer declutter: effort pill by the model control (2026-12-06)
+
+Chat composer bottom row had accumulated duplicate controls (model
+dropdown, a second model+effort pill, and the Simple/Expert segmented
+toggle). Simplified to: attach (+) -> model/provider dropdown ->
+effort pill (tier name only, psychology icon) -> spacer -> send.
+- Simple/Expert analysis-mode toggle removed from the UI; the mode is
+  pinned to expert (the previous default) in code.
+- Effort popover now shows only the tier name (model subtitle removed)
+  and highlights passed efforts ChatGPT-style: the track fill extends
+  to the knob, stops at or below the current tier are full-opacity
+  (dots and labels), stops above stay dimmed.
