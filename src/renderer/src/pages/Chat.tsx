@@ -706,6 +706,53 @@ export default function Chat() {
                         </div>
                       )}
                     </div>
+                    <div className="relative shrink-0">
+                      <button type="button" onClick={() => setEffortOpen(!effortOpen)} aria-haspopup="dialog" aria-expanded={effortOpen} title="Reasoning effort" className="flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-[12px] text-fog transition-colors hover:text-ivory">
+                        <span className="material-symbols-outlined text-[15px]" aria-hidden="true">psychology</span>
+                        <span>{effortTier.label}</span>
+                        <span className="material-symbols-outlined shrink-0 text-[14px] text-fog" aria-hidden="true">expand_more</span>
+                      </button>
+                      {effortOpen && (
+                        <div className="fixed inset-0 z-40" onClick={() => setEffortOpen(false)} />
+                      )}
+                      {effortOpen && (
+                        <div className="absolute bottom-full left-0 mb-2 w-[300px] rounded-[18px] bg-[#1d1d1f]/95 backdrop-blur border border-white/[0.12] shadow-2xl p-4 z-50" role="dialog" aria-label="Reasoning effort">
+                          <div className="text-center">
+                            <div className="text-[15px] font-medium text-[#409cff] leading-tight">{effortTier.label}</div>
+                          </div>
+                          <div
+                            className="relative h-[30px] mt-3 rounded-full bg-white/[0.10] cursor-pointer touch-none"
+                            onPointerDown={(e) => {
+                              const el = e.currentTarget
+                              el.setPointerCapture(e.pointerId)
+                              const pick = (clientX: number) => {
+                                const r = el.getBoundingClientRect()
+                                const ratio = Math.min(1, Math.max(0, (clientX - r.left) / r.width))
+                                const idx = Math.min(3, Math.max(0, Math.round(((ratio * 100) - 8) / 28)))
+                                pickEffort(EFFORT_TIERS[idx].id)
+                              }
+                              pick(e.clientX)
+                              const move = (ev: PointerEvent) => pick(ev.clientX)
+                              const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up) }
+                              window.addEventListener('pointermove', move)
+                              window.addEventListener('pointerup', up)
+                            }}
+                          >
+                            <span className="absolute inset-y-0 left-0 rounded-full bg-white/25 pointer-events-none" style={{ width: (8 + effortIdx * 28) + '%' }} />
+                            {EFFORT_TIERS.map((t, i) => (
+                              <span key={t.id} className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-[5px] w-[5px] rounded-full bg-white/70 pointer-events-none" style={{ left: (8 + i * 28) + '%', opacity: i <= effortIdx ? 1 : 0.35 }} />
+                            ))}
+                            <span className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-[24px] w-[24px] rounded-full bg-white shadow-md pointer-events-none" style={{ left: (8 + effortIdx * 28) + '%' }} />
+                          </div>
+                          <div className="flex justify-between text-[10px] text-ash mt-1 px-1">
+                            {EFFORT_TIERS.map((t, i) => (
+                              <span key={t.id} style={{ color: i <= effortIdx ? '#f5f5f7' : undefined }}>{t.label}</span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex-1" />
                     {/* Browser lives in the top toolbar, shortcut ⌘⇧B */}
                     
                     {isStreaming ? (
