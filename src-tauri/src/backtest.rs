@@ -1,3 +1,17 @@
+// Strategy backtesting engine (event-step simulation over bars).
+//
+// Framework decision (see MIGRATION.md, "Framework choices"): NautilusTrader
+// is the institutional event-driven standard (order-book replay, latency,
+// live parity) and Barter the embeddable Rust alternative — both become the
+// target when this app needs intraday/tick data or paper trading. For
+// daily-bar indicator strategies over Yahoo candles, this in-house engine
+// already models the relevant frictions (next-bar fills, flat/percent
+// commissions, fixed + volatility-based slippage) without embedding a full
+// trading platform. Monte Carlo *path generation* uses stochastic-rs (see
+// agent/extra_tools.rs simulate_stock); the bootstrap in monte_carlo()
+// below stays as-is because resampling realized strategy returns is the
+// correct method there (GBM would wrongly assume lognormal returns).
+
 // Backtesting engine (port of src/main/market/backtester.ts core):
 // indicators, strategy signals, portfolio simulation, metrics, Monte Carlo,
 // walk-forward validation, grid optimization, saved runs, LLM summary.

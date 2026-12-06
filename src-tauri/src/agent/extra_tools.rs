@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
 use super::{push_source, strip_tags, tool_stock_news, tool_web_search, AgentToolError, Sources};
+use stochastic_rs_stochastic::traits::ProcessExt;
 
 const BENCHMARK_QUESTIONS_JSON: &str = include_str!("../../assets/benchmark_questions.json");
 
@@ -710,30 +711,6 @@ fn tool_calculate(args: &CalculateArgs) -> Value {
         Err(e) => json!({"ok": false, "error": e}),
     }
 }
-struct SimpleRng(u64);
-
-impl SimpleRng {
-    fn next_u64(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.0 = x;
-        x.wrapping_mul(0x2545F4914F6CDD1D)
-    }
-    fn next_f64(&mut self) -> f64 {
-        ((self.next_u64() >> 11) as f64) / ((1u64 << 53) as f64)
-    }
-    fn gaussian(&mut self) -> f64 {
-        let mut u = self.next_f64();
-        while u <= 0.0 {
-            u = self.next_f64();
-        }
-        let v = self.next_f64();
-        (-2.0 * u.ln()).sqrt() * (2.0 * std::f64::consts::PI * v).cos()
-    }
-}
-
 fn percentile_sorted(sorted: &[f64], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
@@ -797,29 +774,26 @@ async fn tool_simulate_stock(args: &SimulateArgs) -> Value {
     } else {
         (0.0, 0.02)
     };
-    let seed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0x9E3779B97F4A7C15)
-        ^ (price.to_bits().wrapping_mul(0x2545F4914F6CDD1D));
-    let mut rng = SimpleRng(seed | 1);
-    let (sims, days) = (2000usize, 90usize);
+    // Monte Carlo paths: stochastic-rs GBM sampler (SIMD normals).
+    // drift/vol_daily are per-trading-day log-return moments from 1Y closes;
+    // the sampler works in annualized terms over t = 90/252 years, dt = 1/252.
+    let gbm = stochastic_rs_stochastic::diffusion::gbm::Gbm::<f64, stochastic_rs_stochastic::simd_rng::Unseeded>::new(
+        drift * 252.0,
+        vol_daily * 252.0f64.sqrt(),
+        91,
+        Some(price),
+        Some(90.0 / 252.0),
+        stochastic_rs_stochastic::simd_rng::Unseeded,
+    );
+    let sims = 2000usize;
     let mut at30: Vec<f64> = Vec::with_capacity(sims);
     let mut at60: Vec<f64> = Vec::with_capacity(sims);
     let mut at90: Vec<f64> = Vec::with_capacity(sims);
     for _ in 0..sims {
-        let mut s = price;
-        for day in 1..=days {
-            let z = rng.gaussian();
-            s *= (drift - 0.5 * vol_daily * vol_daily + vol_daily * z).exp();
-            if day == 30 {
-                at30.push(s);
-            } else if day == 60 {
-                at60.push(s);
-            } else if day == 90 {
-                at90.push(s);
-            }
-        }
+        let path = gbm.sample();
+        at30.push(path[30]);
+        at60.push(path[60]);
+        at90.push(path[90]);
     }
     let proj = |vals: Vec<f64>, d: usize| -> Value {
         let st = sim_stats(vals, price);

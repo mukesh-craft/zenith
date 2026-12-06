@@ -77,3 +77,17 @@ Notes:
   as Tauri events `chat-chunk`, `chat-end`, `agent-status` for Phase 5.
 - `"productName"`/`identifier` in `src-tauri/tauri.conf.json` match the old
   `electron-builder.yml` (`com.zenith.finance`).
+
+## Framework choices (per work type)
+
+Chosen deliberately per job, like Rig for the agent harness — not one
+framework forced onto everything:
+
+| Work | Choice | Why / trade-off |
+|---|---|---|
+| Agent harness (chat + dashboard agent) | Rig (rig-core 0.47) | Typed tools, streaming multi-turn loop, multi-provider. Live in src/agent.rs. |
+| Monte Carlo path generation (simulate_stock) | stochastic-rs (stochastic-rs-stochastic subcrate only, GBM sampler) | SIMD path sampler, empty default features, ~2ms for 2,000x91 paths. The stochastic-rs facade and RustQuant were rejected here: RustQuant stochastics/instruments pull the ML/FFT/OpenBLAS-class tree (567 packages resolved in a probe) for no gain on GBM paths. Heston/GARCH/jump processes from the same crate are the upgrade path if GBM lognormal assumption hurts. |
+| Strategy-return Monte Carlo (analyze_backtest) | In-house bootstrap (kept) | Resampling realized equity-curve returns is the correct method for path-dependent strategy returns; GBM would assume lognormal, independent returns. |
+| Options pricing / Greeks | In-house Black-Scholes (kept) | Closed-form, already validated in the Options page. RustQuant BSM (builder + Date API, pulls stochastics and ml) deferred unless path-dependent options arrive. |
+| Historical strategy backtesting | NautilusTrader (target platform) / Barter (embeddable alternative) — deferred | Both are event-driven engines built for order books, latency and live parity. Embedding Nautilus (a platform/sidecar, Rust+Python) or rewriting all 10 indicator strategies as Barter signal generators is unjustified for daily-bar advisory backtests; src/backtest.rs already event-steps bars with next-bar fills, flat/percent commissions and fixed/volatility slippage. Revisit when intraday/tick data, queue-position realism, or paper trading is needed. |
+| Browser automation | Tauri webview (host-side eval: navigate/click/scroll) + readable-text extraction | Live-visible browsing in-app; no external automation stack. |
