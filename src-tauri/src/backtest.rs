@@ -887,7 +887,7 @@ pub(crate) async fn backtest_evolve(app: tauri::AppHandle, state: State<'_, crat
             if let Ok(conn) = state.0.lock() {
                 let uid = crate::session_user_id(&conn);
                 let lesson = ev.get("diff").map(|d| d.to_string()).unwrap_or_default();
-                let _ = crate::memory::record_episode(&conn, uid.as_deref(), &format!("Evolve backtest {} {}", symbol, strategy), &["backtest_evolve".to_string()], "success", &lesson);
+                let _ = crate::memory::record_episode(&conn, uid.as_deref(), &format!("Evolve backtest {} {}", symbol, strategy), &["backtest_evolve".to_string()], "success", &lesson, &lesson);
             }
         }
     }

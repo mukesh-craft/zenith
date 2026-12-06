@@ -410,10 +410,10 @@ export default function Settings() {
 
       {/* Agent Memory — Hermes skills */}
       <div className="bg-slate border border-hairline rounded-lg p-5 mb-5">
-        <h3 className="text-[14px] font-semibold text-ivory font-body mb-1">Agent Memory — Learned Skills</h3>
-        <p className="text-[12px] text-ash font-body mb-4 leading-relaxed">Successful workflows and failure lessons from chat/agent runs are distilled into local skills (SQLite FTS5) and recalled into future prompts — all on this Mac, nothing leaves the device.</p>
+        <h3 className="text-[14px] font-semibold text-ivory font-body mb-1">Agent Memory — Learned Finance Knowledge</h3>
+        <p className="text-[12px] text-ash font-body mb-4 leading-relaxed">Finance findings from past research chats — tickers, figures, valuations and conclusions — are distilled into local skills (SQLite FTS5) and recalled into future answers. Market figures can go stale, so the agent re-verifies live data. Everything stays on this Mac.</p>
         {skills.length === 0 ? (
-          <p className="text-[12px] text-fog/60 font-body">No learned skills yet. Chat with the agent using tools (quotes, backtests, research) and successful workflows will be remembered here.</p>
+          <p className="text-[12px] text-fog/60 font-body">No learned finance knowledge yet. Ask research questions (valuations, SIP/returns, results) and the key findings will be remembered here for future chats.</p>
         ) : (
           <div>
             <div className="space-y-2">

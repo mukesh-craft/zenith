@@ -688,3 +688,18 @@ transports gain Extra High; native Ollama/LM Studio transports keep
 their own ladders (probe/Default) since their APIs have no xhigh.
 TopBar loses the duplicate Search field and New Chat button (both
 already in the sidebar); browser toggle + Local-only pill remain.
+
+## Finance-knowledge memory (2026-12-06)
+
+Hermes distillation rewritten: skills now store finance knowledge from
+past answers - tickers (extracted incl. long names like RELIANCE,
+acronyms like SIP/IPO excluded), concrete figures (sentences carrying
+numbers + finance signals), and conclusions - instead of generic tool
+choreography ("use X to gather evidence"), which is what the old
+procedure text contained. Sessions with no finance signal (no tickers,
+no finance terms, no figured facts) record an episode but create no
+skill, keeping memory finance-only for a finance app. Recall injects
+the findings with a may-be-stale warning so live data is re-verified.
+Settings card relabeled accordingly. Tests updated: finance findings
+distill/recall/dedupe, non-finance sessions create no skill, and the
+real-server tests now seed a figure-bearing answer.

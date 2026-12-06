@@ -28,10 +28,51 @@ pub(crate) fn keywords(text: &str, max: usize) -> Vec<String> {
     out
 }
 
-/// Record one episode and distill/update the matching skill. Deterministic
-/// (no model call): the workflow is the actual tool sequence that ran, the
-/// procedure is written from it, and repeated patterns reinforce the skill.
-pub(crate) fn record_episode(conn: &Connection, user_id: Option<&str>, task: &str, tools: &[String], outcome: &str, lesson: &str) -> Result<(), String> {
+const FINANCE_TERMS: &[&str] = &[
+    "stock", "share", "shares", "price", "market", "portfolio", "invest", "sip", "emi", "return", "returns", "valuation", "revenue", "profit", "loss", "eps", "dividend", "bond", "yield", "ipo", "nifty", "sensex", "crypto", "bitcoin", "etf", "backtest", "trading", "option", "options", "bullish", "bearish", "target", "margin", "growth", "earnings", "quarterly",
+];
+
+/// Uppercase ticker-like tokens (RELIANCE, TCS, AAPL, RELIANCE.NS -> RELIANCE).
+fn extract_tickers(text: &str) -> Vec<String> {
+    const STOP: &[&str] = &["THE", "AND", "FOR", "USD", "EUR", "INR", "GBP", "JPY", "EPS", "PE", "EBITDA", "SIP", "IPO", "NSE", "BSE", "ETF", "NAV"];
+    let mut out: Vec<String> = Vec::new();
+    for raw in text.split(|c: char| c.is_whitespace()) {
+        let token = raw.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '$');
+        let token = token.strip_prefix('$').unwrap_or(token);
+        let base = token.split('.').next().unwrap_or(token);
+        if base.len() >= 2 && base.len() <= 12 && base.chars().all(|c| c.is_ascii_uppercase()) && !STOP.contains(&base) && !out.iter().any(|t| t == base) {
+            out.push(base.to_string());
+            if out.len() >= 6 { break; }
+        }
+    }
+    out
+}
+
+/// Concrete finance facts from an answer: sentences/bullets carrying a
+/// number plus a finance signal - the knowledge worth remembering.
+fn finance_facts(answer: &str) -> Vec<String> {
+    let mut facts: Vec<String> = Vec::new();
+    let has_finance_word = |s: &str| {
+        let low = s.to_lowercase();
+        FINANCE_TERMS.iter().any(|t| low.contains(t)) || low.contains("p/e") || low.contains('%') || low.contains('$') || low.contains('₹')
+    };
+    for chunk in answer.split(|c: char| c == '\n' || c == '.') {
+        let s = chunk.trim().trim_start_matches(['-', '*', '#', ' ']);
+        if s.len() < 25 || s.len() > 220 { continue; }
+        let has_digit = s.chars().any(|c| c.is_ascii_digit());
+        if has_digit && has_finance_word(s) && !facts.contains(&s.to_string()) {
+            facts.push(s.to_string());
+            if facts.len() >= 4 { break; }
+        }
+    }
+    facts
+}
+
+/// Record one episode and distill/update the matching FINANCE skill.
+/// Finance app rule: skills store finance knowledge (tickers, figures,
+/// conclusions from the answer), never generic tool choreography. Sessions
+/// with no finance signal record an episode but create no skill.
+pub(crate) fn record_episode(conn: &Connection, user_id: Option<&str>, task: &str, tools: &[String], outcome: &str, lesson: &str, answer: &str) -> Result<(), String> {
     let episode_id = uuid::Uuid::new_v4().to_string();
     let workflow = tools.join(" -> ");
     conn.execute(
@@ -39,21 +80,44 @@ pub(crate) fn record_episode(conn: &Connection, user_id: Option<&str>, task: &st
         params![episode_id, user_id, task.chars().take(500).collect::<String>(), workflow, outcome, lesson.chars().take(300).collect::<String>()],
     ).map_err(|e| e.to_string())?;
 
-    let mut unique_tools: Vec<String> = Vec::new();
-    for t in tools { if !unique_tools.contains(t) { unique_tools.push(t.clone()); } }
-    let name = if unique_tools.is_empty() { "Direct answer".to_string() } else { unique_tools.iter().take(3).cloned().collect::<Vec<_>>().join(" + ") };
-    let trigger = keywords(task, 6).join(" ");
+    let mut tickers = extract_tickers(task);
+    for t in extract_tickers(answer) { if !tickers.contains(&t) { tickers.push(t); } }
+    let facts = finance_facts(answer);
+    let task_low = task.to_lowercase();
+    let finance_relevant = !tickers.is_empty()
+        || FINANCE_TERMS.iter().any(|t| task_low.contains(t))
+        || !facts.is_empty();
+    if !finance_relevant { return Ok(()); }
+
+    let unique_tools: Vec<String> = {
+        let mut v: Vec<String> = Vec::new();
+        for t in tools { if !v.contains(t) { v.push(t.clone()); } }
+        v
+    };
+    let name = if !tickers.is_empty() {
+        let joined = tickers.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        format!("{} — key findings", joined)
+    } else {
+        let kw = keywords(task, 3);
+        if kw.is_empty() { return Ok(()); }
+        format!("{} — key findings", kw.join(" "))
+    };
+    let mut trigger_parts: Vec<String> = tickers.clone();
+    for k in keywords(task, 6) { if !trigger_parts.contains(&k) { trigger_parts.push(k); } }
+    let trigger = trigger_parts.join(" ");
     if trigger.is_empty() { return Ok(()); }
-    let mut steps: Vec<String> = Vec::new();
-    for (i, t) in unique_tools.iter().enumerate() {
-        steps.push(format!("{}. Use {} to gather/compute the evidence for this task.", i + 1, t));
+    let mut procedure = String::new();
+    if facts.is_empty() {
+        procedure.push_str("No concrete figures were captured in that session. Re-research the topic live before relying on any past conclusion; market figures go stale.");
+    } else {
+        procedure.push_str("Key findings from a past session (verify live figures before reuse):");
+        for f in &facts {
+            procedure.push_str(&format!("\n- {}", f));
+        }
     }
-    if outcome == "success" {
-        steps.push("Synthesize a direct answer with concrete numbers; verify figures before presenting.".to_string());
-    } else if !lesson.trim().is_empty() {
-        steps.push(format!("Avoid the last failure: {}", lesson.trim()));
+    if outcome != "success" && !lesson.trim().is_empty() {
+        procedure.push_str(&format!("\nAvoid: {}", lesson.trim().chars().take(200).collect::<String>()));
     }
-    let procedure = steps.join(" ");
     let tools_json = json!(unique_tools).to_string();
     let success = outcome == "success";
     let existing: Option<String> = conn.query_row(
@@ -77,7 +141,6 @@ pub(crate) fn record_episode(conn: &Connection, user_id: Option<&str>, task: &st
     }
     Ok(())
 }
-
 /// Recall skills whose trigger/procedure match the query (FTS5 bm25),
 /// restricted to this user's skills plus global ones, and only net-positive
 /// skills (successes >= failures). Query terms are individually quoted so
@@ -112,11 +175,11 @@ pub(crate) fn recall_skills(conn: &Connection, user_id: Option<&str>, query: &st
 /// Format recalled skills for injection into an agent system prompt.
 pub(crate) fn format_skills_for_prompt(skills: &[Value]) -> String {
     if skills.is_empty() { return String::new(); }
-    let mut out = String::from("Learned skills from past successful workflows on this device (advisory — follow only when relevant to the current task):");
+    let mut out = String::from("Learned finance knowledge from past sessions on this device (may be stale — verify live prices and figures before relying on it):");
     for s in skills {
         let name = s.get("name").and_then(|v| v.as_str()).unwrap_or("");
         let procedure = s.get("procedure").and_then(|v| v.as_str()).unwrap_or("");
-        out.push_str(&format!("\n- {}: {}", name, procedure));
+        out.push_str(&format!("\n- {}\n{}", name, procedure));
     }
     out
 }
@@ -173,29 +236,44 @@ mod tests {
     }
 
     #[test]
-    fn episode_distills_to_skill_and_recalls() {
+    fn finance_findings_distill_to_skill_and_recall() {
         let conn = temp_db();
         let tools = vec!["market_quote".to_string(), "calculate".to_string()];
-        record_episode(&conn, Some("u1"), "Compute SIP returns for RELIANCE portfolio monthly", &tools, "success", "").unwrap();
+        let answer = "RELIANCE future value is **232,339** after 10 years at 12% annual return. Its P/E ratio is 28.5 with revenue growth of 11% year on year.";
+        record_episode(&conn, Some("u1"), "Compute SIP returns for RELIANCE portfolio monthly", &tools, "success", "", answer).unwrap();
         let (n, successes): (i64, i64) = conn.query_row("SELECT COUNT(*), COALESCE(SUM(success_count), 0) FROM skills", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(n, 1);
         assert_eq!(successes, 1);
-        // Repeat of the same workflow reinforces the same skill (dedup).
-        record_episode(&conn, Some("u1"), "Compute SIP returns for RELIANCE portfolio monthly", &tools, "success", "").unwrap();
+        let (name, procedure): (String, String) = conn.query_row("SELECT name, procedure FROM skills", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert!(name.contains("RELIANCE"), "skill name should carry the finance topic: {}", name);
+        assert!(procedure.contains("232,339"), "skill must store the finance figure, not tool steps: {}", procedure);
+        assert!(!procedure.contains("gather/compute"), "generic tool choreography must not be stored: {}", procedure);
+        // Repeat reinforces the same skill (dedup by name+trigger).
+        record_episode(&conn, Some("u1"), "Compute SIP returns for RELIANCE portfolio monthly", &tools, "success", "", answer).unwrap();
         let (n2, s2): (i64, i64) = conn.query_row("SELECT COUNT(*), COALESCE(SUM(success_count), 0) FROM skills", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(n2, 1);
         assert_eq!(s2, 2);
-        // Recall for a similar task finds it and formats into a prompt block.
-        let skills = recall_skills(&conn, Some("u1"), "SIP returns for my RELIANCE portfolio", 3);
-        assert!(!skills.is_empty(), "expected recalled skill");
+        // Recall for a similar finance task finds it and formats into a prompt block.
+        let skills = recall_skills(&conn, Some("u1"), "RELIANCE SIP returns portfolio", 3);
+        assert!(!skills.is_empty(), "expected recalled finance skill");
         let text = format_skills_for_prompt(&skills);
-        assert!(text.contains("calculate"), "prompt block should carry the procedure: {}", text);
-        // Another user cannot see this user's skill.
-        assert!(recall_skills(&conn, Some("u2"), "SIP returns RELIANCE portfolio", 3).is_empty());
+        assert!(text.contains("232,339") && text.contains("RELIANCE"), "prompt block: {}", text);
+        // Another user cannot see this user's knowledge.
+        assert!(recall_skills(&conn, Some("u2"), "RELIANCE SIP returns portfolio", 3).is_empty());
         // Failure episodes are recorded without breaking recall.
-        record_episode(&conn, Some("u1"), "Break down something completely different please", &["fetch_page".to_string()], "failure", "timed out").unwrap();
+        record_episode(&conn, Some("u1"), "Break down something completely different please", &["fetch_page".to_string()], "failure", "timed out", "").unwrap();
         let eps: i64 = conn.query_row("SELECT COUNT(*) FROM agent_episodes", [], |r| r.get(0)).unwrap();
         assert_eq!(eps, 3);
+    }
+
+    #[test]
+    fn non_finance_episode_creates_no_skill() {
+        let conn = temp_db();
+        record_episode(&conn, Some("u1"), "Write a poem about cats", &["web_search".to_string()], "success", "", "The cat sat quietly on the mat all day long in the sun.").unwrap();
+        let skills: i64 = conn.query_row("SELECT COUNT(*) FROM skills", [], |r| r.get(0)).unwrap();
+        assert_eq!(skills, 0, "non-finance sessions must not pollute finance memory");
+        let eps: i64 = conn.query_row("SELECT COUNT(*) FROM agent_episodes", [], |r| r.get(0)).unwrap();
+        assert_eq!(eps, 1);
     }
 
     #[test]

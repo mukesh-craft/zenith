@@ -1590,10 +1590,10 @@ mod tests_rig_local {
         let _ollama_guard = crate::llm::real_ollama_gate::lock();
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::init_db(&conn).unwrap();
-        crate::memory::record_episode(&conn, Some("u1"), "Compute SIP returns for RELIANCE portfolio monthly", &["market_quote".to_string(), "calculate".to_string()], "success", "").unwrap();
+        crate::memory::record_episode(&conn, Some("u1"), "Compute SIP returns for RELIANCE portfolio monthly", &["market_quote".to_string(), "calculate".to_string()], "success", "", "RELIANCE SIP future value is 232,339 at 12% annual return.").unwrap();
         let skills = crate::memory::recall_skills(&conn, Some("u1"), "SIP returns RELIANCE portfolio", 3);
         let skills_text = crate::memory::format_skills_for_prompt(&skills);
-        assert!(skills_text.contains("calculate"), "skill must be recalled: {}", skills_text);
+        assert!(skills_text.contains("232,339"), "skill must be recalled: {}", skills_text);
 
         // 2. Mock local OpenAI-compatible server speaking SSE streaming.
         let (port, bodies) = crate::llm::test_support::start_mock(|_path, body| {
@@ -1622,7 +1622,7 @@ mod tests_rig_local {
         });
         assert!(dbg.contains("232,339"), "Rig reply must contain the computed figure: {}", dbg);
         let captured = bodies.lock().unwrap()[0].clone();
-        assert!(captured.contains("calculate"), "skill procedure must reach the local provider: {}", captured);
+        assert!(captured.contains("232,339"), "skill finance finding must reach the local provider: {}", captured);
         assert!(captured.contains("llama3.1"), "model must be the configured local model: {}", captured);
     }
 }
@@ -1647,10 +1647,10 @@ mod tests_real_ollama {
         let _ollama_guard = crate::llm::real_ollama_gate::lock();
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::init_db(&conn).unwrap();
-        crate::memory::record_episode(&conn, Some("u1"), "Compute SIP returns for RELIANCE portfolio monthly", &["market_quote".to_string(), "calculate".to_string()], "success", "").unwrap();
+        crate::memory::record_episode(&conn, Some("u1"), "Compute SIP returns for RELIANCE portfolio monthly", &["market_quote".to_string(), "calculate".to_string()], "success", "", "RELIANCE SIP future value is 232,339 at 12% annual return.").unwrap();
         let skills = crate::memory::recall_skills(&conn, Some("u1"), "SIP returns RELIANCE portfolio", 3);
         let skills_text = crate::memory::format_skills_for_prompt(&skills);
-        assert!(skills_text.contains("calculate"), "skill must be recalled: {}", skills_text);
+        assert!(skills_text.contains("232,339"), "skill must be recalled: {}", skills_text);
         let base = std::env::var("ZENITH_OLLAMA_BASE").unwrap_or_else(|_| "http://127.0.0.1:11434/v1".to_string());
         let model_name = std::env::var("ZENITH_OLLAMA_MODEL").unwrap_or_else(|_| "qwen2.5:0.5b".to_string());
         let model = build_model("ollama", &model_name, &base, "").unwrap();
@@ -1686,10 +1686,10 @@ mod tests_real_ollama_stream {
         let _ollama_guard = crate::llm::real_ollama_gate::lock();
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::init_db(&conn).unwrap();
-        crate::memory::record_episode(&conn, Some("u1"), "Compute SIP returns for RELIANCE portfolio monthly", &["market_quote".to_string(), "calculate".to_string()], "success", "").unwrap();
+        crate::memory::record_episode(&conn, Some("u1"), "Compute SIP returns for RELIANCE portfolio monthly", &["market_quote".to_string(), "calculate".to_string()], "success", "", "RELIANCE SIP future value is 232,339 at 12% annual return.").unwrap();
         let skills = crate::memory::recall_skills(&conn, Some("u1"), "SIP returns RELIANCE portfolio", 3);
         let skills_text = crate::memory::format_skills_for_prompt(&skills);
-        assert!(skills_text.contains("calculate"));
+        assert!(skills_text.contains("232,339"));
         let base = std::env::var("ZENITH_OLLAMA_BASE").unwrap_or_else(|_| "http://127.0.0.1:11434/v1".to_string());
         let model_name = std::env::var("ZENITH_OLLAMA_MODEL").unwrap_or_else(|_| "qwen2.5:0.5b".to_string());
         let model = build_model("ollama", &model_name, &base, "").unwrap();
@@ -1807,10 +1807,10 @@ mod tests_local_only_e2e {
         crate::init_db(&conn).unwrap();
         conn.execute("INSERT INTO settings (key, value) VALUES ('selectedProvider', 'google'), ('selectedModel', 'gemini-2.0-flash'), ('localOnlyMode', 'true') ON CONFLICT(key) DO UPDATE SET value = excluded.value", []).unwrap();
         conn.execute("UPDATE providers SET models = ?1 WHERE id = 'ollama'", rusqlite::params![serde_json::json!([model_name.clone()]).to_string()]).unwrap();
-        crate::memory::record_episode(&conn, Some("u1"), "Compute SIP returns for RELIANCE portfolio monthly", &["market_quote".to_string(), "calculate".to_string()], "success", "").unwrap();
+        crate::memory::record_episode(&conn, Some("u1"), "Compute SIP returns for RELIANCE portfolio monthly", &["market_quote".to_string(), "calculate".to_string()], "success", "", "RELIANCE SIP future value is 232,339 at 12% annual return.").unwrap();
         let skills = crate::memory::recall_skills(&conn, Some("u1"), "SIP returns RELIANCE portfolio", 3);
         let skills_text = crate::memory::format_skills_for_prompt(&skills);
-        assert!(skills_text.contains("calculate"));
+        assert!(skills_text.contains("232,339"));
         let (pid, mdl, base, key) = crate::llm::resolve_provider(&conn, None, None);
         assert_eq!(pid, "ollama", "Local-Only must override the cloud selection");
         assert_eq!(mdl, model_name);
