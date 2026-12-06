@@ -1264,6 +1264,7 @@ pub fn run() {
             harness::harness_runs,
             harness::harness_revert,
             llm::local_autodetect,
+            llm::effort_options,
             backtest::backtest_evolve,
             backtest::backtest_analyze,
         ])

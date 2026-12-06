@@ -546,14 +546,20 @@ export default function Chat() {
   }, [slashQuery, activeProvider])
 
   useEffect(() => { setSlashIndex(0) }, [slashQuery])
-  const EFFORT_TIERS = [
-    { id: 'low', label: 'Low' },
-    { id: 'medium', label: 'Medium' },
-    { id: 'high', label: 'High' },
-    { id: 'deep', label: 'Deep' },
-  ]
-  const effortIdx = Math.max(0, EFFORT_TIERS.findIndex(t => t.id === effort))
-  const effortTier = EFFORT_TIERS[effortIdx] || EFFORT_TIERS[1]
+  // Effort levels come from the provider itself (backend catalog probe):
+  // e.g. Tinsel models expose only Max, OpenAI reasoning families expose
+  // low..xhigh, non-reasoning models expose a single Default.
+  const [effortOptions, setEffortOptions] = useState<{ id: string; label: string }[]>([{ id: 'medium', label: 'Medium' }])
+  useEffect(() => {
+    window.api?.effortOptions?.().then((r: any) => {
+      const opts = Array.isArray(r?.options) && r.options.length ? r.options : [{ id: 'medium', label: 'Medium' }]
+      setEffortOptions(opts)
+      if (!opts.some((o: any) => o.id === effort)) setEffort(opts[0].id)
+    }).catch(() => {})
+  }, [selectedProviderId, selectedModel])
+  const effortIdx = Math.max(0, effortOptions.findIndex(t => t.id === effort))
+  const effortTier = effortOptions[effortIdx] || effortOptions[0]
+  const stopLeft = (i: number) => effortOptions.length <= 1 ? 50 : 8 + i * (84 / (effortOptions.length - 1))
   const pickEffort = (tier: string) => {
     setEffort(tier)
     window.api?.setSetting?.('reasoningEffort', tier).catch(() => {})
@@ -718,7 +724,7 @@ export default function Chat() {
                       {effortOpen && (
                         <div className="absolute bottom-full left-0 mb-2 w-[300px] rounded-[18px] bg-[#1d1d1f]/95 backdrop-blur border border-white/[0.12] shadow-2xl p-4 z-50" role="dialog" aria-label="Reasoning effort">
                           <div className="text-center">
-                            <div className="text-[15px] font-medium text-[#409cff] leading-tight">{effortTier.label}</div>
+                            <div className="text-[15px] font-medium text-brass leading-tight">{effortTier.label}</div>
                           </div>
                           <div
                             className="relative h-[30px] mt-3 rounded-full bg-white/[0.10] cursor-pointer touch-none"
@@ -728,8 +734,9 @@ export default function Chat() {
                               const pick = (clientX: number) => {
                                 const r = el.getBoundingClientRect()
                                 const ratio = Math.min(1, Math.max(0, (clientX - r.left) / r.width))
-                                const idx = Math.min(3, Math.max(0, Math.round(((ratio * 100) - 8) / 28)))
-                                pickEffort(EFFORT_TIERS[idx].id)
+                                const span = effortOptions.length <= 1 ? 1 : 84 / (effortOptions.length - 1)
+                                const idx = Math.min(effortOptions.length - 1, Math.max(0, Math.round(((ratio * 100) - 8) / span)))
+                                pickEffort(effortOptions[idx].id)
                               }
                               pick(e.clientX)
                               const move = (ev: PointerEvent) => pick(ev.clientX)
@@ -738,15 +745,15 @@ export default function Chat() {
                               window.addEventListener('pointerup', up)
                             }}
                           >
-                            <span className="absolute inset-y-0 left-0 rounded-full bg-white/25 pointer-events-none" style={{ width: (8 + effortIdx * 28) + '%' }} />
-                            {EFFORT_TIERS.map((t, i) => (
-                              <span key={t.id} className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-[5px] w-[5px] rounded-full bg-white/70 pointer-events-none" style={{ left: (8 + i * 28) + '%', opacity: i <= effortIdx ? 1 : 0.35 }} />
+                            <span className="absolute inset-y-0 left-0 rounded-full pointer-events-none" style={{ width: stopLeft(effortIdx) + '%', backgroundColor: 'rgba(60,209,198,0.35)' }} />
+                            {effortOptions.map((t, i) => (
+                              <span key={t.id} className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-[5px] w-[5px] rounded-full pointer-events-none" style={{ left: stopLeft(i) + '%', backgroundColor: i <= effortIdx ? '#3CD1C6' : 'rgba(255,255,255,0.4)' }} />
                             ))}
-                            <span className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-[24px] w-[24px] rounded-full bg-white shadow-md pointer-events-none" style={{ left: (8 + effortIdx * 28) + '%' }} />
+                            <span className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-[24px] w-[24px] rounded-full bg-white shadow-md pointer-events-none" style={{ left: stopLeft(effortIdx) + '%' }} />
                           </div>
-                          <div className="flex justify-between text-[10px] text-ash mt-1 px-1">
-                            {EFFORT_TIERS.map((t, i) => (
-                              <span key={t.id} style={{ color: i <= effortIdx ? '#f5f5f7' : undefined }}>{t.label}</span>
+                          <div className={"flex text-[10px] text-ash mt-1 px-1 " + (effortOptions.length <= 1 ? 'justify-center' : 'justify-between')}>
+                            {effortOptions.map((t, i) => (
+                              <span key={t.id} style={{ color: i <= effortIdx ? '#3CD1C6' : undefined }}>{t.label}</span>
                             ))}
                           </div>
                         </div>

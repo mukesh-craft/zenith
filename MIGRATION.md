@@ -631,3 +631,25 @@ effort pill (tier name only, psychology icon) -> spacer -> send.
   and highlights passed efforts ChatGPT-style: the track fill extends
   to the knob, stops at or below the current tier are full-opacity
   (dots and labels), stops above stay dimmed.
+
+## Provider-driven effort levels + research answer pattern (2026-12-06)
+
+- Effort options now come from the provider/model itself via the new
+  effort_options command (effort_options_for catalog + Ollama
+  capability probe): Tinsel models expose a single Max level; GPT-5
+  exposes Low/Medium/High/Extra High; o-series Low/Medium/High; Gemini
+  3.x Low/High, 2.5 Low/Medium/High; Anthropic budget tiers; Ollama
+  probed via /api/show capabilities (thinking -> Low/Medium/High, else
+  single Default); everything else a single Default. The composer
+  slider renders exactly those stops (1..n), knob/fill/labels mint
+  (#3CD1C6) for passed tiers, header shows only the effort name.
+  A new xhigh tier and a no-controls default tier were added to
+  EffortConfig; the default tier sends no budget fields at all.
+- Research-answer discipline in the chat system prompt: current-news
+  questions must be researched thoroughly (web+news search, full-article
+  fetches, cross-checked dates/figures) and answered with a direct
+  lead (confirmed vs unconfirmed + latest date), structured sections
+  with bold lead-ins and inline source links, explicit rumor flags,
+  and a follow-up offer. Tool-side search budget raised 5 -> 8 with
+  Jaccard dedupe retained, so thorough research is not starved while
+  duplicate-query spam stays blocked.

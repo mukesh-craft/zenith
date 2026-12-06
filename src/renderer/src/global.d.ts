@@ -106,6 +106,7 @@ interface Api {
   harnessRevert: (id: string) => Promise<any>
   backtestEvolve: (symbol: string, strategy: string, initialCapital: number, range: string, interval: string, config: any) => Promise<any>
   localAutodetect: () => Promise<any>
+  effortOptions: () => Promise<any>
 
   // Market
   getMarketQuote: (symbol: string) => Promise<any>

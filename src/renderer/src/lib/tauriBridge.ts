@@ -161,6 +161,7 @@ const api: Api = {
   backtestEvolve: (symbol, strategy, initialCapital, range, interval, config) =>
     call('backtest_evolve', { symbol, strategy, initialCapital, range, interval, config }),
   localAutodetect: () => call('local_autodetect'),
+  effortOptions: () => call('effort_options'),
 
   // Market
   getMarketQuote: (symbol) => call('market_quote', { symbol }),

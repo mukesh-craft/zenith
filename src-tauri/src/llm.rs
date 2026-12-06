@@ -132,6 +132,8 @@ pub(crate) fn effort_from_str(s: &str) -> EffortConfig {
         "low" => EffortConfig { tier: "low", thinking_budget: Some(1024), openai_effort: "low", max_turns: 10, verify_passes: 0, local_num_ctx: 2048, local_think: "low" },
         "high" => EffortConfig { tier: "high", thinking_budget: Some(8192), openai_effort: "high", max_turns: 35, verify_passes: 1, local_num_ctx: 8192, local_think: "high" },
         "deep" => EffortConfig { tier: "deep", thinking_budget: Some(16384), openai_effort: "high", max_turns: 50, verify_passes: 2, local_num_ctx: 16384, local_think: "high" },
+        "xhigh" => EffortConfig { tier: "xhigh", thinking_budget: Some(16384), openai_effort: "xhigh", max_turns: 50, verify_passes: 2, local_num_ctx: 16384, local_think: "high" },
+        "default" => EffortConfig { tier: "default", thinking_budget: None, openai_effort: "", max_turns: 25, verify_passes: 0, local_num_ctx: 4096, local_think: "medium" },
         _ => EffortConfig { tier: "medium", thinking_budget: Some(4096), openai_effort: "medium", max_turns: 25, verify_passes: 0, local_num_ctx: 4096, local_think: "medium" },
     }
 }
@@ -220,6 +222,68 @@ pub(crate) async fn run_local_autodetect(state: &crate::DbState) -> Result<Value
 #[tauri::command]
 pub(crate) async fn local_autodetect(state: State<'_, crate::DbState>) -> Result<Value, String> {
     run_local_autodetect(&state).await
+}
+/// Effort levels advertised for a provider/model, from the provider's own
+/// vocabulary where one exists (not a fixed UI list): Tinsel models expose
+/// a single Max level; OpenAI reasoning families expose low..xhigh or no
+/// control; Gemini exposes its thinking levels; Anthropic exposes budget
+/// tiers; Ollama is refined by capability probe in the command below.
+pub(crate) fn effort_options_for(provider_id: &str, model: &str) -> Vec<Value> {
+    let m = model.to_lowercase();
+    let opt = |id: &str, label: &str| json!({"id": id, "label": label});
+    if m.contains("tinsel") {
+        return vec![opt("deep", "Max")];
+    }
+    match provider_id {
+        "openai" => {
+            if m.starts_with("gpt-5") {
+                vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High"), opt("xhigh", "Extra High")]
+            } else if m.starts_with("o1") || m.starts_with("o3") || m.starts_with("o4") {
+                vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High")]
+            } else {
+                vec![opt("default", "Default")]
+            }
+        }
+        "google" => {
+            if m.contains("gemini-3") {
+                vec![opt("low", "Low"), opt("high", "High")]
+            } else if m.contains("gemini-2.5") {
+                vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High")]
+            } else {
+                vec![opt("default", "Default")]
+            }
+        }
+        "anthropic" => vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High"), opt("deep", "Deep")],
+        "ollama" => vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High")],
+        "lmstudio" => vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High")],
+        _ => vec![opt("default", "Default")],
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn effort_options(state: State<'_, crate::DbState>) -> Result<Value, String> {
+    let (pid, mdl, base) = {
+        let conn = state.0.lock().map_err(|e| e.to_string())?;
+        let r = resolve_provider(&conn, None, None);
+        (r.0, r.1, r.2)
+    };
+    if pid == "ollama" && !mdl.to_lowercase().contains("tinsel") {
+        let native = base.trim_end_matches('/').trim_end_matches("/v1");
+        let client = reqwest::Client::builder().timeout(Duration::from_secs(3)).build();
+        if let Ok(client) = client {
+            if let Ok(resp) = client.post(format!("{}/api/show", native)).json(&json!({"name": mdl})).send().await {
+                if resp.status().is_success() {
+                    if let Ok(v) = resp.json::<Value>().await {
+                        let caps: Vec<String> = v.get("capabilities").and_then(|c| c.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+                        if !caps.iter().any(|c| c == "thinking") {
+                            return Ok(json!({"provider": pid, "model": mdl, "options": [json!({"id": "default", "label": "Default"})]}));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(json!({"provider": pid, "model": mdl, "options": effort_options_for(&pid, &mdl)}))
 }
 pub(crate) async fn chat_complete(
     conn: &Connection,
@@ -368,6 +432,7 @@ pub(crate) async fn chat_complete_with_effort(
         "max_tokens": max_tokens,
     });
     if let Some(cfg) = effort {
+        if cfg.tier != "default" {
         match provider_id {
             "openai" | "google" | "custom" | "deepseek" | "xai" => {
                 body["reasoning_effort"] = json!(cfg.openai_effort);
@@ -380,6 +445,7 @@ pub(crate) async fn chat_complete_with_effort(
                 body["options"] = json!({"num_ctx": cfg.local_num_ctx});
             }
             _ => {}
+        }
         }
     }
     let mut req = client.post(format!("{}/chat/completions", base)).header("content-type", "application/json");
@@ -617,5 +683,29 @@ mod tests_local_only {
         set_scoped_setting(&conn, None, "localOnlyMode", "false").unwrap();
         refresh_local_only_static(&conn);
         assert!(!local_only_active());
+    }
+}
+
+#[cfg(test)]
+mod tests_effort_catalog {
+    use super::*;
+
+    fn labels(opts: &[Value]) -> Vec<String> {
+        opts.iter().filter_map(|o| o.get("label").and_then(|v| v.as_str()).map(|s| s.to_string())).collect()
+    }
+
+    #[test]
+    fn effort_options_come_from_the_provider() {
+        assert_eq!(labels(&effort_options_for("openai", "stealth/tinsel-alpha")), vec!["Max"]);
+        assert_eq!(labels(&effort_options_for("ollama", "tinsel-1")), vec!["Max"]);
+        assert_eq!(labels(&effort_options_for("openai", "gpt-5")), vec!["Low", "Medium", "High", "Extra High"]);
+        assert_eq!(labels(&effort_options_for("openai", "o3-mini")), vec!["Low", "Medium", "High"]);
+        assert_eq!(labels(&effort_options_for("openai", "gpt-4o")), vec!["Default"]);
+        assert_eq!(labels(&effort_options_for("google", "gemini-3-flash")), vec!["Low", "High"]);
+        assert_eq!(labels(&effort_options_for("google", "gemini-2.5-pro")), vec!["Low", "Medium", "High"]);
+        assert_eq!(effort_options_for("anthropic", "claude-sonnet-4-5").len(), 4);
+        assert_eq!(labels(&effort_options_for("custom", "some-model")), vec!["Default"]);
+        assert_eq!(effort_from_str("xhigh").openai_effort, "xhigh");
+        assert_eq!(effort_from_str("default").tier, "default");
     }
 }

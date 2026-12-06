@@ -938,7 +938,7 @@ fn register_search(attempts: &Attempts, toks: &[String]) -> SearchGate {
                     return SearchGate::Duplicate;
                 }
             }
-            if search_count >= 5 { return SearchGate::Budget; }
+            if search_count >= 8 { return SearchGate::Budget; }
             g.insert(format!("search:{}", toks.join(" ")));
             SearchGate::Allowed
         }
@@ -977,7 +977,7 @@ impl Tool for WebSearchTool {
             SearchGate::Budget => {
                 return Ok(wrap_untrusted(
                     "web_search",
-                    json!({"error": "search budget for this run reached (5 searches); synthesize the answer from the results already found"}).to_string(),
+                    json!({"error": "search budget for this run reached (8 searches); synthesize the answer from the results already found"}).to_string(),
                 ));
             }
             SearchGate::Allowed => {}
@@ -1860,7 +1860,7 @@ mod tests_search_gate {
     #[test]
     fn search_budget_caps_the_run() {
         let attempts = new_attempts();
-        for i in 0..5 {
+        for i in 0..8 {
             let t = toks(&[&format!("topic{}", i), "finance"]);
             assert_eq!(register_search(&attempts, &t), SearchGate::Allowed, "search {}", i);
         }
