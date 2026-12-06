@@ -399,3 +399,32 @@ with mock payloads - no live provider needed:
 - effort tiers: monotonicity of budgets/turns/verification passes is
   unit-tested; reasoning_effort is only sent to cloud OpenAI-compatible
   endpoints, never to local Ollama/LM Studio base URLs.
+
+## Integration proof: mock servers, regime walk-forward, production AST spec (2026-12-06)
+
+- Mock-server integration tests (std TcpListener, no extra deps): a
+  scripted OpenAI-compatible mock proves a learned skill's text reaches
+  the provider wire, that Ollama/local endpoints never receive
+  reasoning_effort while OpenAI does, the full Harness^2 cycle
+  (propose -> probe -> compose -> revert) against the mock with DB
+  assertions, and the Kite flow end-to-end (token exchange with the
+  exact SHA-256 checksum asserted on the captured form body, holdings
+  fetch, deduped trades import into a temp DB).
+- Regime-sliced validation: eval_regimes runs the strategy once over the
+  full series and attributes daily equity returns to trailing-20d
+  volatility terciles (low/mid/high), reporting per-regime Sharpe. It is
+  a composition guardrail (candidate must keep worst-regime Sharpe
+  >= -1.0) alongside the worst-fold guard; the failure trigger itself
+  stays fold-based (OOS Sharpe / drawdown), since per-regime buckets of
+  one run are diagnostic rather than a stable gate.
+- Production AST wiring: backtest_evolve now executes the AST validator
+  over assets/backtest_math.py via python3 at runtime, reads its
+  MAX_STOP_LOSS_PCT / MAX_SLIPPAGE_PCT constants, and filters every
+  proposed mutation through those bounds (typed fallback 0.15/1.0 when
+  python3 is unavailable, recorded as spec.validated=false in the
+  result). spec_bounds_filter test proves above-bound candidates are
+  excluded. The typed Rust sandbox remains the execution mechanism;
+  the Python spec is now genuinely parsed, validated, and enforced on
+  each evolve run rather than only tested.
+- cargo test: 19 passing (memory, harness unit+e2e, broker unit+e2e,
+  backtest trigger/skip/bounds/regimes/AST, effort tiers, mock wire).

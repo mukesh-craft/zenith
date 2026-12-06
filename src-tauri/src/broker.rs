@@ -111,29 +111,9 @@ pub(crate) async fn broker_exchange_token(state: State<'_, crate::DbState>, payl
     if request_token.is_empty() {
         return Err("Paste the request_token (or the full redirect URL) after login.".to_string());
     }
-    let mut hasher = Sha256::new();
-    hasher.update(format!("{}{}{}", api_key.trim(), request_token, api_secret.trim()).as_bytes());
-    let checksum = format!("{:x}", hasher.finalize());
-    let form = [
-        ("api_key", api_key.trim().to_string()),
-        ("request_token", request_token),
-        ("checksum", checksum),
-    ];
-    let resp = http_client()?
-        .post("https://api.kite.trade/session/token")
-        .header("X-Kite-Version", "3")
-        .form(&form)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
-    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-    let access_token = v.get("data").and_then(|d| d.get("access_token")).and_then(|t| t.as_str()).unwrap_or("");
-    if !status.is_success() || access_token.is_empty() {
-        return Err(format!("Kite login exchange failed ({}): {}", status.as_u16(), truncate(&text, 240)));
-    }
-    crate::keychain_set(KEY_ACCESS_TOKEN, uid.as_deref(), access_token)?;
+    let access_token = kite_exchange_token("https://api.kite.trade", &api_key, &api_secret, &request_token).await?;
+    crate::keychain_set(KEY_ACCESS_TOKEN, uid.as_deref(), &access_token)?;
+
     Ok(json!({"connected": true}))
 }
 
@@ -243,8 +223,44 @@ pub(crate) fn import_trades(conn: &Connection, uid: &str, orders: &Value) -> Res
     Ok(imported)
 }
 async fn kite_get(path: &str, api_key: &str, access_token: &str) -> Result<Value, String> {
+    kite_get_base("https://api.kite.trade", path, api_key, access_token).await
+}
+
+/// Pure token exchange (injectable base URL for mock-server tests):
+/// SHA-256 checksum of api_key + request_token + api_secret, POSTed to
+/// {base}/session/token; returns the access token on success.
+pub(crate) async fn kite_exchange_token(base: &str, api_key: &str, api_secret: &str, request_token: &str) -> Result<String, String> {
+    let api_key = api_key.trim();
+    let api_secret = api_secret.trim();
+    let mut hasher = Sha256::new();
+    hasher.update(format!("{}{}{}", api_key.trim(), request_token, api_secret.trim()).as_bytes());
+    let checksum = format!("{:x}", hasher.finalize());
+    let form = [
+        ("api_key", api_key.trim().to_string()),
+        ("request_token", request_token.to_string()),
+        ("checksum", checksum),
+    ];
     let resp = http_client()?
-        .get(format!("https://api.kite.trade{}", path))
+        .post(format!("{}/session/token", base))
+        .header("X-Kite-Version", "3")
+        .form(&form)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let access_token = v.get("data").and_then(|d| d.get("access_token")).and_then(|t| t.as_str()).unwrap_or("");
+    if !status.is_success() || access_token.is_empty() {
+        return Err(format!("Kite login exchange failed ({}): {}", status.as_u16(), truncate(&text, 240)));
+    }
+
+    Ok(access_token.to_string())
+}
+
+async fn kite_get_base(base: &str, path: &str, api_key: &str, access_token: &str) -> Result<Value, String> {
+    let resp = http_client()?
+        .get(format!("{}{}", base, path))
         .header("X-Kite-Version", "3")
         .header("Authorization", format!("token {}:{}", api_key.trim(), access_token.trim()))
         .send()
@@ -343,5 +359,51 @@ mod tests {
         assert_eq!(trades, 2);
         let holdings_total: i64 = conn.query_row("SELECT COUNT(*) FROM holdings WHERE user_id = 'u1'", [], |r| r.get(0)).unwrap();
         assert_eq!(holdings_total, 3); // TCS holding created by trade import
+    }
+}
+
+#[cfg(test)]
+mod tests_e2e {
+    use super::*;
+    fn run_async<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(f)
+    }
+
+    #[test]
+    fn mock_kite_exchange_and_sync_e2e() {
+        let (port, bodies) = crate::llm::test_support::start_mock(|path, _body| {
+            if path.contains("/session/token") {
+                json!({"status": "success", "data": {"access_token": "tok123"}}).to_string()
+            } else if path.contains("/portfolio/holdings") {
+                json!({"status": "success", "data": [{"tradingsymbol": "RELIANCE", "exchange": "NSE", "quantity": 10, "average_price": 2500.0}]}).to_string()
+            } else if path.contains("/portfolio/positions") {
+                json!({"status": "success", "data": {"net": [{"tradingsymbol": "RELIANCE"}]}}).to_string()
+            } else if path.contains("/orders") {
+                json!({"status": "success", "data": [{"tradingsymbol": "RELIANCE", "exchange": "NSE", "transaction_type": "BUY", "quantity": 10, "price": 2510, "status": "COMPLETE", "order_timestamp": "2024-01-15 10:15:00"}]}).to_string()
+            } else {
+                json!({"status": "error"}).to_string()
+            }
+        });
+        let base = format!("http://127.0.0.1:{}", port);
+        let token = run_async(kite_exchange_token(&base, "key123", "secret456", "req789")).unwrap();
+        assert_eq!(token, "tok123");
+        let mut hasher = Sha256::new();
+        hasher.update(b"key123req789secret456");
+        let expected = format!("{:x}", hasher.finalize());
+        let first_body = bodies.lock().unwrap()[0].clone();
+        assert!(first_body.contains(&format!("checksum={}", expected)), "checksum must be sha256(key+token+secret): {}", first_body);
+
+        let conn = Connection::open_in_memory().unwrap();
+        crate::init_db(&conn).unwrap();
+        let holdings = run_async(kite_get_base(&base, "/portfolio/holdings", "key123", &token)).unwrap();
+        let orders = run_async(kite_get_base(&base, "/orders", "key123", &token)).unwrap();
+        assert_eq!(upsert_holdings(&conn, "u1", &holdings).unwrap(), 1);
+        assert_eq!(import_trades(&conn, "u1", &orders).unwrap(), 1);
+        assert_eq!(import_trades(&conn, "u1", &orders).unwrap(), 0);
+        let (h, t): (i64, i64) = conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM holdings WHERE user_id = 'u1'), (SELECT COUNT(*) FROM transactions)",
+            [], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap();
+        assert_eq!((h, t), (1, 1));
     }
 }

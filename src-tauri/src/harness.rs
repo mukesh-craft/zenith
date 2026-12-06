@@ -86,7 +86,7 @@ pub(crate) fn revert_run(conn: &Connection, id: &str) -> Result<bool, String> {
 }
 #[tauri::command]
 pub(crate) async fn harness_optimize(state: State<'_, crate::DbState>) -> Result<Value, String> {
-    let (pid, mdl, base, key, cands, agent_id, system_prompt, failures) = {
+    let (pid, mdl, base, key, cands, agent_id, system_prompt, failures, user_id) = {
         let conn = lock_conn(&state)?;
         let r = crate::llm::resolve_provider(&conn, None, None);
         let c = crate::llm::provider_models(&conn, &r.0);
@@ -113,30 +113,9 @@ pub(crate) async fn harness_optimize(state: State<'_, crate::DbState>) -> Result
         let rows = stmt.query_map(params![user_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).map_err(|e| e.to_string())?;
         let mut failures: Vec<(String, String)> = Vec::new();
         for r in rows { if let Ok(v) = r { failures.push(v); } }
-        (r.0, r.1, r.2, r.3, c, agent_id, system_prompt, failures)
+        (r.0, r.1, r.2, r.3, c, agent_id, system_prompt, failures, user_id)
     };
 
-    // ---- Propose ----
-    let failure_text = if failures.is_empty() {
-        "(no recent failures recorded)".to_string()
-    } else {
-        failures.iter().enumerate().map(|(i, (t, l))| format!("{}. Task: {} | Lesson: {}", i + 1, t.chars().take(200).collect::<String>(), l.chars().take(200).collect::<String>())).collect::<Vec<_>>().join("\n")
-    };
-    let propose_messages = vec![
-        json!({"role": "system", "content": "You optimize the system prompt of a finance AI agent. Propose exactly ONE short imperative guardrail line (max 280 characters) that would prevent the failures below. Output only that line, no preamble, no quotes, no markdown."}),
-        json!({"role": "user", "content": format!("Recent failures:\n{}\n\nCurrent system prompt (truncated):\n{}", failure_text, system_prompt.chars().take(3500).collect::<String>())}),
-    ];
-    let proposed_raw = crate::llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, propose_messages, 0.4, 512).await;
-    let candidate = match proposed_raw {
-        Ok((text, _, _)) => {
-            let line = text.lines().map(|l| l.trim()).find(|l| !l.is_empty()).unwrap_or("").trim_matches('"').trim_matches('\'').trim_start_matches("- ").trim();
-            let capped: String = line.chars().take(300).collect();
-            if capped.chars().count() >= 20 { capped } else { heuristic_candidate(&failures) }
-        }
-        Err(_) => heuristic_candidate(&failures),
-    };
-
-    // ---- Probe ----
     let probes: Vec<String> = {
         let conn = lock_conn(&state)?;
         let mut stmt = conn.prepare(
@@ -154,19 +133,47 @@ pub(crate) async fn harness_optimize(state: State<'_, crate::DbState>) -> Result
             "Why is NIFTY falling today? Give the main drivers.".to_string(),
         ]
     } else { probes };
+    harness_cycle(&state, user_id.as_deref(), &pid, &base, &key, &mdl, &cands, &agent_id, &system_prompt, &failures, &probes).await
+}
+
+/// Core Propose -> Probe -> Compose cycle with the base model frozen.
+/// Provider params + probe prompts are injected so tests can drive the
+/// cycle against a local mock OpenAI-compatible server on a temp DB.
+pub(crate) async fn harness_cycle(state: &crate::DbState, user_id: Option<&str>, pid: &str, base: &str, key: &str, mdl: &str, cands: &[String], agent_id: &str, system_prompt: &str, failures: &[(String, String)], probes: &[String]) -> Result<Value, String> {
+    // ---- Propose ----
+    let failure_text = if failures.is_empty() {
+        "(no recent failures recorded)".to_string()
+    } else {
+        failures.iter().enumerate().map(|(i, (t, l))| format!("{}. Task: {} | Lesson: {}", i + 1, t.chars().take(200).collect::<String>(), l.chars().take(200).collect::<String>())).collect::<Vec<_>>().join("\n")
+    };
+    let propose_messages = vec![
+        json!({"role": "system", "content": "You optimize the system prompt of a finance AI agent. Propose exactly ONE short imperative guardrail line (max 280 characters) that would prevent the failures below. Output only that line, no preamble, no quotes, no markdown."}),
+        json!({"role": "user", "content": format!("Recent failures:\n{}\n\nCurrent system prompt (truncated):\n{}", failure_text, system_prompt.chars().take(3500).collect::<String>())}),
+    ];
+    let proposed_raw = crate::llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, propose_messages, 0.4, 512).await;
+    let candidate = match proposed_raw {
+        Ok((text, _, _)) => {
+            let line = text.lines().map(|l| l.trim()).find(|l| !l.is_empty()).unwrap_or("").trim_matches('"').trim_matches('\'').trim_start_matches("- ").trim();
+            let capped: String = line.chars().take(300).collect();
+            if capped.chars().count() >= 20 { capped } else { heuristic_candidate(failures) }
+        }
+        Err(_) => heuristic_candidate(&failures),
+    };
+
+    // ---- Probe ----
     let probe_one = |sys: &str, q: &str| {
         let messages = vec![
             json!({"role": "system", "content": sys}),
             json!({"role": "user", "content": q}),
         ];
-        let (pid2, base2, key2, mdl2, cands2) = (pid.clone(), base.clone(), key.clone(), mdl.clone(), cands.clone());
+        let (pid2, base2, key2, mdl2, cands2) = (pid, base, key, mdl, cands);
         async move {
             crate::llm::chat_complete_cascade_with(&pid2, &base2, &key2, &mdl2, &cands2, messages, 0.3, 1024).await
         }
     };
     let mut cur_total = 0.0f64;
     let mut cand_total = 0.0f64;
-    for q in &probes {
+    for q in probes {
         let cur_ans = probe_one(&system_prompt, q).await.map(|(a, _, _)| a).unwrap_or_default();
         cur_total += score_probe_answer(q, &cur_ans);
         let cand_sys = format!("{}\n\n{}", system_prompt, candidate);
@@ -179,9 +186,8 @@ pub(crate) async fn harness_optimize(state: State<'_, crate::DbState>) -> Result
 
     // ---- Compose ----
     let (run_id, composed) = {
-        let conn = lock_conn(&state)?;
-        let user_id = crate::session_user_id(&conn);
-        compose_candidate(&conn, user_id.as_deref(), &agent_id, &system_prompt, &candidate, current_score, candidate_score, probes.len())?
+        let conn = state.0.lock().map_err(|e| e.to_string())?;
+        compose_candidate(&conn, user_id, agent_id, system_prompt, &candidate, current_score, candidate_score, probes.len())?
     };
     Ok(json!({
         "runId": run_id,
@@ -191,6 +197,7 @@ pub(crate) async fn harness_optimize(state: State<'_, crate::DbState>) -> Result
         "probes": probes.len(),
         "composed": composed,
     }))
+
 }
 
 #[tauri::command]
@@ -271,5 +278,54 @@ mod tests {
         // A losing candidate is not composed.
         let (_, composed2) = compose_candidate(&conn, Some("u1"), "a1", "BASE PROMPT", "Weak line", 80.0, 50.0, 6).unwrap();
         assert!(!composed2);
+    }
+}
+
+#[cfg(test)]
+mod tests_e2e {
+    use super::*;
+    fn run_async<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(f)
+    }
+
+    #[test]
+    fn harness_cycle_e2e_mock_provider_compose_and_revert() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::init_db(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO agents (id, name, description, system_prompt, tools, is_default) VALUES ('a1', 'A', '', 'BASE PROMPT', '[]', 1)",
+            [],
+        ).unwrap();
+        let state = crate::DbState(std::sync::Mutex::new(conn));
+        let (port, bodies) = crate::llm::test_support::start_mock(|_path, body| {
+            let content = if body.contains("Propose exactly ONE") {
+                "Always verify every figure with the calculate tool before answering."
+            } else if body.contains("Always verify every figure") {
+                "## Result\n\nThe future value is **232,339**.\n\n- Monthly investment: 10,000\n- Assumed return: 12% per year"
+            } else {
+                "Let me check, I'll search for this step by step and then maybe compute an answer later."
+            };
+            json!({"choices": [{"message": {"content": content}}]}).to_string()
+        });
+        let base = format!("http://127.0.0.1:{}/v1", port);
+        let failures = vec![("Why is NIFTY falling today".to_string(), "429 rate limit".to_string())];
+        let probes = vec![
+            "Compute SIP of 10000 monthly at 12%".to_string(),
+            "What is the RELIANCE P/E ratio?".to_string(),
+        ];
+        let result = run_async(harness_cycle(
+            &state, Some("u1"), "openai", &base, "", "mock-model", &["mock-model".to_string()],
+            "a1", "BASE PROMPT", &failures, &probes,
+        )).unwrap();
+        assert_eq!(result.get("composed").and_then(|v| v.as_bool()), Some(true), "result: {}", result);
+        assert!(result.get("candidateScore").and_then(|v| v.as_f64()).unwrap() > result.get("currentScore").and_then(|v| v.as_f64()).unwrap());
+        assert!(bodies.lock().unwrap().len() >= 5, "expected propose + 2x2 probe calls");
+        let run_id = result.get("runId").and_then(|v| v.as_str()).unwrap().to_string();
+        let conn = state.0.lock().unwrap();
+        let prompt: String = conn.query_row("SELECT system_prompt FROM agents WHERE id = 'a1'", [], |r| r.get(0)).unwrap();
+        assert!(prompt.contains("Always verify every figure"));
+        assert!(revert_run(&conn, &run_id).unwrap());
+        let prompt2: String = conn.query_row("SELECT system_prompt FROM agents WHERE id = 'a1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(prompt2, "BASE PROMPT");
     }
 }

@@ -282,3 +282,84 @@ mod tests {
         assert_eq!(effort_from_str("DEEP").tier, "deep");
     }
 }
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    /// Minimal HTTP/1.1 mock server for integration tests: handler maps
+    /// (path, body) -> JSON response string. Returns (port, captured bodies).
+    pub(crate) fn start_mock<F: Fn(&str, &str) -> String + Send + 'static>(handler: F) -> (usize, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let bodies2 = bodies.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut raw: Vec<u8> = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            raw.extend_from_slice(&chunk[..n]);
+                            let text = String::from_utf8_lossy(&raw);
+                            if let Some(hend) = text.find("\r\n\r\n") {
+                                let mut clen = 0usize;
+                                for line in text[..hend].lines() {
+                                    if line.to_lowercase().starts_with("content-length:") {
+                                        clen = line.split(':').nth(1).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+                                    }
+                                }
+                                if raw.len() >= hend + 4 + clen { break; }
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let text = String::from_utf8_lossy(&raw).to_string();
+                let first_line = text.lines().next().unwrap_or("").to_string();
+                let path = first_line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let body = text.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+                bodies2.lock().unwrap().push(body.clone());
+                let json = handler(&path, &body);
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", json.len(), json);
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        (port as usize, bodies)
+    }
+}
+
+#[cfg(test)]
+mod tests_mock {
+    use super::*;
+    fn run_async<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(f)
+    }
+
+    #[test]
+    fn mock_local_roundtrip_skill_reaches_wire_and_local_skips_reasoning_effort() {
+        let (port, bodies) = test_support::start_mock(|_path, _body| {
+            json!({"choices": [{"message": {"content": "local answer 42"}}]}).to_string()
+        });
+        let base = format!("http://127.0.0.1:{}/v1", port);
+        let msgs = vec![
+            json!({"role": "system", "content": "Learned skill: use the calculate tool for SIP numbers."}),
+            json!({"role": "user", "content": "Compute SIP"}),
+        ];
+        let eff = effort_from_str("high");
+        let out = run_async(chat_complete_with_effort("ollama", "llama3", &base, "", msgs.clone(), 0.3, 512, Some(eff))).unwrap();
+        assert_eq!(out, "local answer 42");
+        let captured = bodies.lock().unwrap()[0].clone();
+        assert!(captured.contains("calculate tool for SIP"), "skill text must reach the local provider: {}", captured);
+        assert!(!captured.contains("reasoning_effort"), "local endpoint must not receive reasoning_effort: {}", captured);
+        let _ = run_async(chat_complete_with_effort("openai", "gpt-x", &base, "", msgs, 0.3, 512, Some(eff))).unwrap();
+        let captured2 = bodies.lock().unwrap()[1].clone();
+        assert!(captured2.contains("\"reasoning_effort\":\"high\""), "openai path should carry the effort tier: {}", captured2);
+    }
+}

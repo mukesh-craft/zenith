@@ -557,6 +557,104 @@ pub(crate) async fn backtest_run(payload: Option<Value>) -> Result<Value, String
 /// Walk-forward fold evaluation of one config: 4 folds, each scored on its
 /// second half only (out-of-sample). Returns aggregate OOS Sharpe, worst-fold
 /// Sharpe, average max drawdown, and a composite score that penalizes drawdown.
+/// Volatility-regime evaluation: run the strategy once over the full series,
+/// tag each bar by its trailing 20d realized-volatility tercile, and score
+/// the strategy's daily equity returns per regime. This avoids slice-restart
+/// artifacts (indicators warming up mid-slice) that per-slice runs suffer.
+fn eval_regimes(points: &[Value], cfg: &Value, symbol: &str) -> Value {
+    let empty = json!({"windows": [], "worstRegimeSharpe": 0, "folds": 0});
+    if points.len() < 60 { return empty; }
+    let res = compute_on_points(points, cfg, symbol, 100000.0);
+    let equity: Vec<f64> = res.get("equityCurve").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|e| e.get("value").and_then(|v| v.as_f64())).collect()).unwrap_or_default();
+    let closes: Vec<f64> = points.iter().filter_map(|v| v.get("close").and_then(|x| x.as_f64())).collect();
+    if equity.len() < 40 || closes.len() < 40 { return empty; }
+    let n = equity.len().min(closes.len());
+    // Trailing 20-bar rolling volatility (stdev of daily returns).
+    let mut vols: Vec<Option<f64>> = vec![None; n];
+    for i in 20..n {
+        let mut rets: Vec<f64> = Vec::new();
+        for j in (i - 20)..i {
+            if closes[j] > 0.0 && j + 1 < closes.len() { rets.push((closes[j + 1] - closes[j]) / closes[j]); }
+        }
+        if rets.len() > 5 {
+            let mean = rets.iter().sum::<f64>() / rets.len() as f64;
+            let var = rets.iter().map(|r| (r - mean) * (r - mean)).sum::<f64>() / rets.len() as f64;
+            vols[i] = Some(var.sqrt());
+        }
+    }
+    let mut sorted: Vec<f64> = vols.iter().filter_map(|v| *v).collect();
+    if sorted.len() < 30 { return empty; }
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let q1 = sorted[sorted.len() / 3];
+    let q2 = sorted[(2 * sorted.len()) / 3];
+    let mut buckets: Vec<Vec<f64>> = vec![Vec::new(), Vec::new(), Vec::new()];
+    let mut bucket_vols: Vec<Vec<f64>> = vec![Vec::new(), Vec::new(), Vec::new()];
+    for i in 21..n {
+        let Some(vol) = vols[i] else { continue; };
+        if equity[i - 1] <= 0.0 { continue; }
+        let r = (equity[i] - equity[i - 1]) / equity[i - 1];
+        let b = if vol <= q1 { 0 } else if vol <= q2 { 1 } else { 2 };
+        buckets[b].push(r);
+        bucket_vols[b].push(vol);
+    }
+    let labels = ["low", "mid", "high"];
+    let mut windows: Vec<Value> = Vec::new();
+    let mut worst = f64::INFINITY;
+    for b in 0..3 {
+        let rets = &buckets[b];
+        if rets.len() < 10 { continue; }
+        let mean = rets.iter().sum::<f64>() / rets.len() as f64;
+        let var = rets.iter().map(|r| (r - mean) * (r - mean)).sum::<f64>() / rets.len() as f64;
+        let std = var.sqrt();
+        let sharpe = if std > 0.0 { mean / std * (252.0f64).sqrt() } else { 0.0 };
+        if sharpe < worst { worst = sharpe; }
+        let avg_vol = bucket_vols[b].iter().sum::<f64>() / bucket_vols[b].len().max(1) as f64;
+        let cum = rets.iter().fold(1.0f64, |acc, r| acc * (1.0 + r)) - 1.0;
+        windows.push(json!({"regime": labels[b], "sharpe": round2(sharpe), "returnPct": round2(cum * 100.0), "volAnnualized": round2(avg_vol * (252.0f64).sqrt()), "days": rets.len()}));
+    }
+    if windows.is_empty() { return empty; }
+    let worst = if worst.is_finite() { worst } else { 0.0 };
+    json!({"windows": windows, "worstRegimeSharpe": round2(worst), "folds": windows.len()})
+}
+/// AST-spec bounds from backtest_math.py: validates the spec with Python's
+/// ast (no imports, allowlisted calls only) and reads its MAX_* constants.
+/// Falls back to the typed defaults when python3 is unavailable - the
+/// typed Rust sandbox in mutation_space always applies regardless.
+pub(crate) fn spec_bounds() -> (f64, f64, bool) {
+    let path = format!("{}/assets/backtest_math.py", env!("CARGO_MANIFEST_DIR"));
+    let script = r#"
+import ast, importlib.util, json, sys
+src = open(sys.argv[1]).read()
+tree = ast.parse(src)
+allowed_calls = {"min", "max", "abs", "int", "float", "round", "len", "range"}
+own = {"position_size", "volatility_scale", "slippage_bps"}
+bad = []
+for node in ast.walk(tree):
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        bad.append("import")
+    if isinstance(node, ast.Call):
+        f = node.func
+        name = f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else "")
+        if name and name not in allowed_calls and name not in own:
+            bad.append(name)
+spec = importlib.util.spec_from_file_location("bm", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+print(json.dumps({"ok": not bad, "bad": bad, "maxStop": mod.MAX_STOP_LOSS_PCT, "maxSlip": mod.MAX_SLIPPAGE_PCT}))
+"#;
+    let out = std::process::Command::new("python3").arg("-c").arg(script).arg(&path).output();
+    if let Ok(o) = out {
+        if o.status.success() {
+            if let Ok(v) = serde_json::from_slice::<Value>(&o.stdout) {
+                let ok = v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
+                let ms = v.get("maxStop").and_then(|x| x.as_f64()).unwrap_or(0.15);
+                let ml = v.get("maxSlip").and_then(|x| x.as_f64()).unwrap_or(1.0);
+                return (ms, ml, ok);
+            }
+        }
+    }
+    (0.15, 1.0, false)
+}
 fn eval_folds(points: &[Value], cfg: &Value, symbol: &str) -> Value {
     let folds = 4usize;
     let step = points.len() / folds;
@@ -619,7 +717,9 @@ pub(crate) async fn backtest_evolve(state: State<'_, crate::DbState>, payload: O
     let points = crate::yahoo::get_chart(&symbol, &range, &interval).await;
     if points.len() < 60 { return Ok(json!({"error": "Insufficient data for self-evolution (need at least 60 bars)"})); }
 
-    let result = evolve_on_points(&points, &base_cfg, &symbol);
+    let (max_stop, max_slip, spec_validated) = spec_bounds();
+    let mut result = evolve_on_points_with_bounds(&points, &base_cfg, &symbol, max_stop, max_slip);
+    result["spec"] = json!({"validated": spec_validated, "maxStopLossPct": max_stop, "maxSlippagePct": max_slip, "source": "backtest_math.py (AST-validated)"});
     if let Some(ev) = result.get("evolved") {
         if ev.get("config").is_some() {
             if let Ok(conn) = state.0.lock() {
@@ -636,11 +736,22 @@ pub(crate) async fn backtest_evolve(state: State<'_, crate::DbState>, payload: O
 /// baseline walk-forward evaluation, failure trigger, typed mutation probe,
 /// guarded composition. Returns the same JSON shape as the command.
 pub(crate) fn evolve_on_points(points: &[Value], base_cfg: &Value, symbol: &str) -> Value {
+    evolve_on_points_with_bounds(points, base_cfg, symbol, 0.15, 1.0)
+}
+
+pub(crate) fn evolve_on_points_with_bounds(points: &[Value], base_cfg: &Value, symbol: &str, max_stop_loss_pct: f64, max_slippage_pct: f64) -> Value {
     let strategy = base_cfg.get("type").and_then(|v| v.as_str()).unwrap_or("sma_crossover");
-    let baseline = eval_folds(points, &base_cfg, &symbol);
+    let mut baseline = eval_folds(points, &base_cfg, &symbol);
+    let base_regimes = eval_regimes(points, &base_cfg, &symbol);
+    let worst_regime = base_regimes.get("worstRegimeSharpe").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    baseline["regimes"] = base_regimes.clone();
     let base_sharpe = baseline.get("avgSharpe").and_then(|v| v.as_f64()).unwrap_or(0.0);
     let base_dd = baseline.get("avgMaxDD").and_then(|v| v.as_f64()).unwrap_or(0.0);
     let base_score = baseline.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    // Trigger is fold-based (OOS Sharpe / drawdown failure). Regime scores
+    // are a composition guardrail below, not a trigger: per-regime buckets
+    // of a single run are diagnostic, and slice-start effects make them
+    // too fragile to gate on alone.
     if base_sharpe >= 0.3 && base_dd <= 25.0 {
         return json!({"triggered": false, "reason": "Baseline already passes the failure thresholds (OOS Sharpe >= 0.3 and max drawdown <= 25%); no mutation cycle needed.", "baseline": baseline});
     }
@@ -652,15 +763,19 @@ pub(crate) fn evolve_on_points(points: &[Value], base_cfg: &Value, symbol: &str)
         let current = base_cfg.get(param).and_then(|v| v.as_f64());
         for val in values {
             if current.map(|c| (c - val).abs() < 1e-9).unwrap_or(false) { continue; }
+            if param == "stopLossPct" && val > max_stop_loss_pct { continue; }
+            if param == "slippagePercent" && val > max_slippage_pct { continue; }
             let mut cand = base_cfg.as_object().cloned().unwrap_or_default();
             cand.insert(param.to_string(), json!(val));
             let cand_cfg = Value::Object(cand.clone());
             let metrics = eval_folds(points, &cand_cfg, &symbol);
+            let regimes = eval_regimes(points, &cand_cfg, &symbol);
+            let worst_regime_c = regimes.get("worstRegimeSharpe").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let score = metrics.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let worst = metrics.get("worstSharpe").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            evaluations.push(json!({"param": param, "value": val, "score": score, "avgSharpe": metrics.get("avgSharpe").cloned().unwrap_or(json!(0)), "worstSharpe": metrics.get("worstSharpe").cloned().unwrap_or(json!(0)), "avgMaxDD": metrics.get("avgMaxDD").cloned().unwrap_or(json!(0))}));
+            evaluations.push(json!({"param": param, "value": val, "score": score, "avgSharpe": metrics.get("avgSharpe").cloned().unwrap_or(json!(0)), "worstSharpe": metrics.get("worstSharpe").cloned().unwrap_or(json!(0)), "avgMaxDD": metrics.get("avgMaxDD").cloned().unwrap_or(json!(0)), "worstRegimeSharpe": regimes.get("worstRegimeSharpe").cloned().unwrap_or(json!(0))}));
             // Overfitting guard: never compose a candidate with a catastrophic fold.
-            if worst >= -0.5 {
+            if worst >= -0.5 && worst_regime_c >= -1.0 {
                 let better = match &best { None => true, Some((bs, _, _, _, _)) => score > *bs };
                 if better { best = Some((score, cand, param.to_string(), val, metrics)); }
             }
@@ -1144,5 +1259,60 @@ print(json.dumps(out))
         assert!((v.get("vol").and_then(|x| x.as_f64()).unwrap_or(0.0) - 0.5).abs() < 1e-9);
         assert!((v.get("vol_clamp").and_then(|x| x.as_f64()).unwrap_or(0.0) - 2.0).abs() < 1e-9);
         assert!((v.get("slip").and_then(|x| x.as_f64()).unwrap_or(0.0) - 6.5).abs() < 1e-9);
+    }
+}
+
+#[cfg(test)]
+mod tests_regime {
+    use super::*;
+
+    fn gen_vol_shift_series() -> Vec<Value> {
+        (0..600).map(|i| {
+            let wiggle = if i < 300 { 0.002 } else { 0.08 };
+            let close = (100.0 * 1.001f64.powi(i as i32)) * (1.0 + wiggle * (i as f64 / 9.0).sin());
+            json!({"timestamp": (i as i64) * 86_400_000, "open": close, "high": close * 1.005, "low": close * 0.995, "close": close, "volume": 1000})
+        }).collect()
+    }
+
+    fn gen_declining() -> Vec<Value> {
+        (0..800).map(|i| {
+            let close = (100.0 * 0.998f64.powi(i as i32)) * (1.0 + 0.08 * (i as f64 / 9.0).sin());
+            json!({"timestamp": (i as i64) * 86_400_000, "open": close, "high": close * 1.005, "low": close * 0.995, "close": close, "volume": 1000})
+        }).collect()
+    }
+
+    #[test]
+    fn regime_evaluation_covers_volatility_regimes() {
+        let pts = gen_vol_shift_series();
+        let cfg = merge_config("buy_and_hold", &json!({}));
+        let out = eval_regimes(&pts, &cfg, "TEST");
+        assert_eq!(out.get("folds").and_then(|v| v.as_i64()), Some(3), "windows: {}", out);
+        let windows = out.get("windows").and_then(|v| v.as_array()).unwrap();
+        let labels: Vec<String> = windows.iter().filter_map(|w| w.get("regime").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
+        assert!(labels.contains(&"low".to_string()) && labels.contains(&"high".to_string()), "labels: {:?}", labels);
+        assert!(out.get("worstRegimeSharpe").and_then(|v| v.as_f64()).is_some());
+    }
+
+    #[test]
+    fn spec_bounds_filter_excludes_above_bound_mutations() {
+        let pts = gen_declining();
+        let cfg = merge_config("sma_crossover", &json!({}));
+        let out = evolve_on_points_with_bounds(&pts, &cfg, "TEST", 0.08, 1.0);
+        let evals = out.get("evaluations").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        for e in &evals {
+            let param = e.get("param").and_then(|v| v.as_str()).unwrap_or("");
+            let value = e.get("value").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            if param == "stopLossPct" {
+                assert!(value <= 0.08, "stop-loss mutation {} exceeds spec bound 0.08", value);
+            }
+        }
+    }
+
+    #[test]
+    fn spec_bounds_read_from_python_ast() {
+        let (max_stop, max_slip, validated) = spec_bounds();
+        assert!(validated, "backtest_math.py must pass AST validation");
+        assert!((max_stop - 0.15).abs() < 1e-9);
+        assert!((max_slip - 1.0).abs() < 1e-9);
     }
 }
