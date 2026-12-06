@@ -49,3 +49,6 @@ temp/
 # Tauri
 src-tauri/target/
 src-tauri/gen/
+
+__pycache__/
+*.pyc
