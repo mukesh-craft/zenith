@@ -16,6 +16,24 @@ interface MarketQuote {
   currency?: string
 }
 
+type WatchAssetType = 'stock' | 'index' | 'crypto' | 'currency'
+
+interface WatchItem {
+  symbol: string
+  name: string
+  assetType: WatchAssetType
+}
+
+function inferAssetType(symbol: string): WatchAssetType {
+  if (symbol.startsWith('^')) return 'index'
+  if (symbol.endsWith('=X')) return 'currency'
+  return 'stock'
+}
+
+function watchKey(item: { symbol: string; assetType: string }): string {
+  return item.assetType + ':' + item.symbol
+}
+
 interface CryptoQuote {
   id: string
   symbol: string
@@ -103,7 +121,9 @@ function formatChange(change: number): string {
 
 export default function MarketDashboard() {
   const setSelectedStock = useChatStore((s) => s.setSelectedStock)
-  const [watchlist, setWatchlist] = useState<string[]>([])
+  const [watchlist, setWatchlist] = useState<WatchItem[]>([])
+  const [watchQuotes, setWatchQuotes] = useState<Record<string, { price: number; change?: number; changePercent: number; currency?: string }>>({})
+  const watchlistRef = useRef<WatchItem[]>([])
   const [quotes, setQuotes] = useState<MarketQuote[]>([])
   const [currencies, setCurrencies] = useState<MarketQuote[]>([])
   const [crypto, setCrypto] = useState<CryptoQuote[]>([])
@@ -136,6 +156,42 @@ export default function MarketDashboard() {
     loadDashboard()
     loadWatchlist()
   }, [])
+
+  // Resolve live prices for watchlist items not in the loaded tab pools.
+  useEffect(() => {
+    if (activeTab !== 'watchlist' || watchlist.length === 0) return
+    let cancelled = false
+    ;(async () => {
+      const updates: Record<string, { price: number; change?: number; changePercent: number; currency?: string }> = {}
+      for (const item of watchlist) {
+        const key = watchKey(item)
+        if (watchQuotes[key]) continue
+        if (item.assetType === 'crypto') {
+          const known = crypto.find(c => c.id === item.symbol)
+          if (known) {
+            updates[key] = { price: known.price, changePercent: known.changePercent24h, currency: 'USD' }
+            continue
+          }
+          try {
+            const d = await window.api.getCoinDetail(item.symbol)
+            if (d?.price != null) updates[key] = { price: d.price, changePercent: d.priceChange24h ?? d.changePercent24h ?? 0, currency: 'USD' }
+          } catch {}
+        } else {
+          const known = [...quotes, ...currencies].find(q => q.symbol === item.symbol)
+          if (known) {
+            updates[key] = { price: known.price, change: known.change, changePercent: known.changePercent, currency: known.currency }
+            continue
+          }
+          try {
+            const q = await window.api.getStockQuoteForSearch(item.symbol)
+            if (q?.price != null) updates[key] = { price: q.price, change: q.change ?? 0, changePercent: q.changePercent ?? 0, currency: q.currency }
+          } catch {}
+        }
+      }
+      if (!cancelled && Object.keys(updates).length) setWatchQuotes(prev => ({ ...prev, ...updates }))
+    })()
+    return () => { cancelled = true }
+  }, [activeTab, watchlist, quotes, currencies, crypto])
 
   useEffect(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current)
@@ -202,23 +258,51 @@ export default function MarketDashboard() {
   const loadWatchlist = async () => {
     try {
       const saved = await window.api.getSetting('marketWatchlist')
-      if (saved) {
-        const parsed = JSON.parse(saved)
-        // Clear old default watchlist that was shipped with the app
-        const oldDefaults = ['^GSPC', '^DJI', '^IXIC', '^NSEI', '^BSESN', 'AAPL', 'MSFT', 'GOOGL', 'AMZN', 'RELIANCE.NS', 'TCS.NS']
-        const cleaned = parsed.filter((s: string) => !oldDefaults.includes(s))
-        if (cleaned.length !== parsed.length) {
-          await saveWatchlist(cleaned)
-        } else {
-          setWatchlist(parsed)
-        }
+      if (!saved) return
+      const parsed = JSON.parse(saved)
+      if (!Array.isArray(parsed)) return
+      // Migrate legacy string[] entries to typed WatchItems.
+      const items: WatchItem[] = parsed
+        .map((entry: any) =>
+          typeof entry === 'string'
+            ? { symbol: entry, name: entry, assetType: inferAssetType(entry) }
+            : {
+                symbol: String(entry?.symbol || ''),
+                name: String(entry?.name || entry?.symbol || ''),
+                assetType: (entry?.assetType as WatchAssetType) || inferAssetType(String(entry?.symbol || '')),
+              }
+        )
+        .filter((i: WatchItem) => i.symbol)
+      // One-time cleanup ONLY when the saved list is exactly the old shipped
+      // default set. (Previous build filtered those symbols individually,
+      // which silently deleted user-added AAPL/RELIANCE.NS/index entries.)
+      const oldDefaults = ['^GSPC', '^DJI', '^IXIC', '^NSEI', '^BSESN', 'AAPL', 'MSFT', 'GOOGL', 'AMZN', 'RELIANCE.NS', 'TCS.NS']
+      const syms = items.map(i => i.symbol)
+      if (syms.length === oldDefaults.length && oldDefaults.every(x => syms.includes(x))) {
+        await saveWatchlist([])
+        return
       }
+      watchlistRef.current = items
+      setWatchlist(items)
     } catch {}
   }
 
-  const saveWatchlist = async (list: string[]) => {
+  const saveWatchlist = async (list: WatchItem[]) => {
+    watchlistRef.current = list
     setWatchlist(list)
     await window.api.setSetting('marketWatchlist', JSON.stringify(list))
+  }
+
+  const isWatched = useCallback((symbol: string, assetType: string) => {
+    return watchlist.some(w => w.symbol === symbol && w.assetType === assetType)
+  }, [watchlist])
+
+  const toggleWatchlist = async (item: WatchItem) => {
+    const exists = watchlistRef.current.some(w => w.symbol === item.symbol && w.assetType === item.assetType)
+    const next = exists
+      ? watchlistRef.current.filter(w => !(w.symbol === item.symbol && w.assetType === item.assetType))
+      : [...watchlistRef.current, item]
+    await saveWatchlist(next)
   }
 
   const selectAsset = useCallback(async (symbol: string, name: string) => {
@@ -254,18 +338,6 @@ export default function MarketDashboard() {
         setChartData(data || [])
       } catch {}
     }
-  }
-
-  const addToWatchlist = async (symbol: string) => {
-    if (!watchlist.includes(symbol)) {
-      const newList = [...watchlist, symbol]
-      await saveWatchlist(newList)
-    }
-  }
-
-  const removeFromWatchlist = async (symbol: string) => {
-    const newList = watchlist.filter(s => s !== symbol)
-    await saveWatchlist(newList)
   }
 
   const chartCurrency = selectedQuote?.currency
@@ -304,9 +376,19 @@ export default function MarketDashboard() {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Escape') { setSearchQuery(''); setSearchResults([]) } }}
             placeholder="Search by ticker or company name (e.g., RELIANCE, Apple, Tata Motors)..."
-            className="w-full border-none bg-transparent text-[14px] text-ivory shadow-none outline-none placeholder:text-ash font-body"
+            className="naked-input w-full border-none bg-transparent text-[14px] text-ivory shadow-none outline-none placeholder:text-ash font-body"
           />
+          {searchQuery && (
+            <button
+              onClick={() => { setSearchQuery(''); setSearchResults([]); setSearchError('') }}
+              aria-label="Clear search"
+              className="shrink-0 text-ash hover:text-ivory transition-colors"
+            >
+              <span className="material-symbols-outlined text-[18px]">close</span>
+            </button>
+          )}
           {isSearching && !aiResolving && <span className="text-[12px] text-brass">Searching...</span>}
           {aiResolving && <span className="text-[12px] text-brass">Resolving with AI...</span>}
         </div>
@@ -330,11 +412,11 @@ export default function MarketDashboard() {
                   <span
                     role="button"
                     tabIndex={0}
-                    onClick={(e) => { e.stopPropagation(); addToWatchlist(r.symbol) }}
-                    className="text-ash hover:text-brass transition-colors cursor-pointer"
-                    title="Add to watchlist"
+                    onClick={(e) => { e.stopPropagation(); toggleWatchlist({ symbol: r.symbol, name: r.name, assetType: r.type === 'INDEX' ? 'index' : r.type === 'CRYPTOCURRENCY' ? 'crypto' : r.type === 'CURRENCY' ? 'currency' : 'stock' }) }}
+                    className={isWatched(r.symbol, r.type === 'INDEX' ? 'index' : r.type === 'CRYPTOCURRENCY' ? 'crypto' : r.type === 'CURRENCY' ? 'currency' : 'stock') ? 'text-brass transition-colors cursor-pointer' : 'text-ash hover:text-brass transition-colors cursor-pointer'}
+                    title="Toggle watchlist"
                   >
-                    <span className="material-symbols-outlined" style={{ fontSize: 16 }}>add_circle</span>
+                    <span className="material-symbols-outlined" style={{ fontSize: 16 }}>{isWatched(r.symbol, r.type === 'INDEX' ? 'index' : r.type === 'CRYPTOCURRENCY' ? 'crypto' : r.type === 'CURRENCY' ? 'currency' : 'stock') ? 'bookmark' : 'add_circle'}</span>
                   </span>
                 </div>
               </button>
@@ -351,9 +433,9 @@ export default function MarketDashboard() {
         )}
       </div>
 
-      <div className="grid grid-cols-12 gap-5">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Left: Chart + Selected Asset */}
-        <div className="col-span-8">
+        <div className="lg:col-span-8">
           {selectedAsset && selectedQuote ? (
             <div className="bg-obsidian border border-hairline rounded-[10px] p-5 mb-5">
               <div className="flex items-center justify-between mb-4">
@@ -543,15 +625,13 @@ export default function MarketDashboard() {
                 </ResponsiveContainer>
               </div>
 
-              {!watchlist.includes(selectedAsset) && (
-                <button
-                  onClick={() => addToWatchlist(selectedAsset)}
-                  className="mt-3 flex items-center gap-1.5 text-[12px] text-brass hover:text-ivory transition-colors"
-                >
-                  <span className="material-symbols-outlined" style={{ fontSize: 14 }}>add_circle</span>
-                  Add to Watchlist
-                </button>
-              )}
+              <button
+                onClick={() => toggleWatchlist({ symbol: selectedAsset, name: selectedQuote.name, assetType: inferAssetType(selectedAsset) })}
+                className="mt-3 flex items-center gap-1.5 text-[12px] text-brass hover:text-ivory transition-colors"
+              >
+                <span className="material-symbols-outlined" style={{ fontSize: 14 }}>{isWatched(selectedAsset, inferAssetType(selectedAsset)) ? 'bookmark' : 'add_circle'}</span>
+                {isWatched(selectedAsset, inferAssetType(selectedAsset)) ? 'Remove from Watchlist' : 'Add to Watchlist'}
+              </button>
             </div>
           ) : (
             <div className="bg-obsidian border border-hairline rounded-[10px] p-8 mb-5 flex flex-col items-center justify-center h-80">
@@ -571,7 +651,7 @@ export default function MarketDashboard() {
                   activeTab === tab ? 'bg-brass/10 text-brass border border-brass/20' : 'text-ash hover:text-ivory'
                 }`}
               >
-                {tab}
+                {tab === 'watchlist' && watchlist.length > 0 ? 'Watchlist (' + watchlist.length + ')' : tab}
               </button>
             ))}
           </div>
@@ -593,9 +673,9 @@ export default function MarketDashboard() {
                       selectedAsset === q.symbol ? 'bg-brass/5 border-brass/20' : 'bg-obsidian/50 border-hairline hover:bg-white/[0.02]'
                     }`}
                   >
-                    <div className="flex items-center gap-3">
-                      <span className="text-[13px] text-ivory font-mono font-medium w-20">{q.symbol.replace('^', '')}</span>
-                      <span className="text-[12px] text-ash font-body">{q.name}</span>
+                    <div className="flex items-center gap-3 flex-1 min-w-0">
+                      <span className="text-[13px] text-ivory font-mono font-medium w-20 shrink-0">{q.symbol.replace('^', '')}</span>
+                      <span className="text-[12px] text-ash font-body truncate">{q.name}</span>
                     </div>
                     <div className="flex items-center gap-4">
                       <span className="text-[13px] text-ivory font-mono tabular-nums">{formatPrice(q.price, q.currency)}</span>
@@ -605,12 +685,12 @@ export default function MarketDashboard() {
                       <span
                         role="button"
                         tabIndex={0}
-                        onClick={(e) => { e.stopPropagation(); watchlist.includes(q.symbol) ? removeFromWatchlist(q.symbol) : addToWatchlist(q.symbol) }}
-                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); watchlist.includes(q.symbol) ? removeFromWatchlist(q.symbol) : addToWatchlist(q.symbol) } }}
-                        className="text-ash hover:text-brass transition-colors"
+                        onClick={(e) => { e.stopPropagation(); toggleWatchlist({ symbol: q.symbol, name: q.name, assetType: 'index' }) }}
+                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); toggleWatchlist({ symbol: q.symbol, name: q.name, assetType: 'index' }) } }}
+                        className={isWatched(q.symbol, 'index') ? 'text-brass transition-colors' : 'text-ash hover:text-brass transition-colors'}
                       >
                         <span className="material-symbols-outlined" style={{ fontSize: 16 }}>
-                          {watchlist.includes(q.symbol) ? 'bookmark' : 'bookmark_border'}
+                          {isWatched(q.symbol, 'index') ? 'bookmark' : 'bookmark_border'}
                         </span>
                       </span>
                     </div>
@@ -631,14 +711,25 @@ export default function MarketDashboard() {
                     selectedAsset === c.id ? 'bg-brass/5 border-brass/20' : 'bg-obsidian/50 border-hairline hover:bg-white/[0.02]'
                   }`}
                 >
-                  <div className="flex items-center gap-3">
-                    <span className="text-[13px] text-ivory font-mono font-medium w-12">{c.symbol}</span>
-                    <span className="text-[12px] text-ash font-body">{c.name}</span>
+                  <div className="flex items-center gap-3 flex-1 min-w-0">
+                    <span className="text-[13px] text-ivory font-mono font-medium w-12 shrink-0">{c.symbol}</span>
+                    <span className="text-[12px] text-ash font-body truncate">{c.name}</span>
                   </div>
                   <div className="flex items-center gap-4">
                     <span className="text-[13px] text-ivory font-mono tabular-nums">${c.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                     <span className={`text-[12px] font-mono tabular-nums w-28 text-right ${c.changePercent24h >= 0 ? 'text-gain' : 'text-loss'}`}>
                       {c.changePercent24h >= 0 ? '+' : ''}{c.changePercent24h.toFixed(2)}%
+                    </span>
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      onClick={(e) => { e.stopPropagation(); toggleWatchlist({ symbol: c.id, name: c.name, assetType: 'crypto' }) }}
+                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); toggleWatchlist({ symbol: c.id, name: c.name, assetType: 'crypto' }) } }}
+                      className={isWatched(c.id, 'crypto') ? 'text-brass transition-colors' : 'text-ash hover:text-brass transition-colors'}
+                    >
+                      <span className="material-symbols-outlined" style={{ fontSize: 16 }}>
+                        {isWatched(c.id, 'crypto') ? 'bookmark' : 'bookmark_border'}
+                      </span>
                     </span>
                   </div>
                 </button>
@@ -663,14 +754,25 @@ export default function MarketDashboard() {
                       selectedAsset === q.symbol ? 'bg-brass/5 border-brass/20' : 'bg-obsidian/50 border-hairline hover:bg-white/[0.02]'
                     }`}
                   >
-                    <div className="flex items-center gap-3">
-                      <span className="text-[13px] text-ivory font-mono font-medium w-20">{q.symbol.replace('=X', '')}</span>
-                      <span className="text-[12px] text-ash font-body">{q.name}</span>
+                    <div className="flex items-center gap-3 flex-1 min-w-0">
+                      <span className="text-[13px] text-ivory font-mono font-medium w-20 shrink-0">{q.symbol.replace('=X', '')}</span>
+                      <span className="text-[12px] text-ash font-body truncate">{q.name}</span>
                     </div>
                     <div className="flex items-center gap-4">
                       <span className="text-[13px] text-ivory font-mono tabular-nums">{formatPrice(q.price, q.currency)}</span>
                       <span className={`text-[12px] font-mono tabular-nums w-28 text-right ${q.change >= 0 ? 'text-gain' : 'text-loss'}`}>
                         {formatChange(q.change)}
+                      </span>
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        onClick={(e) => { e.stopPropagation(); toggleWatchlist({ symbol: q.symbol, name: q.name, assetType: 'currency' }) }}
+                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); toggleWatchlist({ symbol: q.symbol, name: q.name, assetType: 'currency' }) } }}
+                        className={isWatched(q.symbol, 'currency') ? 'text-brass transition-colors' : 'text-ash hover:text-brass transition-colors'}
+                      >
+                        <span className="material-symbols-outlined" style={{ fontSize: 16 }}>
+                          {isWatched(q.symbol, 'currency') ? 'bookmark' : 'bookmark_border'}
+                        </span>
                       </span>
                     </div>
                   </button>
@@ -686,35 +788,34 @@ export default function MarketDashboard() {
                 <div className="text-center py-8">
                   <span className="material-symbols-outlined text-[32px] text-ash/30 mb-2 block">bookmark_border</span>
                   <p className="text-[13px] text-ash">Your watchlist is empty.</p>
-                  <p className="text-[12px] text-fog mt-1">Click the bookmark icon on any stock to add it here.</p>
+                  <p className="text-[12px] text-fog mt-1">Use the bookmark icon on any index, stock, crypto or currency to add it here. It is saved to your profile.</p>
                 </div>
               ) : (
-                watchlist.map(symbol => {
-                  const q = [...quotes, ...currencies].find(q => q.symbol === symbol)
+                watchlist.map(item => {
+                  const wq = watchQuotes[watchKey(item)]
+                  const typeLabel = item.assetType === 'index' ? 'INDEX' : item.assetType === 'crypto' ? 'CRYPTO' : item.assetType === 'currency' ? 'FX' : 'STOCK'
                   return (
-                    <div key={symbol} className="flex items-center justify-between px-4 py-3 rounded-[8px] bg-obsidian/50 border border-hairline">
+                    <div key={watchKey(item)} className="flex items-center justify-between px-4 py-3 rounded-[8px] bg-obsidian/50 border border-hairline">
                       <button
-                        onClick={() => setSelectedStock({ symbol, name: q?.name || symbol, assetType: symbol.startsWith('^') ? 'index' : symbol.endsWith('=X') ? 'currency' : 'stock' })}
-                        className="flex items-center gap-3 flex-1 text-left"
+                        onClick={() => setSelectedStock({ symbol: item.symbol, name: item.name, assetType: item.assetType })}
+                        className="flex items-center gap-3 flex-1 min-w-0 text-left"
                       >
-                        <span className="text-[13px] text-ivory font-mono font-medium w-20">{symbol.replace('^', '').replace('=X', '')}</span>
-                        <span className="text-[12px] text-ash font-body">{q?.name || symbol}</span>
+                        <span className="text-[13px] text-ivory font-mono font-medium shrink-0">{item.symbol.replace('^', '').replace('=X', '')}</span>
+                        <span className="text-[10px] text-brass bg-brass/10 px-1.5 py-0.5 rounded shrink-0">{typeLabel}</span>
+                        <span className="text-[12px] text-ash font-body truncate">{item.name}</span>
                       </button>
-                      <div className="flex items-center gap-4">
-                        {q ? (
+                      <div className="flex items-center gap-4 shrink-0">
+                        {wq ? (
                           <>
-                            <span className="text-[13px] text-ivory font-mono tabular-nums">{formatPrice(q.price, q.currency)}</span>
-                            <span className={`text-[12px] font-mono tabular-nums w-28 text-right ${q.change >= 0 ? 'text-gain' : 'text-loss'}`}>
-                              {formatChange(q.change)}
+                            <span className="text-[13px] text-ivory font-mono tabular-nums">{formatPrice(wq.price, wq.currency)}</span>
+                            <span className={'text-[12px] font-mono tabular-nums w-24 text-right ' + (wq.changePercent >= 0 ? 'text-gain' : 'text-loss')}>
+                              {wq.changePercent >= 0 ? '+' : ''}{wq.changePercent.toFixed(2)}%
                             </span>
                           </>
                         ) : (
-                          <span className="text-[12px] text-ash">Click to load</span>
+                          <span className="text-[12px] text-ash">Loading…</span>
                         )}
-                        <button
-                          onClick={() => removeFromWatchlist(symbol)}
-                          className="text-ash hover:text-loss transition-colors"
-                        >
+                        <button onClick={() => toggleWatchlist(item)} className="text-ash hover:text-loss transition-colors" title="Remove from watchlist">
                           <span className="material-symbols-outlined" style={{ fontSize: 16 }}>close</span>
                         </button>
                       </div>
@@ -727,7 +828,7 @@ export default function MarketDashboard() {
         </div>
 
         {/* Right sidebar */}
-        <div className="col-span-4">
+        <div className="lg:col-span-4">
           <div className="bg-obsidian border border-hairline rounded-[10px] p-4">
             <h3 className="text-[13px] text-ash font-body uppercase tracking-wider mb-3">Market Movers</h3>
             {quotes.length > 0 ? (
@@ -738,9 +839,12 @@ export default function MarketDashboard() {
                     onClick={() => setSelectedStock({ symbol: q.symbol, name: q.name, assetType: 'index' })}
                     className="w-full flex items-center justify-between py-1.5 hover:bg-white/[0.02] rounded px-2 transition-colors"
                   >
-                    <span className="text-[12px] text-ivory font-mono">{q.symbol.replace('^', '')}</span>
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span className="text-[12px] text-ivory font-mono shrink-0">{q.symbol.replace('^', '')}</span>
+                      <span className="text-[11px] text-ash font-body truncate">{q.name}</span>
+                    </span>
                     <span className={`text-[12px] font-mono ${q.changePercent >= 0 ? 'text-gain' : 'text-loss'}`}>
-                      {q.change >= 0 ? '+' : ''}{q.change.toFixed(2)}
+                      {q.changePercent >= 0 ? '+' : ''}{q.changePercent.toFixed(2)}%
                     </span>
                   </button>
                 ))}

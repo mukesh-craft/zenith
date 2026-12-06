@@ -292,6 +292,17 @@ body {
     outline: none;
   }
 
+  /* Borderless inputs embedded in a styled container (e.g. market search). */
+  :where(input.naked-input) {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+  }
+  :where(input.naked-input):focus {
+    border: none;
+    box-shadow: none;
+  }
+
   /* Popup-button selects */
   :where(select) {
     appearance: none;
