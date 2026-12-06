@@ -1,21 +1,60 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { listen } from '@tauri-apps/api/event'
 import { useChatStore } from '@/state/useChatStore'
 
+// The exact Rig tool names registered in the Rust harness
+// (src-tauri/src/agent.rs). Leave every box unchecked to allow all tools.
 const TOOL_OPTIONS: { name: string; label: string; desc: string }[] = [
-  { name: 'get_portfolio', label: 'Portfolio', desc: 'Analyze holdings, value, P&L, allocations' },
-  { name: 'manage_holding', label: 'Edit Holdings', desc: 'Add or remove portfolio positions' },
-  { name: 'run_benchmark', label: 'Benchmark', desc: 'Run the AI benchmark on the active model' },
+  { name: 'market_quote', label: 'Market Data', desc: 'Live price / change for a ticker' },
+  { name: 'market_chart', label: 'Chart Data', desc: 'OHLC price series for a ticker' },
+  { name: 'research_symbol', label: 'Research', desc: 'Full profile: fundamentals, news, flows' },
+  { name: 'get_ratios', label: 'Ratios', desc: 'Key financial ratios for a company' },
+  { name: 'get_news', label: 'News', desc: 'Latest finance news headlines' },
+  { name: 'social_sentiment', label: 'Social Sentiment', desc: 'StockTwits / Mastodon chatter' },
+  { name: 'web_search', label: 'Web Search', desc: 'Search the live web' },
+  { name: 'fetch_page', label: 'Read Page', desc: 'Fetch and extract a web page' },
+  { name: 'browser_navigate', label: 'Browser Navigate', desc: 'Open a page in the visible Zenith Browser' },
+  { name: 'browser_read', label: 'Browser Read', desc: 'Read the visible browser page' },
+  { name: 'browser_click', label: 'Browser Click', desc: 'Click an element in the visible browser' },
+  { name: 'browser_scroll', label: 'Browser Scroll', desc: 'Scroll the visible browser page' },
+  { name: 'extract_table', label: 'Extract Table', desc: 'Pull tables/data from a URL' },
+  { name: 'create_chart', label: 'Create Chart', desc: 'Render a chart in chat' },
+  { name: 'calculate', label: 'Calculator', desc: 'Precise arithmetic for finance math' },
+  { name: 'simulate_stock', label: 'Simulate', desc: 'Monte Carlo price simulation' },
   { name: 'run_backtest', label: 'Backtester', desc: 'Run a trading strategy backtest' },
-  { name: 'market_quote', label: 'Market Data', desc: 'Live price / change / news for a ticker' },
+  { name: 'analyze_backtest', label: 'Backtest Analysis', desc: 'Monte Carlo bands, walk-forward robustness' },
+  { name: 'run_strategy_loop', label: 'Strategy Loop', desc: 'Evolve and iterate a strategy' },
+  { name: 'analyze_uploaded_file', label: 'Files', desc: 'Analyze an uploaded document/spreadsheet' },
+  { name: 'get_portfolio', label: 'Portfolio', desc: 'Read holdings, value, P&L, allocations' },
+  { name: 'manage_holding', label: 'Edit Holdings', desc: 'Add or remove positions (asks first)' },
+  { name: 'run_benchmark', label: 'Benchmark', desc: 'Run the AI benchmark on the active model' },
+  { name: 'manage_agent', label: 'Manage Agents', desc: 'Create / update / activate agents (asks first)' },
   { name: 'get_settings', label: 'Read Settings', desc: 'See active provider / model / AI mode' },
-  { name: 'update_settings', label: 'Change Settings', desc: 'Switch provider or model (on request)' },
-  { name: 'history_summarize_first', label: 'Summarize Chats', desc: 'Summarize past conversations' },
-  { name: 'history_search', label: 'Search History', desc: 'Find past messages' },
-  { name: 'history_list', label: 'List Chats', desc: 'List recent conversations' },
-  { name: 'manage_agent', label: 'Manage Agents', desc: 'Create / update / activate agents' },
-  { name: 'web_search', label: 'Web Search', desc: 'Search the web for live info' },
-  { name: 'fetch_page', label: 'Fetch Page', desc: 'Read a web page URL' },
+  { name: 'update_settings', label: 'Change Settings', desc: 'Switch provider or model (asks first)' },
+  { name: 'get_conversation_history', label: 'Chat History', desc: 'Search and read past conversations' },
 ]
+
+// Older agents were saved with legacy UI names; map them onto the real
+// Rig names (the backend applies the same mapping at run time).
+const LEGACY_TOOL_ALIASES: Record<string, string> = {
+  history_summarize_first: 'get_conversation_history',
+  history_search: 'get_conversation_history',
+  history_list: 'get_conversation_history',
+  portfolio: 'get_portfolio',
+  market_data: 'market_quote',
+  news: 'get_news',
+  backtester: 'run_backtest',
+  benchmark: 'run_benchmark',
+}
+function normalizeTools(tools: string[]): string[] {
+  const valid = new Set(TOOL_OPTIONS.map((t) => t.name))
+  const out: string[] = []
+  for (const raw of tools || []) {
+    const name = LEGACY_TOOL_ALIASES[raw] || raw
+    if (valid.has(name) && !out.includes(name)) out.push(name)
+  }
+  return out
+}
 
 interface FormState {
   id?: string
@@ -40,6 +79,12 @@ export default function AgentCreator() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
+  const [testPrompt, setTestPrompt] = useState('')
+  const [testing, setTesting] = useState(false)
+  const [testOutput, setTestOutput] = useState('')
+  const [testReasoning, setTestReasoning] = useState('')
+  const [testTools, setTestTools] = useState<string[]>([])
+  const testOutputRef = useRef('')
 
   const isEditing = (value: FormState): value is FormState & { id: string } => Boolean(value.id)
   const selected = useMemo(() => agents.find((a) => a.id === form.id), [agents, form.id])
@@ -72,7 +117,7 @@ export default function AgentCreator() {
       name: a.name,
       description: a.description,
       system_prompt: a.system_prompt,
-      tools: a.tools,
+      tools: normalizeTools(a.tools),
     })
   }
 
@@ -168,16 +213,69 @@ export default function AgentCreator() {
   }
 
   async function testAgent() {
-    setSaving(true)
-    setMessage({ kind: 'ok', text: 'Testing agent…' })
+    if (!form.name.trim() || !form.system_prompt.trim()) {
+      setMessage({ kind: 'err', text: 'Add a name and system prompt before testing.' })
+      return
+    }
+    setTesting(true)
+    setMessage(null)
+    setTestOutput('')
+    setTestReasoning('')
+    setTestTools([])
+    testOutputRef.current = ''
+    const unlisteners: (() => void)[] = []
     try {
-      const res = await window.api.runAgent('In one short sentence, say what you are and what you can do.', 'byok')
-      if (res.error) setMessage({ kind: 'err', text: res.error })
-      else setMessage({ kind: 'ok', text: `Test reply: ${res.content?.slice(0, 240) || '(empty)'}` })
+      // agent_run always executes the ACTIVE agent through the Rig harness,
+      // so save this exact form and activate it first — otherwise the test
+      // would silently run a different agent.
+      const payload = {
+        name: form.name.trim(),
+        description: form.description.trim(),
+        system_prompt: form.system_prompt,
+        tools: form.tools,
+      }
+      const res = isEditing(form)
+        ? await window.api.updateAgent({ id: form.id, ...payload })
+        : await window.api.createAgent(payload)
+      if (res.error || !res.agent?.id) throw new Error(res.error || 'Could not save this agent for testing')
+      const agentId = res.agent.id as string
+      await window.api.setActiveAgent(agentId)
+      setForm((f) => ({ ...f, id: agentId }))
+
+      // Live streaming from the Rig harness (same events Chat uses).
+      unlisteners.push(
+        await listen<string>('chat-chunk', (e) => {
+          testOutputRef.current += e.payload
+          setTestOutput(testOutputRef.current)
+        }),
+      )
+      unlisteners.push(await listen<string>('chat-reasoning', (e) => setTestReasoning((prev) => prev + e.payload)))
+      unlisteners.push(
+        await listen<any>('chat-tool-activity', (e) => {
+          const name = e.payload?.name
+          const status = e.payload?.status
+          if (name) setTestTools((prev) => [...prev, status ? `${name} · ${status}` : name])
+        }),
+      )
+
+      const prompt = testPrompt.trim() || 'In one short sentence, say what you are and what you can do.'
+      const result = await window.api.runAgent(prompt, 'byok')
+      if (result.error) {
+        setMessage({ kind: 'err', text: result.error })
+      } else {
+        // If streaming produced nothing, fall back to the final content.
+        if (!testOutputRef.current.trim() && result.content) {
+          testOutputRef.current = result.content
+          setTestOutput(result.content)
+        }
+        setMessage({ kind: 'ok', text: `Tested "${form.name.trim()}" through Rig (now the active agent).` })
+      }
+      await load()
     } catch (e: any) {
       setMessage({ kind: 'err', text: e.message || 'Test failed' })
     } finally {
-      setSaving(false)
+      unlisteners.forEach((u) => u())
+      setTesting(false)
     }
   }
 
@@ -187,7 +285,7 @@ export default function AgentCreator() {
         <div className="min-w-0">
           <h1 className="font-display text-[26px] leading-tight text-ivory">Agent Creator</h1>
           <p className="text-[13px] text-fog font-body mt-1">
-            Build and edit the AI agents that power the dashboard. The active agent runs your dashboard commands.
+            Build and edit the AI agents that power the dashboard. Agents run on the Rig agentic harness — the active agent executes Chat and dashboard commands with its own prompt and toolset.
           </p>
         </div>
         <button
@@ -331,10 +429,10 @@ export default function AgentCreator() {
               </button>
               <button
                 onClick={testAgent}
-                disabled={saving}
-                className="border border-hairline text-fog font-body text-[13px] rounded-md px-4 py-2 hover:bg-white/[0.04] disabled:opacity-40"
+                disabled={saving || testing}
+                className="border border-brass/50 text-brass font-body text-[13px] rounded-md px-4 py-2 hover:bg-brass/10 disabled:opacity-40"
               >
-                Test Agent
+                {testing ? 'Testing…' : 'Save, Activate & Test'}
               </button>
               {isEditing(form) && selected && (
                 <button
@@ -370,9 +468,44 @@ export default function AgentCreator() {
 
             {form.tools.length > 0 && (
               <p className="text-[11px] text-fog/80 font-body pt-1">
-                Scoped to {form.tools.length} tool{form.tools.length === 1 ? '' : 's'} — this agent can only use the selected tools, not the full toolset.
+                Scoped to {form.tools.length} of 27 Rig tools — this agent can only call the selected tools, not the full toolset.
               </p>
             )}
+
+            {/* Live Rig test panel */}
+            <div className="border border-hairline rounded-md p-4 mt-2">
+              <div className="text-[12px] uppercase tracking-wide text-fog font-body mb-2">
+                Test through Rig <span className="text-fog/60 normal-case">(saves + activates this agent, then streams live)</span>
+              </div>
+              <textarea
+                value={testPrompt}
+                onChange={(e) => setTestPrompt(e.target.value)}
+                rows={2}
+                placeholder="Test prompt — e.g. What is the latest price of RELIANCE and one driver behind it?"
+                className="w-full bg-ink border border-hairline rounded-md px-3 py-2 text-[13px] text-ivory font-body outline-none focus:border-brass resize-y mb-3"
+              />
+              {testReasoning && (
+                <div className="mb-3 rounded-md bg-ink/60 border border-hairline px-3 py-2">
+                  <div className="text-[10px] uppercase tracking-wide text-fog/70 font-body mb-1">Thinking</div>
+                  <p className="text-[12px] text-fog italic font-body whitespace-pre-wrap">{testReasoning}</p>
+                </div>
+              )}
+              {testTools.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 mb-3">
+                  {testTools.map((t, i) => (
+                    <span key={i} className="text-[11px] font-mono bg-brass/10 text-brass border border-brass/30 rounded-full px-2 py-[2px]">{t}</span>
+                  ))}
+                </div>
+              )}
+              <div className="rounded-md bg-ink/60 border border-hairline px-3 py-2 min-h-[64px]">
+                <div className="text-[10px] uppercase tracking-wide text-fog/70 font-body mb-1">Agent reply</div>
+                {testOutput ? (
+                  <p className="text-[13px] text-ivory font-body whitespace-pre-wrap">{testOutput}</p>
+                ) : (
+                  <p className="text-[12px] text-fog/60 font-body">{testing ? 'Waiting for the agent…' : 'Run a test to see the live streamed reply here.'}</p>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       </div>

@@ -2436,7 +2436,7 @@ impl Tool for RunBenchmarkTool {
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {
             "action": {"type": "string", "enum": ["run", "runs", "questions"]},
-            "limit": {"type": "number", "description": "For run: max questions (default all 46)"},
+            "limit": {"type": "number", "description": "For run: max questions (default: the full current question set)"},
         }, "required": ["action"]})
     }
     async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
@@ -2466,7 +2466,7 @@ impl Tool for RunBacktestTool {
     type Args = BacktestArgs;
     type Output = String;
     fn description(&self) -> String {
-        "Run a trading backtest or inspect saved ones. Actions: run (symbol + strategy), portfolio (symbols + strategy), saved. Strategies: sma_crossover, rsi_reversal, bollinger_breakout, macd_signal, buy_and_hold, vwap_reversion, ichimoku_cloud, mean_reversion, supertrend, triple_ema.".into()
+        "Run a trading backtest or inspect saved ones. Actions: run (symbol + strategy), portfolio (symbols + strategy), saved. Strategies: sma_crossover, rsi_reversal, bollinger_breakout, macd_signal, buy_and_hold, vwap_reversion, ichimoku_cloud, mean_reversion, supertrend, triple_ema, donchian_breakout, stochastic_reversal.".into()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {

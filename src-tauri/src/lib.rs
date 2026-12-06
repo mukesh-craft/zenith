@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 // Zenith Finance - Tauri backend (migration in progress).
 //
 // Phase 1 (this file): SQLite foundation (settings/providers/history),

@@ -221,3 +221,40 @@ untrusted web/social content, and local data exposure — not network DDoS.
   audit before releases; a deny.toml license/advisory gate is worthwhile
   in CI but was not added blind — it must be validated against the actual
   resolved tree first.
+
+## Power-up round: backtester, benchmark, Options Lab, Agent Creator (2026-12-06)
+
+- Backtester: added Donchian breakout (Turtle channel) and Stochastic
+  reversal strategies (engine + UI params + Rig tool description).
+  Results now carry monthlyReturns series with best/worst month and
+  exposurePct (share of bars invested); the page shows an Exposure
+  stat card and a Monthly Returns bar chart. (Duplicate-block cleanup:
+  an earlier patch had been applied twice — deduped precompute, match
+  arms, monthly block, JSON fields, and a double-counted exposure.)
+- Benchmark (ZenithFinanceBench): grew 46 -> 84 questions. Added an L3
+  "Frontier" tier (26 questions) plus modern L2 topics: SEBI 2024 F&O
+  reforms, FY2024-25 new-regime tax slabs, spot Bitcoin ETFs, staking
+  risk, put-call parity, delta hedging, convexity, Kelly, Sortino,
+  reverse DCF, Rule of 40. All numeric answers are computed from
+  in-prompt data (self-contained, so no stale market prices). Scorer
+  is now unit-aware (crore/lakh/million/billion/k scaling, %), supports
+  per-rule tolerance and negatives; rubric points now sum to question
+  points (10 legacy mismatches fixed). Benchmark answers get 2048
+  tokens and a structured-steps instruction.
+- Options Lab backend: chain Greeks backfilled via Black-Scholes when
+  Yahoo omits them (indices/foreign listings); the pricer now also
+  returns intrinsic/extrinsic value, moneyness % and breakeven.
+  (Implied-vol inversion of a freshly priced option is identity, so
+  the UI labels that tile "Sigma (vol)" rather than implying a market IV.)
+- Options Lab UI: restyled to the native macOS look of the other pages
+  (slate grouped cards, ivory headings, mint charts replacing gold),
+  payoff chart now reports breakevens (interpolated sign crossings),
+  max profit and max loss; chain tables gained Bid/Ask/Vega columns,
+  ITM highlighting, and click-to-price strikes.
+- Agent Creator <-> Rig: agent_run now honours each agent's saved tool
+  whitelist (conditional Rig tool registration), with legacy tool
+  names (history_*, portfolio, ...) aliased to real Rig names instead
+  of yielding zero tools. The UI lists the exact 27 Rig tools and
+  normalizes legacy names on load. The test button saves + activates
+  the edited agent first (agent_run executes the active agent), then
+  streams thinking, tool activity, and the reply live in a test panel.

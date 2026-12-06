@@ -198,6 +198,7 @@ fn compute_core(data: &[Pt], config: &Value, symbol: &str, initial_capital: f64)
     let mut equity: Vec<Value> = Vec::new();
     let mut cash = initial_capital;
     let mut shares: f64 = 0.0;
+    let mut invested_bars = 0usize;
     let mut entry_price = 0.0;
     let mut total_fees = 0.0;
 
@@ -240,6 +241,28 @@ fn compute_core(data: &[Pt], config: &Value, symbol: &str, initial_capital: f64)
     let ema_s = ema_series(&closes, cfg_f(config, "tripleEmaShort", 5.0) as usize);
     let ema_m = ema_series(&closes, cfg_f(config, "tripleEmaMid", 10.0) as usize);
     let ema_l = ema_series(&closes, cfg_f(config, "tripleEmaLong", 20.0) as usize);
+    let don_p = (cfg_f(config, "donchianPeriod", 20.0) as usize).max(2);
+    let mut don_upper = vec![f64::NAN; closes.len()];
+    let mut don_lower = vec![f64::NAN; closes.len()];
+    for i in don_p..closes.len() {
+        let window = &closes[i - don_p..i];
+        don_upper[i] = window.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        don_lower[i] = window.iter().cloned().fold(f64::INFINITY, f64::min);
+    }
+    let stoch_p = (cfg_f(config, "stochPeriod", 14.0) as usize).max(2);
+    let mut stoch_k = vec![f64::NAN; closes.len()];
+    for i in (stoch_p - 1)..data.len() {
+        let start = i + 1 - stoch_p.min(i + 1);
+        let mut hi = f64::NEG_INFINITY;
+        let mut lo = f64::INFINITY;
+        for pt in &data[start..=i] {
+            hi = hi.max(pt.high);
+            lo = lo.min(pt.low);
+        }
+        if hi > lo {
+            stoch_k[i] = (closes[i] - lo) / (hi - lo) * 100.0;
+        }
+    }
 
     for i in 0..data.len() {
         let price = closes[i];
@@ -319,6 +342,20 @@ fn compute_core(data: &[Pt], config: &Value, symbol: &str, initial_capital: f64)
                     if ema_s[i - 1] >= ema_m[i - 1] && ema_s[i] < ema_m[i] { signal = -1; }
                 }
             }
+            "donchian_breakout" => {
+                if i > 0 && !don_upper[i].is_nan() && !don_lower[i].is_nan() {
+                    if price > don_upper[i] && shares == 0.0 { signal = 1; }
+                    if price < don_lower[i] && shares > 0.0 { signal = -1; }
+                }
+            }
+            "stochastic_reversal" => {
+                let ob = cfg_f(config, "stochOverbought", 80.0);
+                let os = cfg_f(config, "stochOversold", 20.0);
+                if i > 0 && !stoch_k[i].is_nan() && !stoch_k[i - 1].is_nan() {
+                    if stoch_k[i - 1] < os && stoch_k[i] >= os { signal = 1; }
+                    if stoch_k[i - 1] > ob && stoch_k[i] <= ob { signal = -1; }
+                }
+            }
             "buy_and_hold" => {
                 if i == 0 && shares == 0.0 { signal = 1; }
             }
@@ -347,6 +384,7 @@ fn compute_core(data: &[Pt], config: &Value, symbol: &str, initial_capital: f64)
         }
 
         equity.push(json!({"date": date, "value": round2(cash + shares * price)}));
+        if shares > 0.0 { invested_bars += 1; }
     }
 
     let last_price = closes.last().cloned().unwrap_or(0.0);
@@ -407,6 +445,43 @@ fn compute_core(data: &[Pt], config: &Value, symbol: &str, initial_capital: f64)
     let profit_factor = if gross_loss > 0.0 { gross_win / gross_loss } else if gross_win > 0.0 { 999.0 } else { 0.0 };
     let expectancy = if closed > 0 { (gross_win - gross_loss) / closed as f64 } else { 0.0 };
 
+    let mut monthly_returns: Vec<Value> = Vec::new();
+    {
+        let mut last_by_month: Vec<(String, f64)> = Vec::new();
+        for e in &equity {
+            let d = e.get("date").and_then(|v| v.as_str()).unwrap_or("");
+            if d.len() < 7 {
+                continue;
+            }
+            let m = &d[..7];
+            if let Some(last) = last_by_month.last_mut() {
+                if last.0 == m {
+                    last.1 = e.get("value").and_then(|v| v.as_f64()).unwrap_or(last.1);
+                    continue;
+                }
+            }
+            last_by_month.push((m.to_string(), e.get("value").and_then(|v| v.as_f64()).unwrap_or(0.0)));
+        }
+        let mut prev = initial_capital;
+        for (m, v) in &last_by_month {
+            let pct = if prev > 0.0 { (v - prev) / prev * 100.0 } else { 0.0 };
+            monthly_returns.push(json!({"month": m, "value": round2(*v), "returnPct": round2(pct)}));
+            prev = *v;
+        }
+    }
+    let (best_month_pct, worst_month_pct) = if monthly_returns.is_empty() {
+        (0.0, 0.0)
+    } else {
+        let mut best = monthly_returns[0].get("returnPct").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let mut worst = best;
+        for r in monthly_returns.iter().skip(1) {
+            let pv = r.get("returnPct").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            if pv > best { best = pv; }
+            if pv < worst { worst = pv; }
+        }
+        (best, worst)
+    };
+
     let buy_hold_pct = if closes.len() >= 2 && closes[0] > 0.0 { (closes[closes.len() - 1] / closes[0] - 1.0) * 100.0 } else { 0.0 };
     let buy_hold_return = initial_capital * buy_hold_pct / 100.0;
 
@@ -448,6 +523,10 @@ fn compute_core(data: &[Pt], config: &Value, symbol: &str, initial_capital: f64)
         "totalFees": round2(total_fees),
         "slippageApplied": base_slippage > 0.0 || vol_slippage,
         "maxDrawdownDurationDays": dd_duration,
+        "monthlyReturns": monthly_returns,
+        "bestMonthPct": round2(best_month_pct),
+        "worstMonthPct": round2(worst_month_pct),
+        "exposurePct": round2(if equity.is_empty() { 0.0 } else { invested_bars as f64 / equity.len() as f64 * 100.0 }),
         "regimes": 0,
     })
 }

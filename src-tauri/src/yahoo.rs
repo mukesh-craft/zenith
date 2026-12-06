@@ -1077,23 +1077,50 @@ pub(crate) async fn options_chain(payload: Option<Value>) -> Result<Value, Strin
     let opt = res.get("options").and_then(|v| v.as_array()).and_then(|arr| {
         if let Some(ts) = exp_ts_final { arr.iter().find(|o| o.get("expirationDate").and_then(|v| v.as_i64()) == Some(ts)).cloned() } else { arr.first().cloned() }
     }).unwrap_or(json!({"calls": [], "puts": []}));
-    let map_contract = |c: &Value| json!({
-        "strike": get_f(c, "strike").unwrap_or(0.0),
-        "lastPrice": get_f(c, "lastPrice").unwrap_or(0.0),
-        "bid": get_f(c, "bid").unwrap_or(0.0),
-        "ask": get_f(c, "ask").unwrap_or(0.0),
-        "volume": get_f(c, "volume").unwrap_or(0.0),
-        "openInterest": get_f(c, "openInterest").unwrap_or(0.0),
-        "impliedVolatility": get_f(c, "impliedVolatility").unwrap_or(0.0),
-        "delta": get_f(c, "delta").unwrap_or(0.0),
-        "gamma": get_f(c, "gamma").unwrap_or(0.0),
-        "vega": get_f(c, "vega").unwrap_or(0.0),
-        "theta": get_f(c, "theta").unwrap_or(0.0),
-        "rho": get_f(c, "rho").unwrap_or(0.0),
-        "inTheMoney": c.get("inTheMoney").and_then(|v| v.as_bool()).unwrap_or(false),
-    });
-    let calls: Vec<Value> = opt.get("calls").and_then(|v| v.as_array()).map(|a| a.iter().map(map_contract).collect()).unwrap_or_default();
-    let puts: Vec<Value> = opt.get("puts").and_then(|v| v.as_array()).map(|a| a.iter().map(map_contract).collect()).unwrap_or_default();
+    let t_years = exp_ts_final
+        .map(|ts| {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+            ((ts - now) as f64 / 31557600.0).max(0.001)
+        })
+        .unwrap_or(30.0 / 365.0);
+    let map_contract = |c: &Value, is_call: bool| {
+        let strike = get_f(c, "strike").unwrap_or(0.0);
+        let iv = get_f(c, "impliedVolatility").unwrap_or(0.0);
+        let (mut delta, mut gamma, mut vega, mut theta, mut rho) = (
+            get_f(c, "delta").unwrap_or(0.0),
+            get_f(c, "gamma").unwrap_or(0.0),
+            get_f(c, "vega").unwrap_or(0.0),
+            get_f(c, "theta").unwrap_or(0.0),
+            get_f(c, "rho").unwrap_or(0.0),
+        );
+        // Yahoo often omits Greeks (indices/foreign listings): backfill via BS.
+        if delta == 0.0 && gamma == 0.0 && strike > 0.0 && underlying > 0.0 {
+            let sigma = if iv > 0.0 { iv } else { 0.25 };
+            let (_, d, g, v, th, r) = crate::services::black_scholes(underlying, strike, t_years, 0.05, sigma, is_call);
+            delta = d;
+            gamma = g;
+            vega = v;
+            theta = th;
+            rho = r;
+        }
+        json!({
+            "strike": strike,
+            "lastPrice": get_f(c, "lastPrice").unwrap_or(0.0),
+            "bid": get_f(c, "bid").unwrap_or(0.0),
+            "ask": get_f(c, "ask").unwrap_or(0.0),
+            "volume": get_f(c, "volume").unwrap_or(0.0),
+            "openInterest": get_f(c, "openInterest").unwrap_or(0.0),
+            "impliedVolatility": iv,
+            "delta": delta,
+            "gamma": gamma,
+            "vega": vega,
+            "theta": theta,
+            "rho": rho,
+            "inTheMoney": c.get("inTheMoney").and_then(|v| v.as_bool()).unwrap_or(false),
+        })
+    };
+    let calls: Vec<Value> = opt.get("calls").and_then(|v| v.as_array()).map(|a| a.iter().map(|c| map_contract(c, true)).collect()).unwrap_or_default();
+    let puts: Vec<Value> = opt.get("puts").and_then(|v| v.as_array()).map(|a| a.iter().map(|c| map_contract(c, false)).collect()).unwrap_or_default();
     Ok(json!({
         "symbol": symbol,
         "underlyingPrice": underlying,

@@ -1173,6 +1173,7 @@ pub(crate) async fn run_rig_chat(
     preamble: &str,
     history: Vec<Message>,
     prompt: &str,
+    allowed_tools: Option<&[String]>,
 ) -> Result<(String, Vec<Value>, String, String, Vec<Value>, i64), String> {
     let mut ordered: Vec<String> = Vec::new();
     for m in std::iter::once(first_model.to_string()).chain(candidates.iter().cloned()) {
@@ -1189,35 +1190,36 @@ pub(crate) async fn run_rig_chat(
             Err(e) => { last_err = e; continue; }
         };
         let attempts = new_attempts();
+        let allowed = |name: &str| allowed_tools.map_or(true, |a| a.iter().any(|x| x == name));
         let mut builder = AgentBuilder::new(model)
-            .preamble(preamble.to_string())
-            .tool(MarketQuoteTool { sources: sources.clone() })
-            .tool(MarketChartTool { sources: sources.clone() })
-            .tool(WebSearchTool { sources: sources.clone(), attempts: attempts.clone() })
-            .tool(FetchPageTool { sources: sources.clone(), app: Some(app.clone()), attempts: attempts.clone() })
-            .tool(BrowserNavigateTool { sources: sources.clone(), app: Some(app.clone()), attempts: attempts.clone() })
-            .tool(BrowserReadTool { sources: sources.clone(), app: Some(app.clone()) })
-            .tool(BrowserClickTool { sources: sources.clone(), app: Some(app.clone()) })
-            .tool(BrowserScrollTool { app: Some(app.clone()) })
-            .tool(extra_tools::GetNewsTool { sources: sources.clone() })
-            .tool(ResearchSymbolTool { sources: sources.clone() })
-            .tool(extra_tools::GetRatiosTool)
-            .tool(extra_tools::SocialSentimentTool { sources: sources.clone() })
-            .tool(extra_tools::ExtractTableTool)
-            .tool(extra_tools::CreateChartTool)
-            .tool(extra_tools::CalculateTool)
-            .tool(extra_tools::SimulateStockTool)
-            .tool(extra_tools::AnalyzeUploadedFileTool { app: Some(app.clone()) })
-            .tool(extra_tools::GetSettingsTool { app: Some(app.clone()) })
-            .tool(extra_tools::UpdateSettingsTool { app: Some(app.clone()) })
-            .tool(extra_tools::GetConversationHistoryTool { app: Some(app.clone()) })
-            .tool(extra_tools::GetPortfolioTool { app: Some(app.clone()) })
-            .tool(extra_tools::ManageHoldingTool { app: Some(app.clone()) })
-            .tool(extra_tools::ManageAgentTool { app: Some(app.clone()) })
-            .tool(extra_tools::RunBenchmarkTool { app: Some(app.clone()) })
-            .tool(extra_tools::RunBacktestTool { app: Some(app.clone()) })
-            .tool(extra_tools::AnalyzeBacktestTool)
-            .tool(extra_tools::RunStrategyLoopTool);
+            .preamble(preamble.to_string());
+        if allowed("market_quote") { builder = builder.tool(MarketQuoteTool { sources: sources.clone() }); }
+        if allowed("market_chart") { builder = builder.tool(MarketChartTool { sources: sources.clone() }); }
+        if allowed("web_search") { builder = builder.tool(WebSearchTool { sources: sources.clone(), attempts: attempts.clone() }); }
+        if allowed("fetch_page") { builder = builder.tool(FetchPageTool { sources: sources.clone(), app: Some(app.clone()), attempts: attempts.clone() }); }
+        if allowed("browser_navigate") { builder = builder.tool(BrowserNavigateTool { sources: sources.clone(), app: Some(app.clone()), attempts: attempts.clone() }); }
+        if allowed("browser_read") { builder = builder.tool(BrowserReadTool { sources: sources.clone(), app: Some(app.clone()) }); }
+        if allowed("browser_click") { builder = builder.tool(BrowserClickTool { sources: sources.clone(), app: Some(app.clone()) }); }
+        if allowed("browser_scroll") { builder = builder.tool(BrowserScrollTool { app: Some(app.clone()) }); }
+        if allowed("get_news") { builder = builder.tool(extra_tools::GetNewsTool { sources: sources.clone() }); }
+        if allowed("research_symbol") { builder = builder.tool(ResearchSymbolTool { sources: sources.clone() }); }
+        if allowed("get_ratios") { builder = builder.tool(extra_tools::GetRatiosTool); }
+        if allowed("social_sentiment") { builder = builder.tool(extra_tools::SocialSentimentTool { sources: sources.clone() }); }
+        if allowed("extract_table") { builder = builder.tool(extra_tools::ExtractTableTool); }
+        if allowed("create_chart") { builder = builder.tool(extra_tools::CreateChartTool); }
+        if allowed("calculate") { builder = builder.tool(extra_tools::CalculateTool); }
+        if allowed("simulate_stock") { builder = builder.tool(extra_tools::SimulateStockTool); }
+        if allowed("analyze_uploaded_file") { builder = builder.tool(extra_tools::AnalyzeUploadedFileTool { app: Some(app.clone()) }); }
+        if allowed("get_settings") { builder = builder.tool(extra_tools::GetSettingsTool { app: Some(app.clone()) }); }
+        if allowed("update_settings") { builder = builder.tool(extra_tools::UpdateSettingsTool { app: Some(app.clone()) }); }
+        if allowed("get_conversation_history") { builder = builder.tool(extra_tools::GetConversationHistoryTool { app: Some(app.clone()) }); }
+        if allowed("get_portfolio") { builder = builder.tool(extra_tools::GetPortfolioTool { app: Some(app.clone()) }); }
+        if allowed("manage_holding") { builder = builder.tool(extra_tools::ManageHoldingTool { app: Some(app.clone()) }); }
+        if allowed("manage_agent") { builder = builder.tool(extra_tools::ManageAgentTool { app: Some(app.clone()) }); }
+        if allowed("run_benchmark") { builder = builder.tool(extra_tools::RunBenchmarkTool { app: Some(app.clone()) }); }
+        if allowed("run_backtest") { builder = builder.tool(extra_tools::RunBacktestTool { app: Some(app.clone()) }); }
+        if allowed("analyze_backtest") { builder = builder.tool(extra_tools::AnalyzeBacktestTool); }
+        if allowed("run_strategy_loop") { builder = builder.tool(extra_tools::RunStrategyLoopTool); }
         if provider_id == "google" {
             builder = builder.provider_option(rig::providers::gemini::extension::GeminiOptions::new().include_thoughts(true));
         }

@@ -550,21 +550,49 @@ pub(crate) fn agent_clear_history(state: State<'_, crate::DbState>) -> Result<Va
 pub(crate) async fn agent_run(app: AppHandle, state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
     let command_text = ps(&payload, "command");
     if command_text.is_empty() { return Ok(json!({"content": "", "toolCalls": [], "error": "Empty command"})); }
-    let system_prompt = {
+    let (system_prompt, agent_tools_json) = {
         let conn = lock_conn(&state)?;
         let agent = ensure_default_agent(&conn)?;
         let active_id = crate::db_setting(&conn, "active_agent_id").unwrap_or_default();
-        let prompt = {
-            let found = conn.query_row("SELECT system_prompt FROM agents WHERE id = ?1", params![active_id], |r| r.get::<_, String>(0)).optional().map_err(|e| e.to_string())?;
-            found.unwrap_or_else(|| agent.get("system_prompt").and_then(|v| v.as_str()).unwrap_or(DEFAULT_AGENT_PROMPT).to_string())
-        };
-        prompt
+        let found = conn
+            .query_row("SELECT system_prompt, tools FROM agents WHERE id = ?1", params![active_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .optional()
+            .map_err(|e| e.to_string())?;
+        match found {
+            Some((prompt, tools)) => (prompt, tools),
+            None => (
+                agent.get("system_prompt").and_then(|v| v.as_str()).unwrap_or(DEFAULT_AGENT_PROMPT).to_string(),
+                "[]".to_string(),
+            ),
+        }
+    };
+    let allowed_tools: Option<Vec<String>> = {
+        // Older agents saved legacy UI names (history_search etc.); map them
+        // onto the real Rig tool names so a scoped agent never ends up with
+        // zero tools. Unknown names are dropped rather than silently kept.
+        const ALIASES: &[(&str, &str)] = &[
+            ("history_summarize_first", "get_conversation_history"),
+            ("history_search", "get_conversation_history"),
+            ("history_list", "get_conversation_history"),
+            ("portfolio", "get_portfolio"),
+            ("market_data", "market_quote"),
+            ("news", "get_news"),
+            ("backtester", "run_backtest"),
+            ("benchmark", "run_benchmark"),
+        ];
+        let raw: Vec<String> = serde_json::from_str(&agent_tools_json).unwrap_or_default();
+        let mut v: Vec<String> = Vec::new();
+        for name in raw {
+            let mapped = ALIASES.iter().find(|(a, _)| *a == name).map(|(_, b)| *b).unwrap_or(name.as_str()).to_string();
+            if !v.contains(&mapped) { v.push(mapped); }
+        }
+        if v.is_empty() { None } else { Some(v) }
     };
     let (pid, mdl, base, key, cands) = { let conn = lock_conn(&state)?; let r = llm::resolve_provider(&conn, None, None); let c = llm::provider_models(&conn, &r.0); (r.0, r.1, r.2, r.3, c) };
     let mut rig_activities: Vec<Value> = Vec::new();
     let mut rig_reasoning = String::new();
     let mut rig_thinking_ms: i64 = 0;
-    let rig_result = crate::agent::run_rig_chat(app.clone(), &pid, &base, &key, &mdl, &cands, &system_prompt, Vec::new(), &command_text).await;
+    let rig_result = crate::agent::run_rig_chat(app.clone(), &pid, &base, &key, &mdl, &cands, &system_prompt, Vec::new(), &command_text, allowed_tools.as_deref()).await;
     let result = match rig_result {
         Ok((content, _sources, used_model, reasoning, activities, thinking_ms)) if !content.trim().is_empty() => { rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; Ok((content, pid.clone(), used_model)) }
         Err(e) if mdl.is_empty() && cands.is_empty() => Err("No model selected, and no models are loaded for this provider yet. Add your API key in Settings and pick a model.".to_string()),
@@ -835,11 +863,11 @@ pub(crate) async fn benchmark_run_question(state: State<'_, crate::DbState>, pay
     let provider = ps(&payload, "provider");
     let model = ps(&payload, "model");
     let messages = vec![
-        json!({"role": "system", "content": "You are a finance expert. Answer the following question precisely and concisely. Show your work and calculations where applicable. Be direct and factual."}),
+        json!({"role": "system", "content": "You are a finance expert being evaluated on a rigorous benchmark. Answer with structured steps: state the formula/method, show each calculation step, then give the final numeric answer clearly (with units) on its own line. Be direct and factual; do not hedge with generic disclaimers. If the question has multiple parts, answer every part."}),
         json!({"role": "user", "content": question}),
     ];
     let (pid, mdl, base, key, cands) = { let conn = lock_conn(&state)?; let r = llm::resolve_provider(&conn, Some(&provider), Some(&model)); let c = llm::provider_models(&conn, &r.0); (r.0, r.1, r.2, r.3, c) };
-    let res = llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, messages, 0.3, 1024).await;
+    let res = llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, messages, 0.3, 2048).await;
     match res {
         Ok((answer, _, _)) => Ok(json!({"answer": answer, "error": Value::Null})),
         Err(e) => Ok(json!({"answer": "", "error": e})),
@@ -902,10 +930,18 @@ pub(crate) fn options_price(payload: Option<Value>) -> Result<Value, String> {
     let is_call = ps(&payload, "type") != "put";
     let (price, delta, gamma, vega, theta, rho) = black_scholes(s, k, t, r, sigma, is_call);
     let iv = if t > 0.0 { implied_vol(price, s, k, t, r, is_call) } else { 0.0 };
+    let intrinsic = if is_call { (s - k).max(0.0) } else { (k - s).max(0.0) };
+    let extrinsic = (price - intrinsic).max(0.0);
+    let moneyness_pct = if k > 0.0 { (s - k) / k * 100.0 } else { 0.0 };
+    let breakeven = if is_call { k + price } else { k - price };
     Ok(json!({
         "price": price,
         "greeks": {"delta": delta, "gamma": gamma, "vega": vega, "theta": theta, "rho": rho},
         "impliedVol": iv,
+        "intrinsicValue": intrinsic,
+        "extrinsicValue": extrinsic,
+        "moneynessPct": moneyness_pct,
+        "breakeven": breakeven,
     }))
 }
 
@@ -1059,7 +1095,7 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
     }).collect();
     let (mut rig_reasoning, mut rig_activities, mut rig_thinking_ms): (String, Vec<Value>, i64) = (String::new(), Vec::new(), 0);
     let mut rig_streamed = false;
-    let agent_result = crate::agent::run_rig_chat(app.clone(), &pid, &base, &key, &mdl, &cands, &preamble, rig_history, &prompt_text).await;
+    let agent_result = crate::agent::run_rig_chat(app.clone(), &pid, &base, &key, &mdl, &cands, &preamble, rig_history, &prompt_text, None).await;
     let agent_result: Result<(String, String, String), String> = match agent_result {
         Ok((content, sources, used_model, reasoning, activities, thinking_ms)) if !content.trim().is_empty() => { tool_sources = sources; rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; rig_streamed = true; Ok((content, pid.clone(), used_model)) }
         Ok(_) => Err("empty agent response".to_string()),

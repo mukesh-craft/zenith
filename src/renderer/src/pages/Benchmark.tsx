@@ -51,14 +51,32 @@ function scoreAnswer(answer: string, question: Question): { score: number; maxSc
         break
       case 'must_calculate': {
         const val = rule.value as string
-        const numVal = parseFloat(val.replace(/[~$,]/g, ''))
+        const numVal = parseFloat(val.replace(/[~$,%]/g, ''))
+        const tol = typeof rule.tolerance === 'number' ? rule.tolerance : 0.1
         if (!isNaN(numVal)) {
-          const numPattern = /[\$₹]?\s*[\d,]+\.?\d*/g
-          const matches = lower.match(numPattern) || []
-          const found = matches.some(m => {
-            const n = parseFloat(m.replace(/[₹$,]/g, ''))
-            return !isNaN(n) && Math.abs(n - numVal) / Math.max(numVal, 1) < 0.1
-          })
+          // Unit-aware numeric match: handles negatives, %, and Indian/global
+          // scale words (crore, lakh, million, billion, thousand, k) so an
+          // answer of "1.25 crore" can satisfy a rubric value of 12489505.
+          const unitFactor = (u?: string) => {
+            switch ((u || '').toLowerCase()) {
+              case 'crore': return 1e7
+              case 'lakh': return 1e5
+              case 'million': return 1e6
+              case 'billion': return 1e9
+              case 'thousand': return 1e3
+              case 'k': return 1e3
+              default: return 1
+            }
+          }
+          const numPattern = /-?[\$₹]?\s*[\d,]+\.?\d*\s*(crore|lakh|million|billion|thousand|k)?/g
+          const matches = lower.matchAll(numPattern)
+          let found = false
+          for (const m of matches) {
+            const raw = parseFloat(m[0].replace(/[₹$,%]/g, ''))
+            if (isNaN(raw)) continue
+            const n = raw * unitFactor(m[1])
+            if (Math.abs(n - numVal) / Math.max(Math.abs(numVal), 1) <= tol) { found = true; break }
+          }
           if (found) earned = rule.points
           else if (lower.includes(val.toLowerCase())) earned = rule.points
         } else {
@@ -81,7 +99,7 @@ function scoreAnswer(answer: string, question: Question): { score: number; maxSc
   return { score: totalScore, maxScore, correct: totalScore >= maxScore * 0.7, details }
 }
 
-const COLORS = ['#C7A24A', '#8C9099', '#565A62', '#4A6741', '#6B4A6B', '#8B6914', '#2E5A88', '#8B2252', '#3B7A57', '#B8860B']
+const COLORS = ['#3CD1C6', '#30D158', '#0B8F84', '#7D7D82', '#A1A1A6', '#12A594', '#565A62', '#4CC9F0', '#FFD60A', '#FF453A']
 
 export default function Benchmark() {
   const [questions, setQuestions] = useState<Question[]>([])
@@ -92,7 +110,7 @@ export default function Benchmark() {
   const [providers, setProviders] = useState<any[]>([])
   const [showResults, setShowResults] = useState(false)
   const [lastRunResult, setLastRunResult] = useState<any>(null)
-  const [difficulty, setDifficulty] = useState<'all' | 'L1' | 'L2'>('all')
+  const [difficulty, setDifficulty] = useState<'all' | 'L1' | 'L2' | 'L3'>('all')
   const [selectedCategories, setSelectedCategories] = useState<string[]>([])
 
   useEffect(() => {
@@ -210,7 +228,7 @@ export default function Benchmark() {
       <div className="flex items-center justify-between mb-6 flex-wrap gap-2">
         <div className="min-w-0">
           <h2 className="font-display text-[22px] font-semibold text-ivory tracking-tight">ZenithFinanceBench</h2>
-          <p className="text-[12px] text-ash font-body mt-0.5">Proprietary closed-source finance AI benchmark — {questions.length} questions, {categories.length} categories, 2 difficulty levels</p>
+          <p className="text-[12px] text-ash font-body mt-0.5">Proprietary closed-source finance AI benchmark — {questions.length} questions, {categories.length} categories, 3 difficulty levels (L1 Applied · L2 Expert · L3 Frontier)</p>
         </div>
         <div className="flex items-center gap-2">
           <span className="material-symbols-outlined text-brass" style={{ fontSize: 20 }}>verified</span>
@@ -242,6 +260,7 @@ export default function Benchmark() {
               <option value="all">All Levels ({questions.length})</option>
               <option value="L1">L1 — Applied ({questions.filter(q => q.difficulty === 'L1').length})</option>
               <option value="L2">L2 — Expert ({questions.filter(q => q.difficulty === 'L2').length})</option>
+              <option value="L3">L3 — Frontier ({questions.filter(q => q.difficulty === 'L3').length})</option>
             </select>
           </div>
           <div className="flex items-end">
@@ -319,7 +338,7 @@ export default function Benchmark() {
                     <PolarGrid stroke="#2A2D35" />
                     <PolarAngleAxis dataKey="subject" tick={{ fontSize: 10, fill: '#8C9099', fontFamily: 'IBM Plex Mono' }} />
                     <PolarRadiusAxis angle={30} domain={[0, 100]} tick={{ fontSize: 9, fill: '#565A62' }} />
-                    <Radar name="Score" dataKey="score" stroke="#C7A24A" fill="#C7A24A" fillOpacity={0.2} strokeWidth={2} />
+                    <Radar name="Score" dataKey="score" stroke="#3CD1C6" fill="#3CD1C6" fillOpacity={0.2} strokeWidth={2} />
                   </RadarChart>
                 </ResponsiveContainer>
               </div>
@@ -353,7 +372,7 @@ export default function Benchmark() {
                     <div className="relative w-20 h-20 mx-auto mb-2">
                       <svg className="w-20 h-20 transform -rotate-90">
                         <circle cx="40" cy="40" r="36" stroke="#2A2D35" strokeWidth="6" fill="none" />
-                        <circle cx="40" cy="40" r="36" stroke={d.level === 'L2' ? '#C7A24A' : d.level === 'L1' ? '#8C9099' : '#565A62'} strokeWidth="6" fill="none" strokeDasharray={`${d.accuracy * 2.26} 226`} strokeLinecap="round" />
+                        <circle cx="40" cy="40" r="36" stroke={d.level === 'L3' ? '#3CD1C6' : d.level === 'L2' ? '#30D158' : d.level === 'L1' ? '#8C9099' : '#565A62'} strokeWidth="6" fill="none" strokeDasharray={`${d.accuracy * 2.26} 226`} strokeLinecap="round" />
                       </svg>
                       <span className="absolute inset-0 flex items-center justify-center text-[16px] font-mono font-medium text-ivory">{Math.round(d.accuracy)}%</span>
                     </div>

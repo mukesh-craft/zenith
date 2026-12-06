@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, LineChart, Line, Legend } from 'recharts'
+import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, LineChart, Line, Legend, BarChart, Bar, Cell } from 'recharts'
 import { useChatStore } from '../state/useChatStore'
 
 
@@ -33,6 +33,11 @@ interface BacktestResult {
   buyHoldReturn: number
   buyHoldReturnPercent: number
   totalFees?: number
+  monthlyReturns?: { month: string; value: number; returnPct: number }[]
+  bestMonthPct?: number
+  worstMonthPct?: number
+  exposurePct?: number
+  maxDrawdownDurationDays?: number
   error?: string
 }
 
@@ -153,6 +158,26 @@ const STRATEGIES = [
       { key: 'tripleEmaShort', label: 'Fast EMA', default: 9, min: 3, max: 30 },
       { key: 'tripleEmaMid', label: 'Mid EMA', default: 21, min: 10, max: 50 },
       { key: 'tripleEmaLong', label: 'Slow EMA', default: 55, min: 30, max: 100 },
+    ],
+  },
+  {
+    id: 'donchian_breakout',
+    name: 'Donchian Breakout',
+    description: 'Buy on breakout above the N-bar high, sell below the N-bar low (Turtle system)',
+    icon: 'trending_up',
+    params: [
+      { key: 'donchianPeriod', label: 'Channel Period', default: 20, min: 5, max: 100 },
+    ],
+  },
+  {
+    id: 'stochastic_reversal',
+    name: 'Stochastic Reversal',
+    description: 'Buy when %K crosses up from oversold, sell when it crosses down from overbought',
+    icon: 'show_chart',
+    params: [
+      { key: 'stochPeriod', label: 'Stochastic Period', default: 14, min: 5, max: 50 },
+      { key: 'stochOversold', label: 'Oversold Level', default: 20, min: 5, max: 40 },
+      { key: 'stochOverbought', label: 'Overbought Level', default: 80, min: 60, max: 95 },
     ],
   },
   {
@@ -840,7 +865,7 @@ export default function Backtester() {
               )}
 
               {/* Summary Cards */}
-              <div className="grid grid-cols-4 gap-3 mb-5">
+              <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 mb-5">
                 <div className="bg-obsidian border border-hairline rounded-[8px] p-3">
                   <span className="text-[11px] text-ash font-body uppercase">Total Return</span>
                   <div className={`text-[20px] font-display font-bold tabular-nums ${result.totalReturnPercent >= 0 ? 'text-gain' : 'text-loss'}`}>
@@ -875,6 +900,15 @@ export default function Backtester() {
                     <div className="text-[20px] font-display font-bold tabular-nums text-ivory">
                       ${((result as any).totalFees || 0).toFixed(2)}
                     </div>
+                  </div>
+                )}
+                {!isPortfolioResult(result) && result.exposurePct !== undefined && (
+                  <div className="bg-obsidian border border-hairline rounded-[8px] p-3">
+                    <span className="text-[11px] text-ash font-body uppercase">Exposure</span>
+                    <div className="text-[20px] font-display font-bold tabular-nums text-ivory">
+                      {(result.exposurePct || 0).toFixed(1)}%
+                    </div>
+                    <span className="text-[11px] text-fog font-body">time invested</span>
                   </div>
                 )}
               </div>
@@ -932,6 +966,36 @@ export default function Backtester() {
                   </ResponsiveContainer>
                 </div>
               </div>
+
+              {/* Monthly returns */}
+              {!isPortfolioResult(result) && result.monthlyReturns && result.monthlyReturns.length > 0 && (
+                <div className="bg-obsidian border border-hairline rounded-[10px] p-5 mb-5">
+                  <div className="flex items-baseline justify-between mb-3 flex-wrap gap-2">
+                    <h3 className="text-[14px] text-ivory font-display">Monthly Returns</h3>
+                    <div className="flex gap-4 text-[11px] font-body">
+                      <span className="text-fog">Best month <b className="text-gain tabular-nums">{(result.bestMonthPct || 0).toFixed(2)}%</b></span>
+                      <span className="text-fog">Worst month <b className="text-loss tabular-nums">{(result.worstMonthPct || 0).toFixed(2)}%</b></span>
+                    </div>
+                  </div>
+                  <div className="h-48">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={result.monthlyReturns} margin={{ top: 5, right: 10, bottom: 0, left: -10 }}>
+                        <XAxis dataKey="month" tick={{ fontSize: 10, fill: '#6b7280' }} axisLine={false} tickLine={false} />
+                        <YAxis tick={{ fontSize: 10, fill: '#6b7280' }} axisLine={false} tickLine={false} tickFormatter={(v: number) => v.toFixed(0) + '%'} />
+                        <Tooltip
+                          contentStyle={{ backgroundColor: '#1c1c1e', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 8, fontSize: 12 }}
+                          formatter={(value: any) => [value.toFixed(2) + '%', 'Return']}
+                        />
+                        <Bar dataKey="returnPct" radius={[3, 3, 0, 0]}>
+                          {result.monthlyReturns.map((m, i) => (
+                            <Cell key={i} fill={m.returnPct >= 0 ? '#30D158' : '#FF453A'} />
+                          ))}
+                        </Bar>
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+              )}
 
               {/* Portfolio allocation */}
               {isPortfolioResult(result) && (
