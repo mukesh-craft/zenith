@@ -293,6 +293,7 @@ export default function NewsWeb() {
               onKeyDown={(e) => { if (e.key === 'Enter' && symbol.trim()) load({ symbol: symbol.trim() }) }}
               placeholder="Search a company or ticker"
               className="naked-input w-[200px] border-none bg-transparent text-[12px] text-ivory shadow-none outline-none placeholder:text-ash/70 font-body"
+              style={{ border: 'none', boxShadow: 'none', background: 'transparent' }}
             />
             <button
               onClick={() => symbol.trim() && load({ symbol: symbol.trim() })}
@@ -305,7 +306,7 @@ export default function NewsWeb() {
           <select
             value={colorMode}
             onChange={(e) => setColorMode(e.target.value as 'source' | 'sector')}
-            className="text-[12px] font-body bg-slate border border-hairline rounded-lg px-3 py-2 text-fog focus:outline-none focus:border-brass/50"
+            className="text-[12px] font-body bg-slate border border-hairline rounded-lg px-3 pr-9 py-2 text-fog focus:outline-none focus:border-brass/50"
             aria-label="Point colors"
           >
             <option value="source">All points one color</option>

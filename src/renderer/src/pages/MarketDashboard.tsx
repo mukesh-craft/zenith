@@ -415,6 +415,7 @@ export default function MarketDashboard() {
             onKeyDown={(e) => { if (e.key === 'Escape') { setSearchQuery(''); setSearchResults([]) } }}
             placeholder="Search by ticker or company name (e.g., RELIANCE, Apple, Tata Motors)..."
             className="naked-input w-full border-none bg-transparent text-[14px] text-ivory shadow-none outline-none placeholder:text-ash font-body"
+            style={{ border: 'none', boxShadow: 'none', background: 'transparent' }}
           />
           {searchQuery && (
             <button

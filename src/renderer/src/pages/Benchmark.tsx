@@ -223,14 +223,14 @@ export default function Benchmark() {
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-4">
           <div>
             <label className="text-[12px] text-ash font-body block mb-1">Provider</label>
-            <select value={selectedProvider} onChange={e => { const pid = e.target.value; setSelectedProvider(pid); const p = providers.find((x: any) => x.id === pid); if (p?.models?.length) setSelectedModel(p.models[0]) }} className="w-full bg-ink border border-hairline rounded px-3 py-2 text-[13px] text-ivory font-body">
+            <select value={selectedProvider} onChange={e => { const pid = e.target.value; setSelectedProvider(pid); const p = providers.find((x: any) => x.id === pid); if (p?.models?.length) setSelectedModel(p.models[0]) }} className="w-full bg-ink border border-hairline rounded px-3 pr-9 py-2 text-[13px] text-ivory font-body">
               <option value="">Select provider</option>
               {providers.map(p => (<option key={p.id} value={p.id}>{p.name}</option>))}
             </select>
           </div>
           <div>
             <label className="text-[12px] text-ash font-body block mb-1">Model</label>
-            <select value={effectiveModel} onChange={e => { setSelectedModel(e.target.value); window.api?.setSetting('selectedModel', e.target.value).catch(() => {}) }} disabled={providerModels.length === 0} className="w-full bg-ink border border-hairline rounded px-3 py-2 text-[13px] text-ivory font-body disabled:opacity-50">
+            <select value={effectiveModel} onChange={e => { setSelectedModel(e.target.value); window.api?.setSetting('selectedModel', e.target.value).catch(() => {}) }} disabled={providerModels.length === 0} className="w-full bg-ink border border-hairline rounded px-3 pr-9 py-2 text-[13px] text-ivory font-body disabled:opacity-50">
               {providerModels.length === 0 ? (
                 <option value="">No models loaded — save this provider's API key in Settings</option>
               ) : providerModels.map(m => (<option key={m} value={m}>{m}</option>))}
@@ -238,7 +238,7 @@ export default function Benchmark() {
           </div>
           <div>
             <label className="text-[12px] text-ash font-body block mb-1">Difficulty</label>
-            <select value={difficulty} onChange={e => setDifficulty(e.target.value as any)} className="w-full bg-ink border border-hairline rounded px-3 py-2 text-[13px] text-ivory font-body">
+            <select value={difficulty} onChange={e => setDifficulty(e.target.value as any)} className="w-full bg-ink border border-hairline rounded px-3 pr-9 py-2 text-[13px] text-ivory font-body">
               <option value="all">All Levels ({questions.length})</option>
               <option value="L1">L1 — Applied ({questions.filter(q => q.difficulty === 'L1').length})</option>
               <option value="L2">L2 — Expert ({questions.filter(q => q.difficulty === 'L2').length})</option>
