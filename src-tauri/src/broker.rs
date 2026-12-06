@@ -5,7 +5,7 @@
 // connection imports holdings into the local portfolio for on-device
 // analysis; no order-placement endpoints exist in this module.
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::State;
@@ -137,6 +137,111 @@ pub(crate) async fn broker_exchange_token(state: State<'_, crate::DbState>, payl
     Ok(json!({"connected": true}))
 }
 
+fn yahoo_ticker(symbol: &str, exchange: &str) -> (String, &'static str) {
+    match exchange {
+        "NSE" => (format!("{}.NS", symbol), "INR"),
+        "BSE" => (format!("{}.BO", symbol), "INR"),
+        _ => (symbol.to_string(), "USD"),
+    }
+}
+
+/// Parse one Kite holding: (yahoo ticker, currency, quantity, avg price).
+pub(crate) fn parse_holding(h: &Value) -> Option<(String, &'static str, f64, f64)> {
+    let symbol = h.get("tradingsymbol").and_then(|v| v.as_str())?.trim();
+    if symbol.is_empty() { return None; }
+    let exchange = h.get("exchange").and_then(|v| v.as_str()).unwrap_or("");
+    let (ticker, currency) = yahoo_ticker(symbol, exchange);
+    let qty = h.get("quantity").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let avg = h.get("average_price").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    Some((ticker, currency, qty, avg))
+}
+
+/// Upsert parsed holdings for one user; returns how many were synced.
+pub(crate) fn upsert_holdings(conn: &Connection, uid: &str, holdings: &Value) -> Result<usize, String> {
+    let mut synced = 0usize;
+    if let Some(arr) = holdings.as_array() {
+        for h in arr {
+            let Some((ticker, currency, qty, avg)) = parse_holding(h) else { continue; };
+            let existing: Option<String> = conn.query_row(
+                "SELECT id FROM holdings WHERE user_id = ?1 AND ticker = ?2", params![uid, ticker], |r| r.get::<_, String>(0),
+            ).optional().ok().flatten();
+            match existing {
+                Some(id) => {
+                    conn.execute(
+                        "UPDATE holdings SET quantity = ?1, avg_buy_price = ?2, currency = ?3, updated_at = CURRENT_TIMESTAMP WHERE id = ?4",
+                        params![qty, avg, currency, id],
+                    ).map_err(|e| e.to_string())?;
+                }
+                None => {
+                    conn.execute(
+                        "INSERT INTO holdings (id, user_id, ticker, asset_type, quantity, avg_buy_price, currency) VALUES (?1, ?2, ?3, 'stock', ?4, ?5, ?6)",
+                        params![uuid::Uuid::new_v4().to_string(), uid, ticker, qty, avg, currency],
+                    ).map_err(|e| e.to_string())?;
+                }
+            }
+            synced += 1;
+        }
+    }
+    Ok(synced)
+}
+
+/// Parse one completed Kite order: (ticker, currency, buy/sell, timestamp, qty, price).
+pub(crate) fn parse_order(o: &Value) -> Option<(String, &'static str, String, String, f64, f64)> {
+    let status = o.get("status").and_then(|v| v.as_str()).unwrap_or("");
+    if !status.is_empty() && status != "COMPLETE" { return None; }
+    let symbol = o.get("tradingsymbol").and_then(|v| v.as_str())?.trim();
+    if symbol.is_empty() { return None; }
+    let exchange = o.get("exchange").and_then(|v| v.as_str()).unwrap_or("");
+    let (ticker, currency) = yahoo_ticker(symbol, exchange);
+    let ttype = match o.get("transaction_type").and_then(|v| v.as_str()).unwrap_or("") {
+        "BUY" => "buy".to_string(),
+        "SELL" => "sell".to_string(),
+        _ => return None,
+    };
+    let qty = o.get("quantity").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let price = o.get("price").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let date = o.get("order_timestamp").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    Some((ticker, currency, ttype, date, qty, price))
+}
+
+/// Import completed orders as portfolio transactions (deduped on
+/// holding/type/quantity/price/timestamp, so re-syncs never double-count).
+pub(crate) fn import_trades(conn: &Connection, uid: &str, orders: &Value) -> Result<usize, String> {
+    let mut imported = 0usize;
+    if let Some(arr) = orders.as_array() {
+        for o in arr {
+            let Some((ticker, currency, ttype, date, qty, price)) = parse_order(o) else { continue; };
+            let holding_id: String = {
+                let existing: Option<String> = conn.query_row(
+                    "SELECT id FROM holdings WHERE user_id = ?1 AND ticker = ?2", params![uid, ticker], |r| r.get::<_, String>(0),
+                ).optional().ok().flatten();
+                match existing {
+                    Some(id) => id,
+                    None => {
+                        let id = uuid::Uuid::new_v4().to_string();
+                        conn.execute(
+                            "INSERT INTO holdings (id, user_id, ticker, asset_type, quantity, avg_buy_price, currency) VALUES (?1, ?2, ?3, 'stock', 0, ?4, ?5)",
+                            params![id, uid, ticker, price, currency],
+                        ).map_err(|e| e.to_string())?;
+                        id
+                    }
+                }
+            };
+            let dup: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM transactions WHERE holding_id = ?1 AND type = ?2 AND quantity = ?3 AND price = ?4 AND date = ?5",
+                params![holding_id, ttype, qty, price, date],
+                |r| r.get::<_, i64>(0),
+            ).unwrap_or(0);
+            if dup > 0 { continue; }
+            conn.execute(
+                "INSERT INTO transactions (id, holding_id, type, quantity, price, fees, date) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
+                params![uuid::Uuid::new_v4().to_string(), holding_id, ttype, qty, price, date],
+            ).map_err(|e| e.to_string())?;
+            imported += 1;
+        }
+    }
+    Ok(imported)
+}
 async fn kite_get(path: &str, api_key: &str, access_token: &str) -> Result<Value, String> {
     let resp = http_client()?
         .get(format!("https://api.kite.trade{}", path))
@@ -172,48 +277,71 @@ pub(crate) async fn broker_sync(state: State<'_, crate::DbState>) -> Result<Valu
     };
     let holdings = kite_get("/portfolio/holdings", &api_key, &access_token).await?;
     let positions = kite_get("/portfolio/positions", &api_key, &access_token).await.unwrap_or(Value::Null);
+    let orders = kite_get("/orders", &api_key, &access_token).await.unwrap_or(Value::Null);
 
     let conn = state.0.lock().map_err(|e| e.to_string())?;
-    let mut synced = 0usize;
-    if let Some(arr) = holdings.as_array() {
-        for h in arr {
-            let symbol = h.get("tradingsymbol").and_then(|v| v.as_str()).unwrap_or("").trim();
-            if symbol.is_empty() { continue; }
-            let exchange = h.get("exchange").and_then(|v| v.as_str()).unwrap_or("");
-            let ticker = match exchange {
-                "NSE" => format!("{}.NS", symbol),
-                "BSE" => format!("{}.BO", symbol),
-                _ => symbol.to_string(),
-            };
-            let qty = h.get("quantity").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let avg = h.get("average_price").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let currency = if matches!(exchange, "NSE" | "BSE") { "INR" } else { "USD" };
-            let existing: Option<String> = conn
-                .query_row("SELECT id FROM holdings WHERE user_id = ?1 AND ticker = ?2", params![uid, ticker], |r| r.get::<_, String>(0))
-                .optional()
-                .ok()
-                .flatten();
-            match existing {
-                Some(id) => {
-                    conn.execute(
-                        "UPDATE holdings SET quantity = ?1, avg_buy_price = ?2, currency = ?3, updated_at = datetime('now') WHERE id = ?4",
-                        params![qty, avg, currency, id],
-                    ).map_err(|e| e.to_string())?;
-                }
-                None => {
-                    conn.execute(
-                        "INSERT INTO holdings (id, user_id, ticker, asset_type, quantity, avg_buy_price, currency) VALUES (?1, ?2, ?3, 'stock', ?4, ?5, ?6)",
-                        params![uuid::Uuid::new_v4().to_string(), uid, ticker, qty, avg, currency],
-                    ).map_err(|e| e.to_string())?;
-                }
-            }
-            synced += 1;
-        }
-    }
+    let synced = upsert_holdings(&conn, &uid, &holdings)?;
+    let trades = import_trades(&conn, &uid, &orders)?;
     let position_count = positions
         .get("net")
         .and_then(|v| v.as_array())
         .map(|a| a.len())
         .unwrap_or(0);
-    Ok(json!({"holdings": synced, "positions": position_count}))
+    Ok(json!({"holdings": synced, "positions": position_count, "trades": trades}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_extraction_handles_urls() {
+        assert_eq!(extract_request_token("abc123"), "abc123");
+        assert_eq!(extract_request_token("https://127.0.0.1/cb?request_token=tok9&other=1"), "tok9");
+    }
+
+    #[test]
+    fn holding_and_order_parsing() {
+        let h = json!({"tradingsymbol": "RELIANCE", "exchange": "NSE", "quantity": 10, "average_price": 2500.5});
+        assert_eq!(parse_holding(&h), Some(("RELIANCE.NS".to_string(), "INR", 10.0, 2500.5)));
+        let o = json!({"tradingsymbol": "TCS", "exchange": "NSE", "transaction_type": "BUY", "quantity": 2, "price": 4000, "status": "COMPLETE", "order_timestamp": "2024-01-15 10:15:00"});
+        let p = parse_order(&o).unwrap();
+        assert_eq!(p.0, "TCS.NS");
+        assert_eq!(p.2, "buy");
+        let rejected = json!({"tradingsymbol": "TCS", "exchange": "NSE", "transaction_type": "BUY", "quantity": 2, "price": 4000, "status": "REJECTED", "order_timestamp": "2024-01-15 10:15:00"});
+        assert!(parse_order(&rejected).is_none());
+    }
+
+    #[test]
+    fn sync_upserts_holdings_and_imports_trades_once() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::init_db(&conn).unwrap();
+        let holdings = json!([
+            {"tradingsymbol": "RELIANCE", "exchange": "NSE", "quantity": 10, "average_price": 2500.0},
+            {"tradingsymbol": "INFY", "exchange": "NSE", "quantity": 5, "average_price": 1500.0}
+        ]);
+        assert_eq!(upsert_holdings(&conn, "u1", &holdings).unwrap(), 2);
+        let holdings2 = json!([{"tradingsymbol": "RELIANCE", "exchange": "NSE", "quantity": 12, "average_price": 2520.0}]);
+        assert_eq!(upsert_holdings(&conn, "u1", &holdings2).unwrap(), 1);
+        let (count, qty, avg): (i64, f64, f64) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(MAX(CASE WHEN ticker = 'RELIANCE.NS' THEN quantity END), 0), COALESCE(MAX(CASE WHEN ticker = 'RELIANCE.NS' THEN avg_buy_price END), 0) FROM holdings WHERE user_id = 'u1'",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(qty, 12.0);
+        assert_eq!(avg, 2520.0);
+
+        let orders = json!([
+            {"tradingsymbol": "RELIANCE", "exchange": "NSE", "transaction_type": "BUY", "quantity": 10, "price": 2510, "status": "COMPLETE", "order_timestamp": "2024-01-15 10:15:00"},
+            {"tradingsymbol": "TCS", "exchange": "NSE", "transaction_type": "BUY", "quantity": 2, "price": 4000, "status": "COMPLETE", "order_timestamp": "2024-01-16 09:15:00"},
+            {"tradingsymbol": "INFY", "exchange": "NSE", "transaction_type": "SELL", "quantity": 1, "price": 1600, "status": "REJECTED", "order_timestamp": "2024-01-17 09:15:00"}
+        ]);
+        assert_eq!(import_trades(&conn, "u1", &orders).unwrap(), 2);
+        // Re-syncing the same payload imports nothing new (deduped).
+        assert_eq!(import_trades(&conn, "u1", &orders).unwrap(), 0);
+        let trades: i64 = conn.query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0)).unwrap();
+        assert_eq!(trades, 2);
+        let holdings_total: i64 = conn.query_row("SELECT COUNT(*) FROM holdings WHERE user_id = 'u1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(holdings_total, 3); // TCS holding created by trade import
+    }
 }

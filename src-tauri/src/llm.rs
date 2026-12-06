@@ -261,3 +261,24 @@ pub(crate) async fn chat_complete_with_effort(
 fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max { s.to_string() } else { s.chars().take(max).collect() }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effort_tiers_escalate_monotonically() {
+        let low = effort_from_str("low");
+        let med = effort_from_str("medium");
+        let high = effort_from_str("high");
+        let deep = effort_from_str("deep");
+        assert!(low.max_turns < med.max_turns && med.max_turns < high.max_turns && high.max_turns < deep.max_turns);
+        assert_eq!(low.verify_passes, 0);
+        assert_eq!(med.verify_passes, 0);
+        assert_eq!(high.verify_passes, 1);
+        assert_eq!(deep.verify_passes, 2);
+        assert_eq!(deep.openai_effort, "high");
+        assert_eq!(effort_from_str("nonsense").tier, "medium");
+        assert_eq!(effort_from_str("DEEP").tier, "deep");
+    }
+}

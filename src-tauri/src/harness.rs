@@ -50,6 +50,40 @@ fn heuristic_candidate(failures: &[(String, String)]) -> String {
     }
 }
 
+
+/// Compose step (pure DB logic): append the candidate line only on a clear
+/// probe win; always record the run with the previous prompt as backup.
+pub(crate) fn compose_candidate(conn: &Connection, user_id: Option<&str>, agent_id: &str, prev_prompt: &str, candidate: &str, current_score: f64, candidate_score: f64, probes: usize) -> Result<(String, bool), String> {
+    let composed = candidate_score > current_score + 3.0;
+    let run_id = uuid::Uuid::new_v4().to_string();
+    if composed {
+        let new_prompt = format!("{}\n\n{}", prev_prompt, candidate);
+        conn.execute(
+            "UPDATE agents SET system_prompt = ?1, updated_at = datetime('now') WHERE id = ?2",
+            params![new_prompt, agent_id],
+        ).map_err(|e| e.to_string())?;
+    }
+    conn.execute(
+        "INSERT INTO harness_runs (id, user_id, agent_id, proposed, prev_system_prompt, current_score, candidate_score, probes, composed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![run_id, user_id, agent_id, candidate, prev_prompt, current_score, candidate_score, probes as i64, if composed { 1 } else { 0 }],
+    ).map_err(|e| e.to_string())?;
+    Ok((run_id, composed))
+}
+
+/// Revert one composed run: restore its backed-up prompt (pure DB logic).
+pub(crate) fn revert_run(conn: &Connection, id: &str) -> Result<bool, String> {
+    let found: Option<(String, String)> = conn.query_row(
+        "SELECT agent_id, prev_system_prompt FROM harness_runs WHERE id = ?1", params![id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    ).optional().map_err(|e| e.to_string())?;
+    let Some((agent_id, prev_prompt)) = found else { return Ok(false); };
+    conn.execute(
+        "UPDATE agents SET system_prompt = ?1, updated_at = datetime('now') WHERE id = ?2",
+        params![prev_prompt, agent_id],
+    ).map_err(|e| e.to_string())?;
+    conn.execute("UPDATE harness_runs SET composed = 0 WHERE id = ?1", params![id]).map_err(|e| e.to_string())?;
+    Ok(true)
+}
 #[tauri::command]
 pub(crate) async fn harness_optimize(state: State<'_, crate::DbState>) -> Result<Value, String> {
     let (pid, mdl, base, key, cands, agent_id, system_prompt, failures) = {
@@ -144,23 +178,11 @@ pub(crate) async fn harness_optimize(state: State<'_, crate::DbState>) -> Result
     let candidate_score = cand_total / n;
 
     // ---- Compose ----
-    let composed = candidate_score > current_score + 3.0;
-    let run_id = uuid::Uuid::new_v4().to_string();
-    {
+    let (run_id, composed) = {
         let conn = lock_conn(&state)?;
         let user_id = crate::session_user_id(&conn);
-        if composed {
-            let new_prompt = format!("{}\n\n{}", system_prompt, candidate);
-            conn.execute(
-                "UPDATE agents SET system_prompt = ?1, updated_at = datetime('now') WHERE id = ?2",
-                params![new_prompt, agent_id],
-            ).map_err(|e| e.to_string())?;
-        }
-        conn.execute(
-            "INSERT INTO harness_runs (id, user_id, agent_id, proposed, prev_system_prompt, current_score, candidate_score, probes, composed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![run_id, user_id, agent_id, candidate, system_prompt, current_score, candidate_score, probes.len() as i64, if composed { 1 } else { 0 }],
-        ).map_err(|e| e.to_string())?;
-    }
+        compose_candidate(&conn, user_id.as_deref(), &agent_id, &system_prompt, &candidate, current_score, candidate_score, probes.len())?
+    };
     Ok(json!({
         "runId": run_id,
         "proposed": candidate,
@@ -198,15 +220,56 @@ pub(crate) fn harness_runs(state: State<'_, crate::DbState>) -> Result<Value, St
 pub(crate) fn harness_revert(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<bool, String> {
     let id = payload.as_ref().and_then(|p| p.get("id")).and_then(|v| v.as_str()).unwrap_or("").to_string();
     let conn = lock_conn(&state)?;
-    let found: Option<(String, String)> = conn.query_row(
-        "SELECT agent_id, prev_system_prompt FROM harness_runs WHERE id = ?1", params![id],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-    ).optional().map_err(|e| e.to_string())?;
-    let Some((agent_id, prev_prompt)) = found else { return Ok(false); };
-    conn.execute(
-        "UPDATE agents SET system_prompt = ?1, updated_at = datetime('now') WHERE id = ?2",
-        params![prev_prompt, agent_id],
-    ).map_err(|e| e.to_string())?;
-    conn.execute("UPDATE harness_runs SET composed = 0 WHERE id = ?1", params![id]).map_err(|e| e.to_string())?;
-    Ok(true)
+    revert_run(&conn, &id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::init_db(&conn).unwrap();
+        conn
+    }
+
+    #[test]
+    fn probe_scoring_rewards_clean_answers() {
+        let good = score_probe_answer(
+            "Compute SIP of 10000 at 12%",
+            "## Result\n\nThe future value is **232,339** after 10 years.\n\n- Monthly investment: 10,000\n- Assumed return: 12%",
+        );
+        let bad = score_probe_answer(
+            "Compute SIP of 10000 at 12%",
+            "Let me check, I'll search for this. Step 1: I will try to find the formula and then maybe compute it later on.",
+        );
+        assert!(good > bad + 15.0, "good {} should beat bad {}", good, bad);
+        assert_eq!(score_probe_answer("anything", ""), 0.0);
+        assert!(score_probe_answer("anything", "API Error (429): rate limited") < 50.0);
+    }
+
+    #[test]
+    fn heuristic_candidate_branches() {
+        assert!(heuristic_candidate(&[("q".into(), "429 rate limit".into())]).contains("rate limits"));
+        assert!(heuristic_candidate(&[("sip calc".into(), "numeric error".into())]).contains("calculate"));
+    }
+
+    #[test]
+    fn compose_and_revert_roundtrip() {
+        let conn = temp_db();
+        conn.execute(
+            "INSERT INTO agents (id, name, description, system_prompt, tools, is_default) VALUES ('a1', 'A', '', 'BASE PROMPT', '[]', 1)",
+            [],
+        ).unwrap();
+        let (run_id, composed) = compose_candidate(&conn, Some("u1"), "a1", "BASE PROMPT", "Always verify numbers with calculate.", 50.0, 80.0, 6).unwrap();
+        assert!(composed);
+        let prompt: String = conn.query_row("SELECT system_prompt FROM agents WHERE id = 'a1'", [], |r| r.get(0)).unwrap();
+        assert!(prompt.contains("Always verify numbers"));
+        assert!(revert_run(&conn, &run_id).unwrap());
+        let prompt2: String = conn.query_row("SELECT system_prompt FROM agents WHERE id = 'a1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(prompt2, "BASE PROMPT");
+        // A losing candidate is not composed.
+        let (_, composed2) = compose_candidate(&conn, Some("u1"), "a1", "BASE PROMPT", "Weak line", 80.0, 50.0, 6).unwrap();
+        assert!(!composed2);
+    }
 }

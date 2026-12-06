@@ -619,12 +619,30 @@ pub(crate) async fn backtest_evolve(state: State<'_, crate::DbState>, payload: O
     let points = crate::yahoo::get_chart(&symbol, &range, &interval).await;
     if points.len() < 60 { return Ok(json!({"error": "Insufficient data for self-evolution (need at least 60 bars)"})); }
 
-    let baseline = eval_folds(&points, &base_cfg, &symbol);
+    let result = evolve_on_points(&points, &base_cfg, &symbol);
+    if let Some(ev) = result.get("evolved") {
+        if ev.get("config").is_some() {
+            if let Ok(conn) = state.0.lock() {
+                let uid = crate::session_user_id(&conn);
+                let lesson = ev.get("diff").map(|d| d.to_string()).unwrap_or_default();
+                let _ = crate::memory::record_episode(&conn, uid.as_deref(), &format!("Evolve backtest {} {}", symbol, strategy), &["backtest_evolve".to_string()], "success", &lesson);
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// Pure evolve cycle on already-fetched points (testable without network):
+/// baseline walk-forward evaluation, failure trigger, typed mutation probe,
+/// guarded composition. Returns the same JSON shape as the command.
+pub(crate) fn evolve_on_points(points: &[Value], base_cfg: &Value, symbol: &str) -> Value {
+    let strategy = base_cfg.get("type").and_then(|v| v.as_str()).unwrap_or("sma_crossover");
+    let baseline = eval_folds(points, &base_cfg, &symbol);
     let base_sharpe = baseline.get("avgSharpe").and_then(|v| v.as_f64()).unwrap_or(0.0);
     let base_dd = baseline.get("avgMaxDD").and_then(|v| v.as_f64()).unwrap_or(0.0);
     let base_score = baseline.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
     if base_sharpe >= 0.3 && base_dd <= 25.0 {
-        return Ok(json!({"triggered": false, "reason": "Baseline already passes the failure thresholds (OOS Sharpe >= 0.3 and max drawdown <= 25%); no mutation cycle needed.", "baseline": baseline}));
+        return json!({"triggered": false, "reason": "Baseline already passes the failure thresholds (OOS Sharpe >= 0.3 and max drawdown <= 25%); no mutation cycle needed.", "baseline": baseline});
     }
 
     // Propose + Probe: single-parameter typed mutations, each walk-forward scored.
@@ -637,7 +655,7 @@ pub(crate) async fn backtest_evolve(state: State<'_, crate::DbState>, payload: O
             let mut cand = base_cfg.as_object().cloned().unwrap_or_default();
             cand.insert(param.to_string(), json!(val));
             let cand_cfg = Value::Object(cand.clone());
-            let metrics = eval_folds(&points, &cand_cfg, &symbol);
+            let metrics = eval_folds(points, &cand_cfg, &symbol);
             let score = metrics.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let worst = metrics.get("worstSharpe").and_then(|v| v.as_f64()).unwrap_or(0.0);
             evaluations.push(json!({"param": param, "value": val, "score": score, "avgSharpe": metrics.get("avgSharpe").cloned().unwrap_or(json!(0)), "worstSharpe": metrics.get("worstSharpe").cloned().unwrap_or(json!(0)), "avgMaxDD": metrics.get("avgMaxDD").cloned().unwrap_or(json!(0))}));
@@ -660,14 +678,7 @@ pub(crate) async fn backtest_evolve(state: State<'_, crate::DbState>, payload: O
         Some((score, _, param, val, _)) => (None, format!("Best candidate {} -> {} scored {} but did not clear the improvement threshold over baseline {}", param, val, round2(score), round2(base_score))),
         None => (None, "No candidate passed the worst-fold overfitting guard.".to_string()),
     };
-    if let Some(ev) = &evolved {
-        if let Ok(conn) = state.0.lock() {
-            let uid = crate::session_user_id(&conn);
-            let lesson = ev.get("diff").map(|d| d.to_string()).unwrap_or_default();
-            let _ = crate::memory::record_episode(&conn, uid.as_deref(), &format!("Evolve backtest {} {}", symbol, strategy), &["backtest_evolve".to_string()], "success", &lesson);
-        }
-    }
-    Ok(json!({"triggered": true, "baseline": baseline, "evaluations": evaluations, "evolved": evolved, "reason": reason}))
+    json!({"triggered": true, "baseline": baseline, "evaluations": evaluations, "evolved": evolved, "reason": reason})
 }
 #[tauri::command]
 pub(crate) async fn backtest_run_portfolio(payload: Option<Value>) -> Result<Value, String> {
@@ -1032,5 +1043,106 @@ pub(crate) async fn backtest_summarize(state: State<'_, crate::DbState>, payload
         Ok((summary, _, _)) if !summary.trim().is_empty() => Ok(json!({"summary": summary.trim()})),
         Ok(_) => Ok(json!({"summary": explain_backtest(&result)})),
         Err(_) => Ok(json!({"summary": explain_backtest(&result)})),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn series(n: usize, daily: f64, wiggle: f64) -> Vec<Value> {
+        (0..n).map(|i| {
+            let close = (100.0 * (1.0 + daily).powi(i as i32)) * (1.0 + wiggle * (i as f64 / 9.0).sin());
+            json!({"timestamp": (i as i64) * 86_400_000, "open": close, "high": close * 1.005, "low": close * 0.995, "close": close, "volume": 1000})
+        }).collect()
+    }
+
+    #[test]
+    fn evolve_triggers_on_declining_series_within_sandbox() {
+        let pts = series(800, -0.002, 0.08);
+        let cfg = merge_config("sma_crossover", &json!({}));
+        let out = evolve_on_points(&pts, &cfg, "TEST");
+        assert_eq!(out.get("triggered").and_then(|v| v.as_bool()), Some(true), "declining series must trigger evolution: {}", out);
+        let evals = out.get("evaluations").and_then(|v| v.as_array()).expect("evaluations present");
+        assert!(!evals.is_empty());
+        let allowed: Vec<&str> = mutation_space("sma_crossover").iter().map(|(p, _)| *p).collect();
+        for e in evals {
+            let param = e.get("param").and_then(|v| v.as_str()).unwrap_or("");
+            assert!(allowed.contains(&param), "mutation outside sandbox allowlist: {}", param);
+        }
+        if let Some(ev) = out.get("evolved") {
+            if !ev.is_null() {
+                let evolved_score = ev.get("score").and_then(|v| v.as_f64()).unwrap_or(f64::NEG_INFINITY);
+                let base_score = out.pointer("/baseline/score").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                assert!(evolved_score > base_score, "composed score must beat baseline");
+                let worst = ev.pointer("/metrics/worstSharpe").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                assert!(worst >= -0.5, "overfitting guard: worst fold {}", worst);
+            }
+        }
+    }
+
+    #[test]
+    fn evolve_skips_healthy_uptrend() {
+        let pts = series(800, 0.002, 0.08);
+        let cfg = merge_config("sma_crossover", &json!({}));
+        let out = evolve_on_points(&pts, &cfg, "TEST");
+        assert_eq!(out.get("triggered").and_then(|v| v.as_bool()), Some(false), "healthy baseline must not trigger: {}", out);
+    }
+
+    #[test]
+    fn mutation_space_stays_within_safe_bounds() {
+        for strat in ["sma_crossover", "rsi_reversal", "donchian_breakout", "stochastic_reversal", "bollinger_breakout", "triple_ema", "macd_signal"] {
+            for (param, values) in mutation_space(strat) {
+                for v in values {
+                    assert!(v > 0.0, "{} {} must be positive", strat, param);
+                    if param == "stopLossPct" { assert!(v <= 0.15, "stop loss bound"); }
+                    if param == "slippagePercent" { assert!(v <= 1.0, "slippage bound"); }
+                    if param == "takeProfitPct" { assert!(v <= 0.50, "take profit bound"); }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn backtest_math_py_passes_ast_sandbox() {
+        let path = format!("{}/assets/backtest_math.py", env!("CARGO_MANIFEST_DIR"));
+        let script = r#"
+import ast, importlib.util, json, sys
+src = open(sys.argv[1]).read()
+tree = ast.parse(src)
+funcs = []
+allowed_calls = {"min", "max", "abs", "int", "float", "round", "len", "range"}
+own = {"position_size", "volatility_scale", "slippage_bps"}
+banned_calls = {"open", "eval", "exec", "__import__", "input", "compile", "globals", "locals", "vars", "getattr", "setattr", "print"}
+bad = []
+for node in ast.walk(tree):
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        bad.append("import")
+    if isinstance(node, ast.Call):
+        f = node.func
+        name = f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else "")
+        if name and name not in allowed_calls and name not in own:
+            bad.append(name)
+    if isinstance(node, ast.FunctionDef):
+        funcs.append(node.name)
+spec = importlib.util.spec_from_file_location("bm", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+out = {"bad": bad, "funcs": funcs, "pos": mod.position_size(100000, 250), "vol": mod.volatility_scale(0.40), "vol_clamp": mod.volatility_scale(0.04), "slip": mod.slippage_bps(5.0, 0.30)}
+print(json.dumps(out))
+"#;
+        let output = std::process::Command::new("python3").arg("-c").arg(script).arg(&path).output().expect("python3 required for AST sandbox test");
+        assert!(output.status.success(), "python3 AST validator failed: {}", String::from_utf8_lossy(&output.stderr));
+        let v: Value = serde_json::from_slice(&output.stdout).expect("validator must emit JSON");
+        let bad = v.get("bad").and_then(|b| b.as_array()).cloned().unwrap_or_default();
+        assert!(bad.is_empty(), "AST sandbox violations: {:?}", bad);
+        let funcs = v.get("funcs").and_then(|f| f.as_array()).cloned().unwrap_or_default();
+        for f in ["position_size", "volatility_scale", "slippage_bps"] {
+            assert!(funcs.iter().any(|x| x == f), "missing spec function {}", f);
+        }
+        assert_eq!(v.get("pos").and_then(|x| x.as_i64()), Some(380));
+        assert!((v.get("vol").and_then(|x| x.as_f64()).unwrap_or(0.0) - 0.5).abs() < 1e-9);
+        assert!((v.get("vol_clamp").and_then(|x| x.as_f64()).unwrap_or(0.0) - 2.0).abs() < 1e-9);
+        assert!((v.get("slip").and_then(|x| x.as_f64()).unwrap_or(0.0) - 6.5).abs() < 1e-9);
     }
 }

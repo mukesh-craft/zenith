@@ -161,3 +161,47 @@ pub(crate) fn memory_clear_skills(state: State<'_, crate::DbState>) -> Result<bo
     conn.execute("DELETE FROM agent_episodes WHERE user_id IS ?1", params![user_id]).map_err(|e| e.to_string())?;
     Ok(true)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::init_db(&conn).unwrap();
+        conn
+    }
+
+    #[test]
+    fn episode_distills_to_skill_and_recalls() {
+        let conn = temp_db();
+        let tools = vec!["market_quote".to_string(), "calculate".to_string()];
+        record_episode(&conn, Some("u1"), "Compute SIP returns for RELIANCE portfolio monthly", &tools, "success", "").unwrap();
+        let (n, successes): (i64, i64) = conn.query_row("SELECT COUNT(*), COALESCE(SUM(success_count), 0) FROM skills", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(successes, 1);
+        // Repeat of the same workflow reinforces the same skill (dedup).
+        record_episode(&conn, Some("u1"), "Compute SIP returns for RELIANCE portfolio monthly", &tools, "success", "").unwrap();
+        let (n2, s2): (i64, i64) = conn.query_row("SELECT COUNT(*), COALESCE(SUM(success_count), 0) FROM skills", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(n2, 1);
+        assert_eq!(s2, 2);
+        // Recall for a similar task finds it and formats into a prompt block.
+        let skills = recall_skills(&conn, Some("u1"), "SIP returns for my RELIANCE portfolio", 3);
+        assert!(!skills.is_empty(), "expected recalled skill");
+        let text = format_skills_for_prompt(&skills);
+        assert!(text.contains("calculate"), "prompt block should carry the procedure: {}", text);
+        // Another user cannot see this user's skill.
+        assert!(recall_skills(&conn, Some("u2"), "SIP returns RELIANCE portfolio", 3).is_empty());
+        // Failure episodes are recorded without breaking recall.
+        record_episode(&conn, Some("u1"), "Break down something completely different please", &["fetch_page".to_string()], "failure", "timed out").unwrap();
+        let eps: i64 = conn.query_row("SELECT COUNT(*) FROM agent_episodes", [], |r| r.get(0)).unwrap();
+        assert_eq!(eps, 3);
+    }
+
+    #[test]
+    fn recall_survives_fts_syntax_in_query() {
+        let conn = temp_db();
+        let v = recall_skills(&conn, Some("u1"), "OR NEAR( \"unbalanced AND *", 3);
+        assert!(v.is_empty());
+    }
+}

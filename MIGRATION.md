@@ -368,3 +368,34 @@ analytics SDK exists in Cargo.toml/package.json dependencies.
   and passing a worst-fold guard (no fold Sharpe < -0.5). The winning
   mutation is returned for user Apply (never auto-saved) and recorded as
   a Hermes episode. UI: Backtester -> Self-Evolve Parameters.
+
+## Verification harness + AST sandbox equivalent + broker trades (2026-12-06)
+
+Runtime proof via cargo tests (13 passing) on temp/in-memory databases
+with mock payloads - no live provider needed:
+- memory: episode -> skill distillation, dedup reinforcement, FTS5 recall
+  for the owner only, prompt formatting, and FTS-syntax-safe queries.
+- harness: probe scorer ordering, heuristic candidate branches, and a
+  full compose -> prompt-updated -> revert -> restored roundtrip, plus
+  the losing-candidate-discarded path.
+- broker: request-token extraction, Kite holding/order parsing
+  (NSE->.NS mapping, non-COMPLETE orders rejected), holdings upsert
+  (no duplicates on re-sync), and historical-trades ingestion from
+  /orders with dedupe on (holding, type, qty, price, timestamp) -
+  re-sync imports zero new trades. Live sync still requires the user's
+  own Kite API credentials in Settings.
+- backtester: evolve triggers on a declining synthetic series (all
+  probed params inside the typed allowlist; any composed candidate beats
+  baseline with worst-fold Sharpe >= -0.5) and skips a healthy uptrend;
+  mutation values stay within documented bounds.
+- AST sandbox: src-tauri/assets/backtest_math.py is the canonical spec
+  for position sizing / volatility scaling / slippage. The Rust test
+  parses its AST with Python, rejecting imports and any call outside an
+  allowlist of pure builtins + the three spec functions, then executes
+  sample inputs and cross-checks exact outputs. Production mutation
+  remains the typed Rust parameter sandbox in mutation_space (the
+  tested equivalent for this codebase: schema-validated values only,
+  no code generation or execution, vs shipping a Python interpreter).
+- effort tiers: monotonicity of budgets/turns/verification passes is
+  unit-tested; reasoning_effort is only sent to cloud OpenAI-compatible
+  endpoints, never to local Ollama/LM Studio base URLs.
