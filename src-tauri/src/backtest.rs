@@ -817,8 +817,8 @@ pub(crate) async fn backtest_summarize(state: State<'_, crate::DbState>, payload
         json!({"role": "system", "content": system_prompt}),
         json!({"role": "user", "content": metrics}),
     ];
-    let (pid, mdl, base, key) = { let conn = state.0.lock().map_err(|e| e.to_string())?; crate::llm::resolve_provider(&conn, None, None) };
-    let llm_res = crate::llm::chat_complete_with(&pid, &mdl, &base, &key, messages, 0.3, 400).await.map(|c| (c, pid, mdl));
+    let (pid, mdl, base, key, cands) = { let conn = state.0.lock().map_err(|e| e.to_string())?; let r = crate::llm::resolve_provider(&conn, None, None); let c = crate::llm::provider_models(&conn, &r.0); (r.0, r.1, r.2, r.3, c) };
+    let llm_res = crate::llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, messages, 0.3, 400).await;
     match llm_res {
         Ok((summary, _, _)) if !summary.trim().is_empty() => Ok(json!({"summary": summary.trim()})),
         Ok(_) => Ok(json!({"summary": explain_backtest(&result)})),

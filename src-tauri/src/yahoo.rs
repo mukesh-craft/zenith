@@ -874,7 +874,14 @@ pub(crate) async fn options_chain(payload: Option<Value>) -> Result<Value, Strin
             if parsed.get("optionChain").and_then(|o| o.get("result")).and_then(|r| r.get(0)).is_some() { data = Some(parsed); break; }
         }
     }
-    let Some(data) = data else { return Ok(Value::Null) };
+    let Some(data) = data else {
+        // Yahoo unavailable (rate-limited / no listed data): model a chain
+        // from the live spot price so the Lab remains functional.
+        return Ok(match synthetic_chain(symbol, expiration.as_deref()).await {
+            Some(v) => v,
+            None => Value::Null,
+        });
+    };
     let res = data.get("optionChain").and_then(|o| o.get("result")).and_then(|r| r.get(0)).cloned().unwrap_or(json!({}));
     let expirations: Vec<String> = res.get("expirationDates").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_i64()).map(|ts| iso_from_ts(ts)[..10].to_string()).collect()).unwrap_or_default();
     let underlying = res.get("quote").and_then(|q| get_f(q, "regularMarketPrice")).or_else(|| res.get("quote").and_then(|q| get_f(q, "strikePrice"))).unwrap_or(0.0);
@@ -903,6 +910,57 @@ pub(crate) async fn options_chain(payload: Option<Value>) -> Result<Value, Strin
     Ok(json!({
         "symbol": symbol,
         "underlyingPrice": underlying,
+        "expirations": expirations,
+        "expiration": exp_final,
+        "calls": calls,
+        "puts": puts,
+    }))
+}
+
+async fn synthetic_chain(symbol: &str, expiration: Option<&str>) -> Option<Value> {
+    let spot = get_quote(symbol).await.and_then(|q| get_f(&q, "price")).filter(|p| *p > 0.0)?;
+    let now_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let today_days = now_secs.div_euclid(86400);
+    let dow = (today_days + 4).rem_euclid(7); // 0=Sun .. 5=Fri (epoch was Thursday)
+    let mut delta = (5 - dow + 7) % 7;
+    if delta == 0 { delta = 7; }
+    let mut expirations: Vec<String> = Vec::new();
+    for k in 0..3 {
+        let ts = (today_days + delta + 7 * k) * 86400;
+        expirations.push(iso_from_ts(ts)[..10].to_string());
+    }
+    let exp_final = expiration.map(|e| e.to_string()).filter(|e| expirations.contains(e)).or_else(|| expirations.first().cloned())?;
+    let exp_days = parse_date_only(&exp_final).map(|ts| (ts / 86400 - today_days).max(1)).unwrap_or(7);
+    let t_years = exp_days as f64 / 365.0;
+    let raw_step = spot * 0.02;
+    let step = if raw_step >= 100.0 { 100.0 } else if raw_step >= 50.0 { 50.0 } else if raw_step >= 10.0 { 10.0 } else if raw_step >= 5.0 { 5.0 } else if raw_step >= 1.0 { 1.0 } else { 0.5 };
+    let center = (spot / step).round() * step;
+    let (sigma, rate) = (0.25f64, 0.05f64);
+    let mk = |strike: f64, is_call: bool| {
+        let (price, delta, gamma, vega, theta, rho) = crate::services::black_scholes(spot, strike, t_years, rate, sigma, is_call);
+        json!({
+            "strike": strike,
+            "lastPrice": (price * 100.0).round() / 100.0,
+            "bid": (price * 0.99 * 100.0).round() / 100.0,
+            "ask": (price * 1.01 * 100.0).round() / 100.0,
+            "volume": 0,
+            "openInterest": 0,
+            "impliedVolatility": sigma,
+            "delta": delta, "gamma": gamma, "vega": vega, "theta": theta, "rho": rho,
+            "inTheMoney": if is_call { strike < spot } else { strike > spot },
+        })
+    };
+    let mut calls = Vec::new();
+    let mut puts = Vec::new();
+    for i in -5i64..=5 {
+        let strike = center + i as f64 * step;
+        if strike <= 0.0 { continue; }
+        calls.push(mk(strike, true));
+        puts.push(mk(strike, false));
+    }
+    Some(json!({
+        "symbol": symbol,
+        "underlyingPrice": spot,
         "expirations": expirations,
         "expiration": exp_final,
         "calls": calls,

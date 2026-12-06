@@ -275,7 +275,7 @@ pub(crate) async fn news_explain_node(state: tauri::State<'_, crate::DbState>, p
     let title = node.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let summary = node.get("summary").and_then(|v| v.as_str()).unwrap_or("").to_string();
     // Try the configured LLM first; fall back to a deterministic explanation.
-    let (pid, mdl, base, key) = { let conn = state.0.lock().map_err(|e| e.to_string())?; crate::llm::resolve_provider(&conn, None, None) };
+    let (pid, mdl, base, key, cands) = { let conn = state.0.lock().map_err(|e| e.to_string())?; let r = crate::llm::resolve_provider(&conn, None, None); let c = crate::llm::provider_models(&conn, &r.0); (r.0, r.1, r.2, r.3, c) };
     let llm_result = {
         let needs: Vec<&str> = vec!["Explain this finance headline in 2-3 sentences: what happened and why it matters.", "Then list how it connects to each neighbouring headline with a one-line reason each.", "Reply with JSON only: {\"story\":\"...\",\"connections\":\"...\"}"];
         let user = format!("Headline: {}\nSummary: {}\nNeighbours: {}", title, summary, neighbors.iter().map(|n| n.get("title").and_then(|v| v.as_str()).unwrap_or("")).collect::<Vec<_>>().join("; "));
@@ -283,7 +283,7 @@ pub(crate) async fn news_explain_node(state: tauri::State<'_, crate::DbState>, p
             json!({"role": "system", "content": needs.join(" ")}),
             json!({"role": "user", "content": user}),
         ];
-        crate::llm::chat_complete_with(&pid, &mdl, &base, &key, messages, 0.3, 700).await
+        crate::llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, messages, 0.3, 700).await.map(|(c, _, _)| c)
     };
     if let Ok(text) = llm_result {
         let start = text.find('{');

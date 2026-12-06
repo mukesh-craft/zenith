@@ -81,6 +81,45 @@ pub(crate) async fn chat_complete(
     Ok((content, provider_id, model))
 }
 
+pub(crate) fn provider_models(conn: &Connection, provider_id: &str) -> Vec<String> {
+    let models_json: Option<String> = conn.query_row("SELECT models FROM providers WHERE id = ?1", rusqlite::params![provider_id], |r| r.get::<_, String>(0)).optional().ok().flatten();
+    match models_json {
+        Some(raw) => serde_json::from_str::<Value>(&raw).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default().iter().filter_map(|m| m.as_str().map(|s| s.to_string())).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// Try the resolved model, then each candidate from the provider's known
+/// model list (free-tier models are seeded first), until one succeeds.
+/// This turns a hard 403/404 on a single model into a working chat when the
+/// key can access any other listed model.
+pub(crate) async fn chat_complete_cascade_with(
+    provider_id: &str,
+    base_url: &str,
+    api_key: &str,
+    first_model: &str,
+    candidates: &[String],
+    messages: Vec<Value>,
+    temperature: f64,
+    max_tokens: u32,
+) -> Result<(String, String, String), String> {
+    let mut tried: Vec<String> = Vec::new();
+    let mut ordered: Vec<String> = Vec::new();
+    for m in std::iter::once(first_model.to_string()).chain(candidates.iter().cloned()) {
+        if !m.is_empty() && !ordered.contains(&m) { ordered.push(m); }
+    }
+    ordered.truncate(5);
+    let mut last_err = String::new();
+    for model in &ordered {
+        tried.push(model.clone());
+        match chat_complete_with(provider_id, model, base_url, api_key, messages.clone(), temperature, max_tokens).await {
+            Ok(content) => return Ok((content, provider_id.to_string(), model.clone())),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(format!("{} (tried models: {})", last_err, tried.join(", ")))
+}
+
 pub(crate) async fn chat_complete_with(
     provider_id: &str,
     model: &str,

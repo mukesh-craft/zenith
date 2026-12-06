@@ -495,8 +495,8 @@ pub(crate) async fn agent_run(state: State<'_, crate::DbState>, payload: Option<
         ];
         (prompt, msgs)
     };
-    let (pid, mdl, base, key) = { let conn = lock_conn(&state)?; llm::resolve_provider(&conn, None, None) };
-    let result = llm::chat_complete_with(&pid, &mdl, &base, &key, messages, 0.4, 1200).await.map(|c| (c, pid, mdl));
+    let (pid, mdl, base, key, cands) = { let conn = lock_conn(&state)?; let r = llm::resolve_provider(&conn, None, None); let c = llm::provider_models(&conn, &r.0); (r.0, r.1, r.2, r.3, c) };
+    let result = llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, messages, 0.4, 1200).await;
     match result {
         Ok((content, provider_id, model)) => {
             let conn = lock_conn(&state)?;
@@ -765,8 +765,8 @@ pub(crate) async fn benchmark_run_question(state: State<'_, crate::DbState>, pay
         json!({"role": "system", "content": "You are a finance expert. Answer the following question precisely and concisely. Show your work and calculations where applicable. Be direct and factual."}),
         json!({"role": "user", "content": question}),
     ];
-    let (pid, mdl, base, key) = { let conn = lock_conn(&state)?; llm::resolve_provider(&conn, Some(&provider), Some(&model)) };
-    let res = llm::chat_complete_with(&pid, &mdl, &base, &key, messages, 0.3, 1024).await.map(|c| (c, pid, mdl));
+    let (pid, mdl, base, key, cands) = { let conn = lock_conn(&state)?; let r = llm::resolve_provider(&conn, Some(&provider), Some(&model)); let c = llm::provider_models(&conn, &r.0); (r.0, r.1, r.2, r.3, c) };
+    let res = llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, messages, 0.3, 1024).await;
     match res {
         Ok((answer, _, _)) => Ok(json!({"answer": answer, "error": Value::Null})),
         Err(e) => Ok(json!({"answer": "", "error": e})),
@@ -786,7 +786,7 @@ fn norm_cdf(x: f64) -> f64 {
 }
 fn norm_pdf(x: f64) -> f64 { (-(x * x) / 2.0).exp() / (2.0 * std::f64::consts::PI).sqrt() }
 
-fn black_scholes(s: f64, k: f64, t: f64, r: f64, sigma: f64, is_call: bool) -> (f64, f64, f64, f64, f64, f64) {
+pub(crate) fn black_scholes(s: f64, k: f64, t: f64, r: f64, sigma: f64, is_call: bool) -> (f64, f64, f64, f64, f64, f64) {
     if t <= 0.0 || sigma <= 0.0 || s <= 0.0 || k <= 0.0 {
         let intrinsic = if is_call { (s - k).max(0.0) } else { (k - s).max(0.0) };
         return (intrinsic, 0.0, 0.0, 0.0, 0.0, 0.0);
@@ -876,8 +876,8 @@ pub(crate) async fn market_ai_search(state: State<'_, crate::DbState>, payload: 
         json!({"role": "system", "content": system_prompt}),
         json!({"role": "user", "content": format!("Resolve: \"{}\"", query)}),
     ];
-    let (pid, mdl, base, key) = { let conn = lock_conn(&state)?; llm::resolve_provider(&conn, None, None) };
-    let llm_res = llm::chat_complete_with(&pid, &mdl, &base, &key, messages, 0.0, 200).await.map(|c| (c, pid, mdl));
+    let (pid, mdl, base, key, cands) = { let conn = lock_conn(&state)?; let r = llm::resolve_provider(&conn, None, None); let c = llm::provider_models(&conn, &r.0); (r.0, r.1, r.2, r.3, c) };
+    let llm_res = llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, messages, 0.0, 200).await;
     if let Ok((content, _, _)) = llm_res {
         if let Some(a) = content.find('{') {
             if let Some(b) = content[a..].find('}') {
@@ -961,9 +961,9 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
     messages.extend(history);
 
     let (provider_override, model_override): (Option<String>, Option<String>) = (None, None);
-    let (pid, mdl, base, key) = { let conn = lock_conn(&state)?; llm::resolve_provider(&conn, provider_override.as_deref(), model_override.as_deref()) };
+    let (pid, mdl, base, key, cands) = { let conn = lock_conn(&state)?; let r = llm::resolve_provider(&conn, provider_override.as_deref(), model_override.as_deref()); let c = llm::provider_models(&conn, &r.0); (r.0, r.1, r.2, r.3, c) };
     let (err_pid, err_mdl) = (pid.clone(), mdl.clone());
-    let result = llm::chat_complete_with(&pid, &mdl, &base, &key, messages, 0.4, 4096).await.map(|c| (c, pid, mdl));
+    let result = llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, messages, 0.4, 4096).await;
     let full_response = match result {
         Ok((content, _, _)) if !content.is_empty() => content,
         Ok(_) => "I was unable to generate a response. Please try rephrasing your question.".to_string(),

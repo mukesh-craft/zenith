@@ -794,6 +794,12 @@ async fn settings_get_models(state: tauri::State<'_, DbState>, payload: Option<V
         (base, api_key)
     };
     let ids = fetch_model_ids(&base, &api_key).await.unwrap_or_default();
+    if !ids.is_empty() {
+        // Persist the key's actually-available models so the provider's
+        // dropdown (and model fallback resolution) reflects reality.
+        let conn = state.0.lock().map_err(|e| e.to_string())?;
+        let _ = conn.execute("UPDATE providers SET models = ?1 WHERE id = ?2", params![json!(ids).to_string(), provider]);
+    }
     Ok(json!(ids.iter().map(|id| json!({"id": id, "name": id, "description": ""})).collect::<Vec<_>>()))
 }
 
