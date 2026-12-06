@@ -88,6 +88,16 @@ fn fts_query(q: &str) -> String {
 }
 
 async fn tool_get_ratios(symbol: &str) -> Value {
+    let aliased = match symbol.trim().to_uppercase().as_str() {
+        "NIFTY" | "NIFTY50" | "NIFTY 50" => "^NSEI".to_string(),
+        "BANKNIFTY" | "NIFTYBANK" | "NIFTY BANK" => "^NSEBANK".to_string(),
+        "SENSEX" => "^BSESN".to_string(),
+        other => other.to_string(),
+    };
+    if aliased.starts_with('^') {
+        return err_json("fundamentals ratios are not available for indices");
+    }
+    let symbol = aliased.as_str();
     let Some(mut d) = crate::yahoo::get_stock_detail(symbol).await else {
         return err_json(format!("No fundamentals found for {}", symbol));
     };

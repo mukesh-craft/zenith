@@ -28,6 +28,34 @@ type Sources = Arc<Mutex<Vec<Value>>>;
 
 fn new_sources() -> Sources { Arc::new(Mutex::new(Vec::new())) }
 
+type Attempts = Arc<Mutex<std::collections::HashSet<String>>>;
+
+fn new_attempts() -> Attempts {
+    Arc::new(Mutex::new(std::collections::HashSet::new()))
+}
+
+/// Returns true if this key was already attempted this run (and records it).
+fn already_attempted(attempts: &Attempts, key: &str) -> bool {
+    match attempts.lock() {
+        Ok(mut g) => !g.insert(key.to_string()),
+        Err(_) => false,
+    }
+}
+
+fn host_of(url: &str) -> String {
+    let after = url.split("://").nth(1).unwrap_or(url);
+    after.split('/').next().unwrap_or("").split(':').next().unwrap_or("").to_lowercase()
+}
+
+fn resolve_index_alias(symbol: &str) -> String {
+    match symbol.trim().to_uppercase().as_str() {
+        "NIFTY" | "NIFTY50" | "NIFTY 50" => "^NSEI".to_string(),
+        "BANKNIFTY" | "NIFTYBANK" | "NIFTY BANK" => "^NSEBANK".to_string(),
+        "SENSEX" => "^BSESN".to_string(),
+        other => other.to_string(),
+    }
+}
+
 fn push_source(sources: &Sources, url: &str, title: &str, excerpt: &str) {
     if url.is_empty() { return; }
     let mut guard = sources.lock().unwrap_or_else(|e| e.into_inner());
@@ -95,6 +123,8 @@ fn collapse_ws(s: &str) -> String {
 // ---------------------------------------------------------------------------
 
 async fn tool_market_quote(symbol: &str) -> Value {
+    let aliased = resolve_index_alias(symbol);
+    let symbol = aliased.as_str();
     match crate::yahoo::get_quote(symbol).await {
         Some(mut q) => {
             if q.get("previousClose").is_none() {
@@ -190,6 +220,8 @@ fn atr_wilder(points: &[Value], period: usize) -> Option<f64> {
 
 async fn tool_market_chart(symbol: &str, range: &str) -> Value {
     let range = if range.is_empty() { "1mo" } else { range };
+    let aliased = resolve_index_alias(symbol);
+    let symbol = aliased.as_str();
     let points = crate::yahoo::get_chart(symbol, range, "1d").await;
     if points.is_empty() {
         return json!({"error": format!("no chart data for {}", symbol)});
@@ -879,7 +911,7 @@ impl Tool for MarketChartTool {
 }
 
 #[derive(Clone)]
-pub(crate) struct WebSearchTool { sources: Sources }
+pub(crate) struct WebSearchTool { sources: Sources, attempts: Attempts }
 impl Tool for WebSearchTool {
     const NAME: &'static str = "web_search";
     type Error = AgentToolError;
@@ -892,12 +924,28 @@ impl Tool for WebSearchTool {
         json!({"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]})
     }
     async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+        let mut toks: Vec<String> = args
+            .query
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|t| t.len() > 3)
+            .map(|t| t.to_string())
+            .collect();
+        toks.sort();
+        toks.dedup();
+        let sig = format!("search:{}", toks.join(" "));
+        if already_attempted(&self.attempts, &sig) {
+            return Ok(wrap_untrusted(
+                "web_search",
+                json!({"error": "duplicate search already done this run; use the earlier results instead of searching again"}).to_string(),
+            ));
+        }
         Ok(wrap_untrusted("web_search", tool_web_search(&args.query, &self.sources).await.to_string()))
     }
 }
 
 #[derive(Clone)]
-pub(crate) struct FetchPageTool { sources: Sources, app: Option<AppHandle> }
+pub(crate) struct FetchPageTool { sources: Sources, app: Option<AppHandle>, attempts: Attempts }
 impl Tool for FetchPageTool {
     const NAME: &'static str = "fetch_page";
     type Error = AgentToolError;
@@ -910,6 +958,13 @@ impl Tool for FetchPageTool {
         json!({"type": "object", "properties": {"url": {"type": "string"}, "query": {"type": "string", "description": "Optional keywords to locate in the page; returns the window around the first match"}}, "required": ["url"]})
     }
     async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+        let host = host_of(&args.url);
+        if already_attempted(&self.attempts, &format!("fetch:{}", host)) {
+            return Ok(wrap_untrusted(
+                "web_page",
+                json!({"error": format!("already fetched {} this run; move on with what you have instead of retrying it", host)}).to_string(),
+            ));
+        }
         let result = wrap_untrusted("web_page", tool_fetch_page(&args.url, args.query.as_deref(), &self.sources).await.to_string());
         if !result.contains("\"error\"") {
             if let Some(app) = &self.app {
@@ -935,6 +990,7 @@ pub(crate) struct BrowserScrollArgs {
 pub(crate) struct BrowserNavigateTool {
     sources: Sources,
     app: Option<AppHandle>,
+    attempts: Attempts,
 }
 impl Tool for BrowserNavigateTool {
     const NAME: &'static str = "browser_navigate";
@@ -949,7 +1005,16 @@ impl Tool for BrowserNavigateTool {
     }
     async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
         match &self.app {
-            Some(app) => Ok(wrap_untrusted("web_page", tool_browser_navigate(app, &args.url, &self.sources).await.to_string())),
+            Some(app) => {
+                let host = host_of(&args.url);
+                if already_attempted(&self.attempts, &format!("fetch:{}", host)) {
+                    return Ok(wrap_untrusted(
+                        "web_page",
+                        json!({"error": format!("already opened {} this run; move on with what you have", host)}).to_string(),
+                    ));
+                }
+                Ok(wrap_untrusted("web_page", tool_browser_navigate(app, &args.url, &self.sources).await.to_string()))
+            }
             None => Ok(json!({"error": "browser unavailable"}).to_string()),
         }
     }
@@ -1123,13 +1188,14 @@ pub(crate) async fn run_rig_chat(
             Ok(m) => m,
             Err(e) => { last_err = e; continue; }
         };
+        let attempts = new_attempts();
         let mut builder = AgentBuilder::new(model)
             .preamble(preamble.to_string())
             .tool(MarketQuoteTool { sources: sources.clone() })
             .tool(MarketChartTool { sources: sources.clone() })
-            .tool(WebSearchTool { sources: sources.clone() })
-            .tool(FetchPageTool { sources: sources.clone(), app: Some(app.clone()) })
-            .tool(BrowserNavigateTool { sources: sources.clone(), app: Some(app.clone()) })
+            .tool(WebSearchTool { sources: sources.clone(), attempts: attempts.clone() })
+            .tool(FetchPageTool { sources: sources.clone(), app: Some(app.clone()), attempts: attempts.clone() })
+            .tool(BrowserNavigateTool { sources: sources.clone(), app: Some(app.clone()), attempts: attempts.clone() })
             .tool(BrowserReadTool { sources: sources.clone(), app: Some(app.clone()) })
             .tool(BrowserClickTool { sources: sources.clone(), app: Some(app.clone()) })
             .tool(BrowserScrollTool { app: Some(app.clone()) })
