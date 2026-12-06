@@ -68,11 +68,6 @@ export default function TopBar() {
     await logoutAction()
   }
 
-  const handleNewChat = () => {
-    useChatStore.setState({ currentConversation: null, streamingContent: '', isStreaming: false })
-    setCurrentPage('chat')
-  }
-
   return (
     <header className="mac-toolbar relative z-40 flex h-[52px] shrink-0 items-center gap-3 px-3 md:px-4">
       <button
@@ -90,18 +85,6 @@ export default function TopBar() {
 
       <div className="flex-1" />
 
-      <div className="relative hidden lg:block w-[220px]">
-        <span className="material-symbols-outlined pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[15px] text-ash" aria-hidden="true">search</span>
-        <input
-          type="search"
-          placeholder="Search"
-          aria-label="Search conversation history"
-          className="h-[28px] w-full rounded-md border border-white/[0.09] bg-white/[0.07] pl-7 pr-2 text-[13px] text-ivory placeholder:text-ash focus:border-white/25"
-          onFocus={() => setCurrentPage('history')}
-          onKeyDown={(e) => { if (e.key === 'Enter') setCurrentPage('history') }}
-        />
-      </div>
-
       {localOnly && (
         <span className="hidden md:inline-flex items-center gap-1 text-[11px] text-brass border border-brass/40 bg-brass/10 rounded-full px-2 py-[3px] font-body shrink-0" title="Local-Only mode: only Ollama/LM Studio on this Mac; cloud providers and Yahoo disabled">
           <span className="material-symbols-outlined" style={{ fontSize: 12 }} aria-hidden="true">lock</span>
@@ -117,14 +100,6 @@ export default function TopBar() {
         className={'flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-md transition-colors hover:bg-white/[0.08] hover:text-ivory ' + (browserOpen ? 'text-brass' : 'text-fog')}
       >
         <span className="material-symbols-outlined text-[16px]" aria-hidden="true">public</span>
-      </button>
-
-      <button
-        onClick={handleNewChat}
-        className="btn-outline flex h-[28px] items-center gap-1.5 px-3 text-[13px]"
-      >
-        <span className="material-symbols-outlined text-[16px]" aria-hidden="true">add</span>
-        New Chat
       </button>
 
       <div className="relative" ref={menuRef}>

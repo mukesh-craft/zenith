@@ -133,6 +133,7 @@ pub(crate) fn effort_from_str(s: &str) -> EffortConfig {
         "high" => EffortConfig { tier: "high", thinking_budget: Some(8192), openai_effort: "high", max_turns: 35, verify_passes: 1, local_num_ctx: 8192, local_think: "high" },
         "deep" => EffortConfig { tier: "deep", thinking_budget: Some(16384), openai_effort: "high", max_turns: 50, verify_passes: 2, local_num_ctx: 16384, local_think: "high" },
         "xhigh" => EffortConfig { tier: "xhigh", thinking_budget: Some(16384), openai_effort: "xhigh", max_turns: 50, verify_passes: 2, local_num_ctx: 16384, local_think: "high" },
+        "max" => EffortConfig { tier: "max", thinking_budget: Some(32000), openai_effort: "xhigh", max_turns: 50, verify_passes: 2, local_num_ctx: 16384, local_think: "high" },
         "default" => EffortConfig { tier: "default", thinking_budget: None, openai_effort: "", max_turns: 25, verify_passes: 0, local_num_ctx: 4096, local_think: "medium" },
         _ => EffortConfig { tier: "medium", thinking_budget: Some(4096), openai_effort: "medium", max_turns: 25, verify_passes: 0, local_num_ctx: 4096, local_think: "medium" },
     }
@@ -238,7 +239,13 @@ pub(crate) fn effort_options_for(provider_id: &str, model: &str) -> Vec<Value> {
         return vec![opt("deep", "Max")];
     }
     if m.contains("claude") {
-        return vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High"), opt("deep", "Deep")];
+        return vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High"), opt("xhigh", "Extra High"), opt("max", "Max")];
+    }
+    // Extra High exists on gateway/OpenRouter-style reasoning_effort for
+    // Qwen thinking models; native Ollama/LM Studio transports use the
+    // provider fallback below (Ollama probe / single Default).
+    if m.contains("qwen") && !matches!(provider_id, "ollama" | "lmstudio") {
+        return vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High"), opt("xhigh", "Extra High")];
     }
     if m.contains("gemini-3") {
         return vec![opt("low", "Low"), opt("high", "High")];
@@ -254,7 +261,7 @@ pub(crate) fn effort_options_for(provider_id: &str, model: &str) -> Vec<Value> {
     }
     // Provider-native fallbacks when the model name carries no signal.
     match provider_id {
-        "anthropic" => vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High"), opt("deep", "Deep")],
+        "anthropic" => vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High"), opt("xhigh", "Extra High"), opt("max", "Max")],
         "ollama" => vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High")],
         _ => vec![opt("default", "Default")],
     }
@@ -717,13 +724,14 @@ mod tests_effort_catalog {
         assert_eq!(labels(&effort_options_for("openai", "gpt-4o")), vec!["Default"]);
         assert_eq!(labels(&effort_options_for("google", "gemini-3-flash")), vec!["Low", "High"]);
         assert_eq!(labels(&effort_options_for("google", "gemini-2.5-pro")), vec!["Low", "Medium", "High"]);
-        assert_eq!(effort_options_for("anthropic", "claude-sonnet-4-5").len(), 4);
+        assert_eq!(effort_options_for("anthropic", "claude-sonnet-4-5").len(), 5);
         assert_eq!(labels(&effort_options_for("custom", "some-model")), vec!["Default"]);
         assert_eq!(effort_from_str("xhigh").openai_effort, "xhigh");
         assert_eq!(effort_from_str("default").tier, "default");
         // Model-family vocabulary wins over the transport provider id.
         assert_eq!(labels(&effort_options_for("custom", "openai/gpt-5")), vec!["Low", "Medium", "High", "Extra High"]);
-        assert_eq!(labels(&effort_options_for("openrouter", "anthropic/claude-sonnet-4.5")), vec!["Low", "Medium", "High", "Deep"]);
+        assert_eq!(labels(&effort_options_for("openrouter", "anthropic/claude-sonnet-4.5")), vec!["Low", "Medium", "High", "Extra High", "Max"]);
+        assert_eq!(labels(&effort_options_for("custom", "qwen/qwen3.5-35b-a3b")), vec!["Low", "Medium", "High", "Extra High"]);
         assert_eq!(labels(&effort_options_for("lmstudio", "qwen2.5-7b")), vec!["Default"]);
     }
 }

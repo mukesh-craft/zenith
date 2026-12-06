@@ -219,12 +219,53 @@ async fn fetch_models_raw(base_url: &str, api_key: &str) -> Result<Vec<Value>, S
 /// Effort levels for one model object from its provider-supplied metadata
 /// when present (OpenRouter supported_parameters, capability arrays), else
 /// the model-family catalog fallback in llm::effort_options_for.
+fn effort_label(id: &str) -> String {
+    match id {
+        "low" => "Low".to_string(),
+        "medium" => "Medium".to_string(),
+        "high" => "High".to_string(),
+        "xhigh" => "Extra High".to_string(),
+        "max" => "Max".to_string(),
+        "none" => "None".to_string(),
+        other => {
+            let mut c = other.chars();
+            match c.next() {
+                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                None => other.to_string(),
+            }
+        }
+    }
+}
+
+fn effort_rank(id: &str) -> usize {
+    match id {
+        "none" => 0,
+        "low" => 1,
+        "medium" => 2,
+        "high" => 3,
+        "xhigh" => 4,
+        "max" => 5,
+        _ => 6,
+    }
+}
+
 fn efforts_for_model_obj(provider: &str, obj: &Value) -> Vec<Value> {
     let opt = |id: &str, label: &str| json!({"id": id, "label": label});
+    // Provider-advertised effort ladder, verbatim (e.g. OpenRouter
+    // reasoning.supported_efforts): same names the provider shows,
+    // presented ascending low -> max regardless of payload order.
+    if let Some(efforts) = obj.get("reasoning").and_then(|r| r.get("supported_efforts")).and_then(|v| v.as_array()) {
+        if !efforts.is_empty() {
+            let mut ids: Vec<String> = efforts.iter().filter_map(|e| e.as_str().map(|s| s.to_lowercase())).collect();
+            ids.sort_by_key(|id| effort_rank(id));
+            ids.dedup();
+            return ids.iter().map(|id| opt(id, &effort_label(id))).collect();
+        }
+    }
     if let Some(params) = obj.get("supported_parameters").and_then(|v| v.as_array()) {
         let has_reasoning = params.iter().any(|p| p.as_str() == Some("reasoning"));
         return if has_reasoning {
-            vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High")]
+            vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High"), opt("xhigh", "Extra High")]
         } else {
             vec![opt("default", "Default")]
         };
@@ -236,7 +277,6 @@ fn efforts_for_model_obj(provider: &str, obj: &Value) -> Vec<Value> {
     let id = obj.get("id").and_then(|v| v.as_str()).unwrap_or("");
     crate::llm::effort_options_for(provider, id)
 }
-
 pub(crate) fn efforts_for_ollama_caps(caps: &[String]) -> Vec<Value> {
     let opt = |id: &str, label: &str| json!({"id": id, "label": label});
     if caps.iter().any(|c| c == "thinking") {
@@ -1377,15 +1417,18 @@ mod tests_efforts {
     fn provider_supplied_parameters_drive_efforts() {
         // OpenRouter-style: supported_parameters carries the truth.
         let with_reasoning = json!({"id": "openai/gpt-5", "supported_parameters": ["tools", "reasoning"]});
-        assert_eq!(labels(&efforts_for_model_obj("openrouter", &with_reasoning)), vec!["Low", "Medium", "High"]);
+        assert_eq!(labels(&efforts_for_model_obj("openrouter", &with_reasoning)), vec!["Low", "Medium", "High", "Extra High"]);
         let without = json!({"id": "openai/gpt-5", "supported_parameters": ["tools"]});
         assert_eq!(labels(&efforts_for_model_obj("openrouter", &without)), vec!["Default"]);
+        // Verbatim provider ladder (descending in payload) -> ascending UI order.
+        let fable = json!({"id": "anthropic/claude-fable-5.2", "reasoning": {"supported_efforts": ["max", "xhigh", "high", "medium", "low"]}});
+        assert_eq!(labels(&efforts_for_model_obj("openrouter", &fable)), vec!["Low", "Medium", "High", "Extra High", "Max"]);
         // Capability arrays (gateways that expose them) behave the same.
         let caps = json!({"id": "some-model", "capabilities": ["completion", "thinking"]});
         assert_eq!(labels(&efforts_for_model_obj("custom", &caps)), vec!["Low", "Medium", "High"]);
         // No provider signal at all: catalog fallback by model family.
         let plain = json!({"id": "anthropic/claude-sonnet-4.5"});
-        assert_eq!(efforts_for_model_obj("openrouter", &plain).len(), 4);
+        assert_eq!(efforts_for_model_obj("openrouter", &plain).len(), 5);
     }
 
     #[test]

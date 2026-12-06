@@ -672,3 +672,19 @@ back to the live Ollama probe / model-family catalog only when a model
 was never enriched. So when a provider's list says a model has two
 efforts, the slider shows exactly those two - with the provider's own
 names where it supplies them (e.g. Tinsel's single Max).
+
+## Provider-verbatim effort ladders (2026-12-06)
+
+Ground truth checked against OpenRouter's live model metadata:
+anthropic/claude-fable-5.2 carries reasoning.supported_efforts
+[max, xhigh, high, medium, low] with default high. The enrichment now
+parses that field verbatim (ascending low->max in the UI, provider's
+own names via effort_label: xhigh -> Extra High, max -> Max).
+Anthropic's ladder is therefore Low/Medium/High/Extra High/Max -
+there is no "Deep" in Anthropic's vocabulary; the old Deep tier was
+removed from the anthropic/claude catalogs (the internal deep id
+remains for Tinsel Max mapping). Qwen thinking models on gateway
+transports gain Extra High; native Ollama/LM Studio transports keep
+their own ladders (probe/Default) since their APIs have no xhigh.
+TopBar loses the duplicate Search field and New Chat button (both
+already in the sidebar); browser toggle + Local-only pill remain.
