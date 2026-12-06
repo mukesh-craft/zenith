@@ -292,6 +292,10 @@ pub(crate) mod test_support {
     /// Minimal HTTP/1.1 mock server for integration tests: handler maps
     /// (path, body) -> JSON response string. Returns (port, captured bodies).
     pub(crate) fn start_mock<F: Fn(&str, &str) -> String + Send + 'static>(handler: F) -> (usize, Arc<Mutex<Vec<String>>>) {
+        start_mock_typed(move |path, body| ("application/json".to_string(), handler(path, body)))
+    }
+
+    pub(crate) fn start_mock_typed<F: Fn(&str, &str) -> (String, String) + Send + 'static>(handler: F) -> (usize, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -326,8 +330,8 @@ pub(crate) mod test_support {
                 let path = first_line.split_whitespace().nth(1).unwrap_or("/").to_string();
                 let body = text.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
                 bodies2.lock().unwrap().push(body.clone());
-                let json = handler(&path, &body);
-                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", json.len(), json);
+                let (content_type, json) = handler(&path, &body);
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", content_type, json.len(), json);
                 let _ = stream.write_all(resp.as_bytes());
             }
         });

@@ -428,3 +428,28 @@ with mock payloads - no live provider needed:
   each evolve run rather than only tested.
 - cargo test: 19 passing (memory, harness unit+e2e, broker unit+e2e,
   backtest trigger/skip/bounds/regimes/AST, effort tiers, mock wire).
+
+## Rig local-provider e2e + spec execution in evolve scoring (2026-12-06)
+
+- No real Ollama/LM Studio is installed on the dev Mac (checked:
+  which ollama empty, ports 11434/1234 closed), so the faithful
+  equivalent is used: a mock server speaking the OpenAI-compatible
+  shape real Ollama serves at :11434/v1, driven through the production
+  Rig path (build_model -> AgentBuilder -> prompt with the recalled
+  skill preamble injected), asserting the skill text reaches the wire
+  and the completed reply contains the computed figure. A finding from
+  testing: Rig 0.47's OpenAI streaming handler does not surface delta
+  text events for this mock's SSE shape (first chunk is consumed as
+  completion-call metadata), so the test uses Rig's non-streaming
+  completion; production chat already falls back to the direct cascade
+  on an empty agent reply, which covers this path.
+- backtest_math.py is now executed inside evolve scoring (not just
+  validated): spec_execution runs volatility_scale / slippage_bps /
+  position_size via python3 on the actual series, and the resulting
+  slippage friction (bps/100) is subtracted from both baseline and
+  candidate scores before threshold comparison; volScale,
+  slippageBps and positionSizeShares are reported in result.spec.
+  evolve_on_points (wrapper) keeps the unadjusted behavior for tests;
+  the command always passes live spec execution when python3 exists.
+- cargo test: 22 passing (incl. mock wire gating, Rig local roundtrip,
+  spec execution, regime evaluation, bounds filtering).

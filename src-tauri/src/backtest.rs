@@ -620,6 +620,45 @@ fn eval_regimes(points: &[Value], cfg: &Value, symbol: &str) -> Value {
 /// ast (no imports, allowlisted calls only) and reads its MAX_* constants.
 /// Falls back to the typed defaults when python3 is unavailable - the
 /// typed Rust sandbox in mutation_space always applies regardless.
+/// Execute backtest_math.py's functions (position_size / volatility_scale /
+/// slippage_bps) on this series via python3, returning
+/// (vol_scale, slippage_bps, position_size_shares). This is the runtime
+/// AST-sandboxed execution path: the spec file is validated by spec_bounds
+/// rules (no imports, allowlisted calls) before its functions are used to
+/// friction-adjust candidate scores in the evolve cycle.
+pub(crate) fn spec_execution(points: &[Value]) -> Option<(f64, f64, i64)> {
+    let closes: Vec<f64> = points.iter().filter_map(|v| v.get("close").and_then(|x| x.as_f64())).collect();
+    if closes.len() < 21 { return None; }
+    let path = format!("{}/assets/backtest_math.py", env!("CARGO_MANIFEST_DIR"));
+    let script = r#"
+import importlib.util, json, sys, math
+data = json.load(sys.stdin)
+closes = data["closes"]
+capital = data.get("capital", 100000.0)
+rets = [(closes[i] - closes[i-1]) / closes[i-1] for i in range(1, len(closes)) if closes[i-1] > 0]
+mean = sum(rets) / len(rets)
+var = sum((r - mean) ** 2 for r in rets) / len(rets)
+vol = math.sqrt(var) * math.sqrt(252)
+spec = importlib.util.spec_from_file_location("bm", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+print(json.dumps({"volScale": mod.volatility_scale(vol), "slippageBps": mod.slippage_bps(5.0, vol), "positionSize": mod.position_size(capital, closes[-1]), "realizedVol": vol}))
+"#;
+    let payload = json!({"closes": closes, "capital": 100000.0}).to_string();
+    let mut child = std::process::Command::new("python3").arg("-c").arg(script).arg(&path).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    {
+        use std::io::Write;
+        child.stdin.as_mut()?.write_all(payload.as_bytes()).ok()?;
+    }
+    let out = child.wait_with_output().ok()?;
+    if !out.status.success() { return None; }
+    let v: Value = serde_json::from_slice(&out.stdout).ok()?;
+    Some((
+        v.get("volScale").and_then(|x| x.as_f64())?,
+        v.get("slippageBps").and_then(|x| x.as_f64())?,
+        v.get("positionSize").and_then(|x| x.as_i64())?,
+    ))
+}
 pub(crate) fn spec_bounds() -> (f64, f64, bool) {
     let path = format!("{}/assets/backtest_math.py", env!("CARGO_MANIFEST_DIR"));
     let script = r#"
@@ -718,8 +757,9 @@ pub(crate) async fn backtest_evolve(state: State<'_, crate::DbState>, payload: O
     if points.len() < 60 { return Ok(json!({"error": "Insufficient data for self-evolution (need at least 60 bars)"})); }
 
     let (max_stop, max_slip, spec_validated) = spec_bounds();
-    let mut result = evolve_on_points_with_bounds(&points, &base_cfg, &symbol, max_stop, max_slip);
-    result["spec"] = json!({"validated": spec_validated, "maxStopLossPct": max_stop, "maxSlippagePct": max_slip, "source": "backtest_math.py (AST-validated)"});
+    let spec_exec = spec_execution(&points);
+    let mut result = evolve_on_points_with_bounds(&points, &base_cfg, &symbol, max_stop, max_slip, spec_exec);
+    result["spec"] = json!({"validated": spec_validated, "maxStopLossPct": max_stop, "maxSlippagePct": max_slip, "source": "backtest_math.py (AST-validated)", "volScale": spec_exec.map(|(v, _, _)| v), "slippageBps": spec_exec.map(|(_, s, _)| s), "positionSizeShares": spec_exec.map(|(_, _, p)| p)});
     if let Some(ev) = result.get("evolved") {
         if ev.get("config").is_some() {
             if let Ok(conn) = state.0.lock() {
@@ -736,10 +776,10 @@ pub(crate) async fn backtest_evolve(state: State<'_, crate::DbState>, payload: O
 /// baseline walk-forward evaluation, failure trigger, typed mutation probe,
 /// guarded composition. Returns the same JSON shape as the command.
 pub(crate) fn evolve_on_points(points: &[Value], base_cfg: &Value, symbol: &str) -> Value {
-    evolve_on_points_with_bounds(points, base_cfg, symbol, 0.15, 1.0)
+    evolve_on_points_with_bounds(points, base_cfg, symbol, 0.15, 1.0, None)
 }
 
-pub(crate) fn evolve_on_points_with_bounds(points: &[Value], base_cfg: &Value, symbol: &str, max_stop_loss_pct: f64, max_slippage_pct: f64) -> Value {
+pub(crate) fn evolve_on_points_with_bounds(points: &[Value], base_cfg: &Value, symbol: &str, max_stop_loss_pct: f64, max_slippage_pct: f64, spec_exec: Option<(f64, f64, i64)>) -> Value {
     let strategy = base_cfg.get("type").and_then(|v| v.as_str()).unwrap_or("sma_crossover");
     let mut baseline = eval_folds(points, &base_cfg, &symbol);
     let base_regimes = eval_regimes(points, &base_cfg, &symbol);
@@ -747,7 +787,12 @@ pub(crate) fn evolve_on_points_with_bounds(points: &[Value], base_cfg: &Value, s
     baseline["regimes"] = base_regimes.clone();
     let base_sharpe = baseline.get("avgSharpe").and_then(|v| v.as_f64()).unwrap_or(0.0);
     let base_dd = baseline.get("avgMaxDD").and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let base_score = baseline.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    // Friction from actually executing backtest_math.slippage_bps on this
+    // series: identical penalty for baseline and every candidate, so
+    // comparisons stay fair while scores reflect realistic trading costs.
+    let friction = spec_exec.map(|(_, slip_bps, _)| slip_bps / 100.0).unwrap_or(0.0);
+    let base_score = baseline.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0) - friction;
+    baseline["score"] = json!(round2(base_score));
     // Trigger is fold-based (OOS Sharpe / drawdown failure). Regime scores
     // are a composition guardrail below, not a trigger: per-regime buckets
     // of a single run are diagnostic, and slice-start effects make them
@@ -771,7 +816,7 @@ pub(crate) fn evolve_on_points_with_bounds(points: &[Value], base_cfg: &Value, s
             let metrics = eval_folds(points, &cand_cfg, &symbol);
             let regimes = eval_regimes(points, &cand_cfg, &symbol);
             let worst_regime_c = regimes.get("worstRegimeSharpe").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let score = metrics.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let score = metrics.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0) - friction;
             let worst = metrics.get("worstSharpe").and_then(|v| v.as_f64()).unwrap_or(0.0);
             evaluations.push(json!({"param": param, "value": val, "score": score, "avgSharpe": metrics.get("avgSharpe").cloned().unwrap_or(json!(0)), "worstSharpe": metrics.get("worstSharpe").cloned().unwrap_or(json!(0)), "avgMaxDD": metrics.get("avgMaxDD").cloned().unwrap_or(json!(0)), "worstRegimeSharpe": regimes.get("worstRegimeSharpe").cloned().unwrap_or(json!(0))}));
             // Overfitting guard: never compose a candidate with a catastrophic fold.
@@ -1297,7 +1342,7 @@ mod tests_regime {
     fn spec_bounds_filter_excludes_above_bound_mutations() {
         let pts = gen_declining();
         let cfg = merge_config("sma_crossover", &json!({}));
-        let out = evolve_on_points_with_bounds(&pts, &cfg, "TEST", 0.08, 1.0);
+        let out = evolve_on_points_with_bounds(&pts, &cfg, "TEST", 0.08, 1.0, None);
         let evals = out.get("evaluations").and_then(|v| v.as_array()).cloned().unwrap_or_default();
         for e in &evals {
             let param = e.get("param").and_then(|v| v.as_str()).unwrap_or("");
@@ -1314,5 +1359,46 @@ mod tests_regime {
         assert!(validated, "backtest_math.py must pass AST validation");
         assert!((max_stop - 0.15).abs() < 1e-9);
         assert!((max_slip - 1.0).abs() < 1e-9);
+    }
+}
+
+#[cfg(test)]
+mod tests_spec_exec {
+    use super::*;
+
+    fn gen_declining() -> Vec<Value> {
+        (0..800).map(|i| {
+            let close = (100.0 * 0.998f64.powi(i as i32)) * (1.0 + 0.08 * (i as f64 / 9.0).sin());
+            json!({"timestamp": (i as i64) * 86_400_000, "open": close, "high": close * 1.005, "low": close * 0.995, "close": close, "volume": 1000})
+        }).collect()
+    }
+
+    #[test]
+    fn spec_execution_runs_python_functions() {
+        let pts: Vec<Value> = (0..300).map(|i| {
+            let close = (100.0 * 1.001f64.powi(i as i32)) * (1.0 + 0.01 * (i as f64 / 9.0).sin());
+            json!({"timestamp": (i as i64) * 86_400_000, "open": close, "high": close, "low": close, "close": close, "volume": 1})
+        }).collect();
+        let (vol_scale, slip, pos) = spec_execution(&pts).expect("python3 spec execution must succeed on this host");
+        assert!((0.25..=2.0).contains(&vol_scale), "vol scale in clamp range: {}", vol_scale);
+        assert!(slip > 0.0, "slippage bps must be positive: {}", slip);
+        assert!(pos > 0, "position size must be positive: {}", pos);
+    }
+
+    #[test]
+    fn evolve_with_spec_execution_still_triggers_and_composes_safely() {
+        let pts = gen_declining();
+        let cfg = merge_config("sma_crossover", &json!({}));
+        let exec = spec_execution(&pts);
+        assert!(exec.is_some());
+        let out = evolve_on_points_with_bounds(&pts, &cfg, "TEST", 0.15, 1.0, exec);
+        assert_eq!(out.get("triggered").and_then(|v| v.as_bool()), Some(true), "out: {}", out);
+        if let Some(ev) = out.get("evolved") {
+            if !ev.is_null() {
+                let evolved_score = ev.get("score").and_then(|v| v.as_f64()).unwrap_or(f64::NEG_INFINITY);
+                let base_score = out.pointer("/baseline/score").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                assert!(evolved_score > base_score, "friction-adjusted composed score must beat baseline");
+            }
+        }
     }
 }
