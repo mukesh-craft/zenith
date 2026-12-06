@@ -259,11 +259,27 @@ pub(crate) fn effort_options_for(provider_id: &str, model: &str) -> Vec<Value> {
         _ => vec![opt("default", "Default")],
     }
 }
+/// Effort levels captured from the provider at model-fetch time
+/// (model_efforts table), if this provider/model was ever enriched.
+pub(crate) fn stored_efforts(conn: &Connection, provider: &str, model: &str) -> Option<Vec<Value>> {
+    conn.query_row(
+        "SELECT efforts FROM model_efforts WHERE provider_id = ?1 AND model_id = ?2",
+        rusqlite::params![provider, model],
+        |r| r.get::<_, String>(0),
+    ).optional().ok().flatten()
+        .and_then(|j| serde_json::from_str::<Value>(&j).ok())
+        .and_then(|v| v.as_array().cloned())
+}
 #[tauri::command]
 pub(crate) async fn effort_options(state: State<'_, crate::DbState>) -> Result<Value, String> {
     let (pid, mdl, base) = {
         let conn = state.0.lock().map_err(|e| e.to_string())?;
         let r = resolve_provider(&conn, None, None);
+        // Provider-supplied efforts captured at model-fetch time win over
+        // the catalog: they came from the provider's own model list.
+        if let Some(options) = stored_efforts(&conn, &r.0, &r.1) {
+            return Ok(json!({"provider": r.0, "model": r.1, "options": options}));
+        }
         (r.0, r.1, r.2)
     };
     if pid == "ollama" && !mdl.to_lowercase().contains("tinsel") {
@@ -274,9 +290,8 @@ pub(crate) async fn effort_options(state: State<'_, crate::DbState>) -> Result<V
                 if resp.status().is_success() {
                     if let Ok(v) = resp.json::<Value>().await {
                         let caps: Vec<String> = v.get("capabilities").and_then(|c| c.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
-                        if !caps.iter().any(|c| c == "thinking") {
-                            return Ok(json!({"provider": pid, "model": mdl, "options": [json!({"id": "default", "label": "Default"})]}));
-                        }
+                        let options = crate::efforts_for_ollama_caps(&caps);
+                        return Ok(json!({"provider": pid, "model": mdl, "options": options}));
                     }
                 }
             }
@@ -710,5 +725,28 @@ mod tests_effort_catalog {
         assert_eq!(labels(&effort_options_for("custom", "openai/gpt-5")), vec!["Low", "Medium", "High", "Extra High"]);
         assert_eq!(labels(&effort_options_for("openrouter", "anthropic/claude-sonnet-4.5")), vec!["Low", "Medium", "High", "Deep"]);
         assert_eq!(labels(&effort_options_for("lmstudio", "qwen2.5-7b")), vec!["Default"]);
+    }
+}
+
+#[cfg(test)]
+mod tests_model_efforts {
+    use super::*;
+
+    #[test]
+    fn stored_efforts_from_provider_fetch_win_over_catalog() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::init_db(&conn).unwrap();
+        // Nothing stored yet.
+        assert!(stored_efforts(&conn, "custom", "foo-model").is_none());
+        let stored = vec![json!({"id": "deep", "label": "Max"})];
+        conn.execute(
+            "INSERT INTO model_efforts (provider_id, model_id, efforts) VALUES ('custom', 'foo-model', ?1)",
+            rusqlite::params![json!(stored).to_string()],
+        ).unwrap();
+        let got = stored_efforts(&conn, "custom", "foo-model").expect("stored efforts");
+        assert_eq!(got[0].get("label").and_then(|v| v.as_str()), Some("Max"));
+        // Unknown model/provider pairs stay empty.
+        assert!(stored_efforts(&conn, "custom", "other-model").is_none());
+        assert!(stored_efforts(&conn, "openai", "foo-model").is_none());
     }
 }

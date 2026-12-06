@@ -198,7 +198,10 @@ fn clear_attempts(username: &str) {
     login_attempts().lock().unwrap().remove(&username.to_lowercase());
 }
 
-async fn fetch_model_ids(base_url: &str, api_key: &str) -> Result<Vec<String>, String> {
+/// Raw model objects from an OpenAI-compatible /models response (kept whole
+/// so provider-supplied metadata like OpenRouter supported_parameters can
+/// be read alongside the ids).
+async fn fetch_models_raw(base_url: &str, api_key: &str) -> Result<Vec<Value>, String> {
     let base = base_url.trim_end_matches('/');
     if base.is_empty() { return Err("Missing base URL".to_string()); }
     let client = reqwest::Client::builder()
@@ -210,18 +213,77 @@ async fn fetch_model_ids(base_url: &str, api_key: &str) -> Result<Vec<String>, S
     let resp = req.send().await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() { return Err(format!("HTTP {}", resp.status().as_u16())); }
     let body: Value = resp.json().await.map_err(|e| e.to_string())?;
-    let items = body.get("data").or_else(|| body.get("models")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    Ok(body.get("data").or_else(|| body.get("models")).and_then(|v| v.as_array()).cloned().unwrap_or_default())
+}
+
+/// Effort levels for one model object from its provider-supplied metadata
+/// when present (OpenRouter supported_parameters, capability arrays), else
+/// the model-family catalog fallback in llm::effort_options_for.
+fn efforts_for_model_obj(provider: &str, obj: &Value) -> Vec<Value> {
+    let opt = |id: &str, label: &str| json!({"id": id, "label": label});
+    if let Some(params) = obj.get("supported_parameters").and_then(|v| v.as_array()) {
+        let has_reasoning = params.iter().any(|p| p.as_str() == Some("reasoning"));
+        return if has_reasoning {
+            vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High")]
+        } else {
+            vec![opt("default", "Default")]
+        };
+    }
+    if let Some(caps) = obj.get("capabilities").and_then(|v| v.as_array()) {
+        let cap_strs: Vec<String> = caps.iter().filter_map(|c| c.as_str().map(|s| s.to_string())).collect();
+        return efforts_for_ollama_caps(&cap_strs);
+    }
+    let id = obj.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    crate::llm::effort_options_for(provider, id)
+}
+
+pub(crate) fn efforts_for_ollama_caps(caps: &[String]) -> Vec<Value> {
+    let opt = |id: &str, label: &str| json!({"id": id, "label": label});
+    if caps.iter().any(|c| c == "thinking") {
+        vec![opt("low", "Low"), opt("medium", "Medium"), opt("high", "High")]
+    } else {
+        vec![opt("default", "Default")]
+    }
+}
+
+/// Probe Ollama /api/show per model for thinking capability (capped count).
+async fn ollama_model_efforts(base_url: &str, ids: &[String]) -> Vec<(String, Vec<Value>)> {
+    let native = base_url.trim_end_matches('/').trim_end_matches("/v1");
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(1500)).build();
+    let Ok(client) = client else { return Vec::new() };
+    let mut out: Vec<(String, Vec<Value>)> = Vec::new();
+    for id in ids.iter().take(25) {
+        let mut efforts = vec![json!({"id": "default", "label": "Default"})];
+        if let Ok(resp) = client.post(format!("{}/api/show", native)).json(&json!({"name": id})).send().await {
+            if resp.status().is_success() {
+                if let Ok(v) = resp.json::<Value>().await {
+                    let caps: Vec<String> = v.get("capabilities").and_then(|c| c.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+                    efforts = efforts_for_ollama_caps(&caps);
+                }
+            }
+        }
+        out.push((id.clone(), efforts));
+    }
+    out
+}
+
+fn persist_model_efforts(conn: &Connection, provider: &str, list: &[(String, Vec<Value>)]) {
+    for (model_id, efforts) in list {
+        let _ = conn.execute(
+            "INSERT INTO model_efforts (provider_id, model_id, efforts) VALUES (?1, ?2, ?3) ON CONFLICT(provider_id, model_id) DO UPDATE SET efforts = excluded.efforts",
+            params![provider, model_id, json!(efforts).to_string()],
+        );
+    }
+}
+async fn fetch_model_ids(base_url: &str, api_key: &str) -> Result<Vec<String>, String> {
+    let items = fetch_models_raw(base_url, api_key).await?;
     let mut ids = Vec::new();
     for item in items {
-        if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
-            ids.push(id.to_string());
-        } else if let Some(s) = item.as_str() {
-            ids.push(s.to_string());
-        }
+        if let Some(id) = item.get("id").and_then(|v| v.as_str()) { ids.push(id.to_string()); }
+        else if let Some(s) = item.as_str() { ids.push(s.to_string()); }
     }
     Ok(ids)
 }
-
 async fn anthropic_model_ids(base_url: &str, api_key: &str) -> Result<Vec<String>, String> {
     let base = base_url.trim_end_matches('/');
     if base.is_empty() {
@@ -427,6 +489,10 @@ fn init_db(conn: &Connection) -> Result<(), String> {
             current_score REAL NOT NULL DEFAULT 0, candidate_score REAL NOT NULL DEFAULT 0,
             probes INTEGER NOT NULL DEFAULT 0, composed INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS model_efforts (
+            provider_id TEXT NOT NULL, model_id TEXT NOT NULL, efforts TEXT NOT NULL DEFAULT '[]',
+            PRIMARY KEY (provider_id, model_id)
         );
         CREATE TABLE IF NOT EXISTS agents (
             id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
@@ -913,10 +979,12 @@ async fn settings_get_models(state: tauri::State<'_, DbState>, payload: Option<V
         };
         let ids = anthropic_model_ids(&base, &api_key).await.unwrap_or_default();
         if !ids.is_empty() {
+            let efforts_map: Vec<(String, Vec<Value>)> = ids.iter().map(|id| (id.clone(), efforts_for_model_obj(&provider, &json!({"id": id})))).collect();
             let conn = state.0.lock().map_err(|e| e.to_string())?;
             let _ = conn.execute("UPDATE providers SET models = ?1 WHERE id = ?2", params![json!(ids).to_string(), provider]);
+            persist_model_efforts(&conn, &provider, &efforts_map);
         }
-        return Ok(json!(ids.iter().map(|id| json!({"id": id, "name": id, "description": ""})).collect::<Vec<_>>()));
+        return Ok(json!(ids.iter().map(|id| json!({"id": id, "name": id, "description": "", "efforts": efforts_for_model_obj(&provider, &json!({"id": id}))})).collect::<Vec<_>>()));
     }
     let (base, api_key) = {
         let conn = state.0.lock().map_err(|e| e.to_string())?;
@@ -925,14 +993,38 @@ async fn settings_get_models(state: tauri::State<'_, DbState>, payload: Option<V
         let api_key = keychain_get(&provider, user_id.as_deref()).unwrap_or_default();
         (base, api_key)
     };
-    let ids = fetch_model_ids(&base, &api_key).await.unwrap_or_default();
+    let raw_items = fetch_models_raw(&base, &api_key).await.unwrap_or_default();
+    let mut ids: Vec<String> = Vec::new();
+    let mut efforts_map: Vec<(String, Vec<Value>)> = Vec::new();
+    if provider == "ollama" {
+        for item in &raw_items {
+            if let Some(id) = item.get("id").and_then(|v| v.as_str()) { ids.push(id.to_string()); }
+            else if let Some(s) = item.as_str() { ids.push(s.to_string()); }
+        }
+        if !ids.is_empty() { efforts_map = ollama_model_efforts(&base, &ids).await; }
+    } else {
+        for item in &raw_items {
+            if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                ids.push(id.to_string());
+                efforts_map.push((id.to_string(), efforts_for_model_obj(&provider, item)));
+            } else if let Some(s) = item.as_str() {
+                ids.push(s.to_string());
+                efforts_map.push((s.to_string(), efforts_for_model_obj(&provider, &json!({"id": s}))));
+            }
+        }
+    }
     if !ids.is_empty() {
         // Persist the key's actually-available models so the provider's
-        // dropdown (and model fallback resolution) reflects reality.
+        // dropdown (and model fallback resolution) reflects reality, plus
+        // each model's provider-supplied effort levels alongside them.
         let conn = state.0.lock().map_err(|e| e.to_string())?;
         let _ = conn.execute("UPDATE providers SET models = ?1 WHERE id = ?2", params![json!(ids).to_string(), provider]);
+        persist_model_efforts(&conn, &provider, &efforts_map);
     }
-    Ok(json!(ids.iter().map(|id| json!({"id": id, "name": id, "description": ""})).collect::<Vec<_>>()))
+    Ok(json!(ids.iter().map(|id| {
+        let eff = efforts_map.iter().find(|(k, _)| k == id).map(|(_, v)| v.clone()).unwrap_or_else(|| vec![json!({"id": "default", "label": "Default"})]);
+        json!({"id": id, "name": id, "description": "", "efforts": eff})
+    }).collect::<Vec<_>>()))
 }
 
 #[tauri::command]
@@ -1270,4 +1362,36 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Zenith Finance (Tauri)");
+}
+
+#[cfg(test)]
+mod tests_efforts {
+    use super::*;
+    use serde_json::json;
+
+    fn labels(opts: &[Value]) -> Vec<String> {
+        opts.iter().filter_map(|o| o.get("label").and_then(|v| v.as_str()).map(|s| s.to_string())).collect()
+    }
+
+    #[test]
+    fn provider_supplied_parameters_drive_efforts() {
+        // OpenRouter-style: supported_parameters carries the truth.
+        let with_reasoning = json!({"id": "openai/gpt-5", "supported_parameters": ["tools", "reasoning"]});
+        assert_eq!(labels(&efforts_for_model_obj("openrouter", &with_reasoning)), vec!["Low", "Medium", "High"]);
+        let without = json!({"id": "openai/gpt-5", "supported_parameters": ["tools"]});
+        assert_eq!(labels(&efforts_for_model_obj("openrouter", &without)), vec!["Default"]);
+        // Capability arrays (gateways that expose them) behave the same.
+        let caps = json!({"id": "some-model", "capabilities": ["completion", "thinking"]});
+        assert_eq!(labels(&efforts_for_model_obj("custom", &caps)), vec!["Low", "Medium", "High"]);
+        // No provider signal at all: catalog fallback by model family.
+        let plain = json!({"id": "anthropic/claude-sonnet-4.5"});
+        assert_eq!(efforts_for_model_obj("openrouter", &plain).len(), 4);
+    }
+
+    #[test]
+    fn ollama_caps_map_to_efforts() {
+        assert_eq!(labels(&efforts_for_ollama_caps(&["completion".to_string(), "thinking".to_string()])), vec!["Low", "Medium", "High"]);
+        assert_eq!(labels(&efforts_for_ollama_caps(&["completion".to_string()])), vec!["Default"]);
+        assert_eq!(labels(&efforts_for_ollama_caps(&[])), vec!["Default"]);
+    }
 }

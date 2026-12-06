@@ -653,3 +653,22 @@ effort pill (tier name only, psychology icon) -> spacer -> send.
   and a follow-up offer. Tool-side search budget raised 5 -> 8 with
   Jaccard dedupe retained, so thorough research is not starved while
   duplicate-query spam stays blocked.
+
+## Provider-supplied effort levels at model-fetch time (2026-12-06)
+
+Effort levels are no longer a preset catalog the UI imposes: when the
+app fetches a provider's model list (settings_get_models), each model's
+efforts are derived from the provider's own response payload and
+persisted in the model_efforts table (provider_id, model_id):
+- OpenRouter/gateways exposing supported_parameters: reasoning ->
+  Low/Medium/High, absence -> single Default.
+- Capability arrays (thinking) -> Low/Medium/High, else Default.
+- Ollama: per-model /api/show capability probe at fetch time
+  (thinking -> Low/Medium/High, else Default), capped at 25 probes.
+- Anthropic list: catalog by model family (no provider signal exists).
+The returned model objects also carry an "efforts" field, and the
+effort_options command reads stored provider efforts first, falling
+back to the live Ollama probe / model-family catalog only when a model
+was never enriched. So when a provider's list says a model has two
+efforts, the slider shows exactly those two - with the provider's own
+names where it supplies them (e.g. Tinsel's single Max).
