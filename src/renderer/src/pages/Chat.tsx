@@ -43,6 +43,18 @@ function sessionWhen(d: Date): string {
   return d.toLocaleDateString([], { month: 'short', day: 'numeric' })
 }
 
+const SLASH_COMMANDS = [
+  { id: 'provider', label: '/provider', description: 'Switch provider & model' },
+  { id: 'model', label: '/model', description: 'Choose model for current provider' },
+  { id: 'new', label: '/new', description: 'Start a new chat' },
+  { id: 'clear', label: '/clear', description: 'Clear this conversation' },
+  { id: 'export', label: '/export', description: 'Export this chat as a JSON file' },
+  { id: 'copy', label: '/copy', description: 'Copy the last answer' },
+  { id: 'stop', label: '/stop', description: 'Stop the current answer' },
+  { id: 'browser', label: '/browser', description: 'Show or hide the AI browser window' },
+  { id: 'attach', label: '/attach', description: 'Attach a CSV, JSON or text file' },
+]
+
 const TOOL_LABELS: Record<string, string> = {
   market_quote: 'Market quote',
   market_chart: 'Price history',
@@ -295,6 +307,7 @@ export default function Chat() {
   const [analysisMode, setAnalysisMode] = useState<'expert' | 'novice'>('expert')
   const [browserOpen, setBrowserOpen] = useState(false)
   const [showModelMenu, setShowModelMenu] = useState(false)
+  const [slashIndex, setSlashIndex] = useState(0)
   const [showProviderMenu, setShowProviderMenu] = useState(false)
   const [keyEntryProvider, setKeyEntryProvider] = useState<any>(null)
   const [keyInput, setKeyInput] = useState('')
@@ -426,14 +439,30 @@ export default function Chat() {
   }, [input, isStreaming, sendMessage, analysisMode])
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
+    if (slashOpen && e.key === 'Escape') {
+      e.preventDefault()
+      setInput('')
+      return
+    }
+    if (slashOpen && e.key === 'ArrowDown') {
+      e.preventDefault()
+      setSlashIndex(i => Math.min(i + 1, Math.max(0, filteredSlash.length - 1)))
+      return
+    }
+    if (slashOpen && e.key === 'ArrowUp') {
+      e.preventDefault()
+      setSlashIndex(i => Math.max(0, i - 1))
+      return
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
-      const cmd = input.trim().toLowerCase()
-      if (cmd === '/provider') { setShowProviderMenu(true); return }
-      if (cmd === '/model') { setInput(''); setShowModelMenu(true); return }
+      if (slashOpen && filteredSlash[slashIndex]) {
+        executeSlash(filteredSlash[slashIndex].id)
+        return
+      }
       handleSubmit()
     }
-  }, [handleSubmit])
+  }, [handleSubmit, slashIndex])
 
   const handleInput = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setInput(e.target.value)
@@ -465,8 +494,55 @@ export default function Chat() {
   const messages = useMemo(() => currentConversation?.messages || [], [currentConversation?.messages])
   const hasMessages = messages.length > 0
 
+  const toggleBrowser = useCallback(() => {
+    if (browserOpen) { window.api?.closeBrowser?.().catch(() => {}); setBrowserOpen(false) }
+    else { window.api?.openBrowser?.('https://duckduckgo.com/').catch(() => {}); setBrowserOpen(true) }
+  }, [browserOpen])
+
+  const exportConversation = useCallback(() => {
+    const conv = currentConversation
+    if (!conv) return
+    const payload = {
+      title: conv.title,
+      exportedAt: new Date().toISOString(),
+      messages: conv.messages.map((m: any) => ({ role: m.role, content: m.content, timestamp: m.timestamp })),
+    }
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'zenith-chat-export.json'
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }, [currentConversation])
+
+  const executeSlash = useCallback((id: string) => {
+    setInput('')
+    if (textareaRef.current) textareaRef.current.style.height = 'auto'
+    if (id === 'provider') setShowProviderMenu(true)
+    else if (id === 'model') setShowModelMenu(true)
+    else if (id === 'new' || id === 'clear') newSession()
+    else if (id === 'stop') cancelStreaming?.()
+    else if (id === 'browser') toggleBrowser()
+    else if (id === 'attach') handleFileUpload()
+    else if (id === 'export') exportConversation()
+    else if (id === 'copy') {
+      const last = [...messages].reverse().find(m => m.role === 'assistant')
+      if (last) navigator.clipboard?.writeText(last.content).catch(() => {})
+    }
+  }, [newSession, cancelStreaming, toggleBrowser, handleFileUpload, exportConversation, messages])
+
   const activeProvider = (customProviders || []).find((p: any) => p.id === selectedProviderId)
-  const slashOpen = input.startsWith('/') && !showProviderMenu && !keyEntryProvider && !showModelMenu
+  const slashQuery = input.startsWith('/') && !input.includes(' ') && !showProviderMenu && !keyEntryProvider && !showModelMenu ? input.slice(1).toLowerCase() : null
+  const slashOpen = slashQuery !== null
+  const filteredSlash = useMemo(() => {
+    if (slashQuery === null) return []
+    const all = SLASH_COMMANDS.map(c => c.id === 'model' ? { ...c, description: 'Choose model for ' + (activeProvider?.name || 'current provider') } : c)
+    if (!slashQuery) return all
+    return all.filter(c => c.id.startsWith(slashQuery) || c.label.includes(slashQuery))
+  }, [slashQuery, activeProvider])
+
+  useEffect(() => { setSlashIndex(0) }, [slashQuery])
   const modelLabel = selectedModel || activeProvider?.models?.[0] || selectedProviderId || 'Model'
 
   const phaseInfo = agentPhase ? (PHASE_LABELS[agentPhase] || PHASE_LABELS.thinking) : null
@@ -474,18 +550,19 @@ export default function Chat() {
   const composerForm = (
 <form onSubmit={handleSubmit} className="relative">
                 <div ref={providerMenuRef} className="contents">
-                  {slashOpen && (
-                    <div className="mac-menu-popover absolute bottom-full left-3 z-50 mb-2 w-80 py-1" role="menu" aria-label="Slash commands">
-                      <button onClick={() => setShowProviderMenu(true)} className="mac-menu-item">
-                        <span className="material-symbols-outlined text-[15px] text-accent" aria-hidden="true">swap_horiz</span>
-                        <span className="font-mono text-[12px]">/provider</span>
-                        <span className="text-[11px] text-ash">Switch provider &amp; model</span>
-                      </button>
-                      <button onClick={() => { setInput(''); setShowModelMenu(true) }} className="mac-menu-item">
-                        <span className="material-symbols-outlined text-[15px] text-accent" aria-hidden="true">smart_toy</span>
-                        <span className="font-mono text-[12px]">/model</span>
-                        <span className="text-[11px] text-ash">Choose model for {activeProvider?.name || 'current provider'}</span>
-                      </button>
+                  {slashOpen && filteredSlash.length > 0 && (
+                    <div className="mac-menu-popover absolute bottom-full left-0 right-0 z-50 mb-2 max-h-[340px] overflow-y-auto p-1.5" role="menu" aria-label="Commands">
+                      {filteredSlash.map((cmd, i) => (
+                        <button
+                          key={cmd.id}
+                          onMouseEnter={() => setSlashIndex(i)}
+                          onClick={() => executeSlash(cmd.id)}
+                          className={'flex w-full items-baseline gap-3 rounded-lg px-3 py-2 text-left transition-colors ' + (i === slashIndex ? 'bg-white/[0.08]' : 'hover:bg-white/[0.04]')}
+                        >
+                          <span className="shrink-0 font-mono text-[13px] text-ivory">{cmd.label}</span>
+                          <span className="min-w-0 flex-1 truncate text-[12px] text-ash font-body">{cmd.description}</span>
+                        </button>
+                      ))}
                     </div>
                   )}
                   {showProviderMenu && (
@@ -627,10 +704,7 @@ export default function Chat() {
                     </div>
                     <button
                       type="button"
-                      onClick={() => {
-                        if (browserOpen) { window.api?.closeBrowser?.().catch(() => {}); setBrowserOpen(false) }
-                        else { window.api?.openBrowser?.('https://duckduckgo.com/').catch(() => {}); setBrowserOpen(true) }
-                      }}
+                      onClick={toggleBrowser}
                       aria-pressed={browserOpen}
                       aria-label="Toggle browser window"
                       title="Browser window"
