@@ -304,11 +304,10 @@ async fn nasdaq_chart(symbol: &str, range: &str) -> Vec<Value> {
 }
 
 pub(crate) async fn get_chart(symbol: &str, range: &str, interval: &str) -> Vec<Value> {
-    let (eff_range, eff_interval) = match range {
-        "1d" => ("5d", "5m"),
-        "5d" => ("1mo", "15m"),
-        _ => (range, interval),
-    };
+    // No remapping: tabs/tools must get exactly the period they ask for
+    // (1d used to silently load 5d data and 5d a month of it, which also
+    // poisoned period-change calculations in the UI).
+    let (eff_range, eff_interval) = (range, interval);
     let url = format!("{}/v8/finance/chart/{}?interval={}&range={}", YAHOO_BASE, percent_encode(symbol), eff_interval, eff_range);
     let Ok(data) = fetch_json(&url).await else { return Vec::new() };
     let Some(result) = data.get("chart").and_then(|c| c.get("result")).and_then(|r| r.get(0)) else { return Vec::new() };

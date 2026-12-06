@@ -390,13 +390,17 @@ export default function MarketDashboard() {
   }, [enhancedData])
 
   const periodStats = useMemo(() => {
-    const vals = enhancedData.map(d => d.close).filter(v => typeof v === 'number' && Number.isFinite(v) && v > 0)
-    if (vals.length < 2) return null
-    const first = vals[0]
-    const last = vals[vals.length - 1]
-    if (!first) return null
-    return { points: last - first, pct: (last / first - 1) * 100 }
-  }, [enhancedData])
+    if (!enhancedData.length) return null
+    // 1D mirrors Google: quote day change vs previous close, not chart first->last.
+    if (selectedRange === '1d' && selectedQuote) {
+      return { points: selectedQuote.change, pct: selectedQuote.changePercent }
+    }
+    const first = enhancedData[0] as any
+    const base = Number(first?.open ?? first?.close)
+    const last = enhancedData[enhancedData.length - 1]?.close
+    if (!base || last == null) return null
+    return { points: last - base, pct: (last / base - 1) * 100 }
+  }, [enhancedData, selectedRange, selectedQuote])
 
   const periodColor = periodStats ? (periodStats.pct >= 0 ? '#22c55e' : '#ef4444') : (selectedQuote != null && selectedQuote.change >= 0 ? '#22c55e' : '#ef4444')
 

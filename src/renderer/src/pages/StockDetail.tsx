@@ -161,12 +161,16 @@ export default function StockDetail() {
     return [min - pad, max + pad]
   })()
   const periodStats = (() => {
-    const vals = chartVals.filter(v => v > 0)
-    if (vals.length < 2) return null
-    const first = vals[0]
-    const last = vals[vals.length - 1]
-    if (!first) return null
-    return { points: last - first, pct: (last / first - 1) * 100 }
+    // 1D mirrors Google: quote day change vs previous close.
+    if (selectedRange === '1d' && change != null && changePercent != null) {
+      return { points: change, pct: changePercent }
+    }
+    if (!chartVals.length) return null
+    const firstPt: any = chartData.find((d: any) => Number.isFinite(Number(isCrypto ? d.price : d.close)))
+    const base = Number(firstPt?.open ?? (isCrypto ? firstPt?.price : firstPt?.close))
+    const last = chartVals[chartVals.length - 1]
+    if (!base) return null
+    return { points: last - base, pct: (last / base - 1) * 100 }
   })()
   const periodColor = periodStats ? (periodStats.pct >= 0 ? '#22c55e' : '#ef4444') : (change != null && change >= 0 ? '#22c55e' : '#ef4444')
 
