@@ -908,7 +908,7 @@ pub(crate) async fn market_ai_search(state: State<'_, crate::DbState>, payload: 
 #[tauri::command]
 pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
     let message = ps(&payload, "message");
-    let mode = { let m = ps(&payload, "mode"); if m.is_empty() { "managed".to_string() } else { m } };
+    let mode = "byok".to_string(); // BYOK-only: payload mode ignored (managed/NIM removed)
     let file_ids: Vec<String> = payload.as_ref().and_then(|p| p.get("fileIds")).and_then(|v| v.as_array())
         .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
 
@@ -960,18 +960,16 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
     }
     messages.extend(history);
 
-    let (provider_override, model_override) = if mode == "managed" {
-        (Some("nim".to_string()), Some(llm::NIM_MODEL.to_string()))
-    } else {
-        (None, None)
-    };
+    let (provider_override, model_override): (Option<String>, Option<String>) = (None, None);
     let (pid, mdl, base, key) = { let conn = lock_conn(&state)?; llm::resolve_provider(&conn, provider_override.as_deref(), model_override.as_deref()) };
     let result = llm::chat_complete_with(&pid, &mdl, &base, &key, messages, 0.4, 4096).await.map(|c| (c, pid, mdl));
     let full_response = match result {
         Ok((content, _, _)) if !content.is_empty() => content,
         Ok(_) => "I was unable to generate a response. Please try rephrasing your question.".to_string(),
         Err(e) => {
-            if e.contains("403") || e.to_lowercase().contains("forbidden") {
+            if e.contains("410") {
+                "Model unavailable (410 Gone): the selected model has been retired by the provider. Pick another model in Settings.".to_string()
+            } else if e.contains("403") || e.to_lowercase().contains("forbidden") {
                 "API Error (403 Forbidden): your API key doesn't have permission for this model. Check the key in Settings.".to_string()
             } else if e.contains("401") || e.to_lowercase().contains("unauthorized") {
                 "API Error (401): Invalid API key. Please check your key in Settings.".to_string()

@@ -110,7 +110,7 @@ interface ChatState {
   setSelectedStock: (stock: { symbol: string; name: string; assetType?: 'stock' | 'index' | 'crypto' | 'currency' } | null) => void
 }
 
-const DEFAULT_PROVIDERS: ProviderConfig[] = Object.entries(PROVIDER_MODELS).map(([id, models]) => ({
+const DEFAULT_PROVIDERS: ProviderConfig[] = Object.entries(PROVIDER_MODELS).filter(([id]) => id !== 'nim').map(([id, models]) => ({
   id,
   name: PROVIDER_NAMES[id],
   baseUrl: PROVIDER_BASE_URLS[id],
@@ -230,16 +230,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (window.api) window.api.setSetting('selectedModel', model).catch(() => {})
   },
 
-  setMode: async (mode) => {
-    set({ mode })
-    if (window.api) {
-      window.api.setMode(mode).catch(() => {})
-      if (mode === 'managed') {
-        set({ selectedProviderId: 'nim', selectedModel: 'nvidia/nemotron-3-super-120b-a12b' })
-        window.api.setSetting('selectedProvider', 'nim').catch(() => {})
-        window.api.setSetting('selectedModel', 'nvidia/nemotron-3-super-120b-a12b').catch(() => {})
-      }
-    }
+  // BYOK-only: the managed/NIM mode was removed (upstream NIM model retired).
+  // Any legacy 'managed' value is coerced to 'byok' and never touches provider selection.
+  setMode: async () => {
+    set({ mode: 'byok' })
+    if (window.api) window.api.setMode('byok').catch(() => {})
   },
 
   updateCustomProvider: (id, updates) =>
@@ -402,11 +397,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   initializeApp: async () => {
     if (!window.api) { set({ hasCompletedOnboarding: true }); return }
     try {
-      const mode = await Promise.race([
-        window.api.getMode(),
-        new Promise<'managed'>((_, r) => setTimeout(() => r(new Error('t')), 3000))
-      ]).catch(() => 'managed' as const)
-      set({ mode })
+      set({ mode: 'byok' })
 
       get().loadProviders().catch(() => {})
 
@@ -420,10 +411,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
       ]).catch(() => null)
       if (savedProvider) set({ selectedProviderId: savedProvider })
       if (savedModel) set({ selectedModel: savedModel })
-
-      if (mode === 'managed' && !savedProvider) {
-        set({ selectedProviderId: 'nim', selectedModel: 'nvidia/nemotron-3-super-120b-a12b' })
-      }
 
       get().loadConversations().catch(() => {})
       get().refreshUploadedFiles().catch(() => {})

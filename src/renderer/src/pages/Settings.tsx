@@ -131,7 +131,7 @@ export default function Settings() {
         <h3 className="text-[14px] font-semibold text-ivory font-body mb-1">Select Provider</h3>
         <p className="text-[13px] text-fog font-body mb-4">Save your API key, then select a model</p>
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2">
-          {customProviders.filter((p) => p.id !== 'nim').map((p) => (
+          {customProviders.map((p) => (
             <button
               key={p.id}
               onClick={() => setSelectedProvider(p.id)}
@@ -151,7 +151,7 @@ export default function Settings() {
       </div>
 
       {/* Provider Config */}
-      {currentProvider && currentProvider.id !== 'nim' && (
+      {currentProvider && (
         <div className="bg-slate border border-hairline rounded-lg p-5 mb-5">
           <h3 className="text-[14px] font-semibold text-ivory font-body mb-4">{currentProvider.name} Configuration</h3>
 

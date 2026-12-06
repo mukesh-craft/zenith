@@ -233,7 +233,6 @@ pub(crate) fn provider_base_url(conn: &Connection, provider_id: &str) -> String 
 // ---------------------------------------------------------------------------
 
 const SEED_PROVIDERS: &[(&str, &str, &str, i64)] = &[
-    ("nim", "NVIDIA NIM", "https://integrate.api.nvidia.com/v1", 1),
     ("openai", "OpenAI", "https://api.openai.com/v1", 1),
     ("anthropic", "Anthropic", "https://api.anthropic.com/v1", 1),
     ("google", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", 1),
@@ -397,12 +396,35 @@ fn init_db(conn: &Connection) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
 
-    for (id, name, base_url, requires) in SEED_PROVIDERS {
-        conn.execute(
-            "INSERT OR IGNORE INTO providers (id, name, base_url, models, requires_api_key) VALUES (?1, ?2, ?3, '[]', ?4)",
-            params![id, name, base_url, requires],
-        )
-        .map_err(|e| e.to_string())?;
+    // Managed/NIM mode removed (upstream model retired): drop any legacy row.
+    let _ = conn.execute("DELETE FROM providers WHERE id = 'nim'", []);
+    // Clear stale managed-mode selections from earlier builds.
+    let _ = conn.execute("DELETE FROM settings WHERE key LIKE '%selectedProvider' AND value = 'nim'", []);
+    let _ = conn.execute("DELETE FROM settings WHERE key LIKE '%selectedModel' AND value LIKE 'nvidia/nemotron%'", []);
+    let _ = conn.execute("DELETE FROM settings WHERE key LIKE '%accessMode'", []);
+    let seeded: Vec<Value> = serde_json::from_str(include_str!("../assets/providers.json")).unwrap_or_default();
+    if seeded.is_empty() {
+        for (id, name, base_url, requires) in SEED_PROVIDERS {
+            conn.execute(
+                "INSERT OR IGNORE INTO providers (id, name, base_url, models, requires_api_key) VALUES (?1, ?2, ?3, '[]', ?4)",
+                params![id, name, base_url, requires],
+            ).map_err(|e| e.to_string())?;
+        }
+    } else {
+        for prov in &seeded {
+            let id = prov.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if id.is_empty() || id == "nim" { continue; }
+            let name = prov.get("name").and_then(|v| v.as_str()).unwrap_or(id);
+            let base_url = prov.get("baseUrl").and_then(|v| v.as_str()).unwrap_or("");
+            let models = prov.get("models").cloned().unwrap_or(json!([]));
+            let requires = if prov.get("requiresApiKey").and_then(|v| v.as_bool()).unwrap_or(true) { 1 } else { 0 };
+            conn.execute(
+                "INSERT OR IGNORE INTO providers (id, name, base_url, models, requires_api_key) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, name, base_url, models.to_string(), requires],
+            ).map_err(|e| e.to_string())?;
+            // Backfill model lists for rows seeded empty by earlier builds.
+            let _ = conn.execute("UPDATE providers SET models = ?1 WHERE id = ?2 AND (models = '[]' OR models IS NULL)", params![models.to_string(), id]);
+        }
     }
     Ok(())
 }
@@ -431,7 +453,7 @@ fn app_get_version() -> String {
 fn settings_get_providers(state: tauri::State<'_, DbState>) -> Result<Value, String> {
     let conn = state.0.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
-        .prepare("SELECT id, name, base_url, api_key_encrypted, models, requires_api_key FROM providers ORDER BY CASE id WHEN 'nim' THEN 0 WHEN 'openai' THEN 1 WHEN 'anthropic' THEN 2 ELSE 3 END, name")
+        .prepare("SELECT id, name, base_url, api_key_encrypted, models, requires_api_key FROM providers ORDER BY CASE id WHEN 'openai' THEN 0 WHEN 'anthropic' THEN 1 WHEN 'google' THEN 2 ELSE 3 END, name")
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([], |row| {

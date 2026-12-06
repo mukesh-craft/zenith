@@ -17,8 +17,8 @@ interface Api {
   saveApiKey: (provider: string, key: string) => Promise<boolean>
   validateApiKey: (provider: string, key: string) => Promise<boolean>
   getModels: (provider: string) => Promise<any[]>
-  getMode: () => Promise<'managed' | 'byok'>
-  setMode: (mode: 'managed' | 'byok') => Promise<boolean>
+  getMode: () => Promise<'byok'>
+  setMode: (mode: string) => Promise<boolean>
   setSetting: (key: string, value: string) => Promise<boolean>
   getSetting: (key: string) => Promise<string | null>
   clearAllData: () => Promise<boolean>

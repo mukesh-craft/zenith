@@ -9,8 +9,9 @@ export default function Onboarding() {
   const [model, setModel] = useState('gpt-4o')
   const [showKey, setShowKey] = useState(false)
 
+  const [customBaseUrl, setCustomBaseUrl] = useState('')
   const providers: Record<string, { name: string; models: string[]; needsKey: boolean }> = Object.fromEntries(
-    Object.entries(PROVIDER_MODELS).map(([id, models]) => [
+    Object.entries(PROVIDER_MODELS).filter(([id]) => id !== 'nim').map(([id, models]) => [
       id,
       { name: PROVIDER_NAMES[id], models, needsKey: id !== 'ollama' && id !== 'lmstudio' },
     ])
@@ -18,8 +19,10 @@ export default function Onboarding() {
 
   const handleComplete = () => {
     if (window.api) {
-      window.api.setSetting('accessMode', 'byok').catch(() => {})
       window.api.setSetting('selectedProvider', provider).catch(() => {})
+      if (provider === 'custom' && customBaseUrl.trim()) {
+        window.api.setSetting('customBaseUrl', customBaseUrl.trim()).catch(() => {})
+      }
       window.api.setSetting('selectedModel', model).catch(() => {})
       window.api.setSetting('onboardingCompleted', 'true').catch(() => {})
       if (providers[provider].needsKey && apiKey.trim()) {
@@ -60,7 +63,7 @@ export default function Onboarding() {
               }}
               className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory font-body focus:border-brass"
             >
-              {Object.entries(providers).filter(([id]) => id !== 'nim').map(([id, p]) => (
+              {Object.entries(providers).map(([id, p]) => (
                 <option key={id} value={id}>{p.name}</option>
               ))}
             </select>
@@ -87,7 +90,7 @@ export default function Onboarding() {
               {provider === 'custom' && (
                 <div className="mt-3">
                   <label className="block text-[11px] text-ash font-body mb-1">Base URL</label>
-                  <input type="text" placeholder="http://localhost:11434/v1" className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2 text-[12px] text-ivory placeholder:text-ash font-mono focus:border-brass" />
+                  <input type="text" value={customBaseUrl} onChange={(e) => setCustomBaseUrl(e.target.value)} placeholder="http://localhost:11434/v1" className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2 text-[12px] text-ivory placeholder:text-ash font-mono focus:border-brass" />
                 </div>
               )}
             </div>

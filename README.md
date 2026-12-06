@@ -9,7 +9,7 @@ Zenith is a **local-first**, privacy-respecting finance research tool. You ask i
 ## Features
 
 - **AI-powered research agent** — plans, browses, cross-references, and synthesizes answers from multiple live web sources before responding
-- **Two model modes** — use the app's built-in managed model (NVIDIA NIM, no key needed) or bring your own API key (OpenAI, Anthropic, Google Gemini, Groq, OpenRouter, Ollama, etc.)
+- **Bring your own key** — use OpenAI, Anthropic, Google Gemini, Groq, OpenRouter, Ollama, etc. with your own API key
 - **Local memory** — past research is stored and indexed on-device; the agent retrieves relevant context before planning new tasks, getting faster and more relevant over time without any model fine-tuning
 - **Full conversation history** — every session is saved locally in SQLite with full-text search
 - **Cross-source analysis** — for any "suggestion", the agent is required to consult at least 3 independent sources, reconcile conflicts between them, and surface disagreements rather than silently picking one side
@@ -127,15 +127,9 @@ zenith/
 
 ---
 
-## AI Model Modes
+## AI Model
 
-### Mode A — Managed ("Use my key")
-
-Uses a fixed model via NVIDIA NIM. The app authenticates to a relay service you control — the NIM API key is **never bundled in the app**. The model picker is hidden in this mode.
-
-> ⚠️ The relay server (`server/`) is a **separate deployable** and must never be included in the Electron bundle. See `finance-agent-app-spec.md` Section 4 for relay architecture details.
-
-### Mode B — BYOK (Bring Your Own Key)
+### Bring Your Own Key (BYOK)
 
 Paste an API key for any supported provider. Keys are stored with `safeStorage` (AES-256 via Windows DPAPI) — never in plain JSON. Supported providers:
 
@@ -144,7 +138,7 @@ Paste an API key for any supported provider. Keys are stored with `safeStorage` 
 - Google Gemini
 - Groq
 - OpenRouter
-- Any OpenAI-compatible endpoint (Ollama, LM Studio, self-hosted NIM)
+- Any OpenAI-compatible endpoint (Ollama, LM Studio, self-hosted endpoint)
 
 BYOK calls go directly from the device to the provider. No relay involved.
 
@@ -201,7 +195,7 @@ Zenith outputs are **informational only and do not constitute licensed financial
 3. ⬜ Local SQLite history — schema + migrations, FTS5 search, History UI
 4. ⬜ Browsing agent — hidden BrowserView + CDP, Readability extraction, tool set
 5. ⬜ Cross-source pipeline + local memory — gather → cross-reference → synthesize, vector index, pre-plan retrieval
-6. ⬜ Managed mode — relay server, NIM provider, mode switch UI
+6. ✅ BYOK-only model configuration (managed/NIM mode removed — upstream model retired)
 7. ⬜ Security & privacy pass — audit IPC, CSP, sandbox, encryption, finance disclaimers
 8. ⬜ Packaging — electron-builder Windows target, code signing, electron-updater
 

@@ -5,7 +5,6 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::time::Duration;
 
-pub(crate) const NIM_MODEL: &str = "nvidia/nemotron-3-super-120b-a12b";
 
 fn scoped_setting(conn: &Connection, key: &str) -> Option<String> {
     let user = crate::session_user_id(conn);
@@ -34,10 +33,6 @@ pub(crate) fn resolve_provider(conn: &Connection, provider_override: Option<&str
         }
     }
     if model.is_empty() { model = "gpt-4o".to_string(); }
-    if provider_id == "nim" && model_override.is_none() {
-        // Managed mode fixes a single model server-side in the TS app; accept the
-        // stored selection here but default to the NIM model when unset above.
-    }
     let mut base_url = crate::provider_base_url(conn, &provider_id);
     if provider_id == "custom" {
         if let Some(custom) = scoped_setting(conn, "customBaseUrl") {
