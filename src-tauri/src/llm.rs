@@ -33,6 +33,30 @@ pub(crate) fn resolve_provider(conn: &Connection, provider_override: Option<&str
         }
     }
     if model.is_empty() { model = "gpt-4o".to_string(); }
+    // Stale-model guard: a saved model belonging to a *different* provider
+    // (e.g. 'gpt-4o' left over after switching to Gemini) would 403/404 at the
+    // provider. If the resolved model is in another provider's known list but
+    // not this provider's, fall back to this provider's first known model.
+    // Custom-typed models (in no list) are left untouched.
+    {
+        let mut all: Vec<(String, Vec<String>)> = Vec::new();
+        if let Ok(mut stmt) = conn.prepare("SELECT id, models FROM providers") {
+            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+                for row in rows.flatten() {
+                    let models: Vec<String> = serde_json::from_str::<Value>(&row.1).ok()
+                        .and_then(|v| v.as_array().cloned()).unwrap_or_default().iter()
+                        .filter_map(|m| m.as_str().map(|s| s.to_string())).collect();
+                    all.push((row.0, models));
+                }
+            }
+        }
+        if let Some((_, own)) = all.iter().find(|(id, _)| id == &provider_id) {
+            if !own.is_empty() && !own.contains(&model) {
+                let belongs_elsewhere = all.iter().any(|(id, ms)| id != &provider_id && ms.contains(&model));
+                if belongs_elsewhere { model = own[0].clone(); }
+            }
+        }
+    }
     let mut base_url = crate::provider_base_url(conn, &provider_id);
     if provider_id == "custom" {
         if let Some(custom) = scoped_setting(conn, "customBaseUrl") {

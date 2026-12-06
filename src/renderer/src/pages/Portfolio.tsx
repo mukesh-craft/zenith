@@ -398,7 +398,7 @@ export default function Portfolio() {
         <select
           value={baseCurrency}
           onChange={(e) => setBaseCurrency(e.target.value)}
-          className="bg-slate border border-hairline rounded-[6px] px-2 py-1 text-[12px] text-ivory outline-none focus:border-brass/30"
+          className="min-w-[132px] bg-slate border border-hairline rounded-[6px] px-2 py-1 pr-8 text-[12px] text-ivory outline-none focus:border-brass/30"
         >
           <option value="INR">INR (₹)</option>
           <option value="USD">USD ($)</option>

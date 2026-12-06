@@ -962,15 +962,22 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
 
     let (provider_override, model_override): (Option<String>, Option<String>) = (None, None);
     let (pid, mdl, base, key) = { let conn = lock_conn(&state)?; llm::resolve_provider(&conn, provider_override.as_deref(), model_override.as_deref()) };
+    let (err_pid, err_mdl) = (pid.clone(), mdl.clone());
     let result = llm::chat_complete_with(&pid, &mdl, &base, &key, messages, 0.4, 4096).await.map(|c| (c, pid, mdl));
     let full_response = match result {
         Ok((content, _, _)) if !content.is_empty() => content,
         Ok(_) => "I was unable to generate a response. Please try rephrasing your question.".to_string(),
         Err(e) => {
+            let detail: String = e.chars().take(220).collect();
+            let where_msg = format!("{} · {}", err_pid, err_mdl);
             if e.contains("410") {
-                "Model unavailable (410 Gone): the selected model has been retired by the provider. Pick another model in Settings.".to_string()
+                format!("Model unavailable (410 Gone) — {} has been retired by the provider. Pick another model in Settings.", where_msg)
             } else if e.contains("403") || e.to_lowercase().contains("forbidden") {
-                "API Error (403 Forbidden): your API key doesn't have permission for this model. Check the key in Settings.".to_string()
+                format!("API Error (403 Forbidden) — your key may not have access to {} ({}). Check the model/key in Settings.
+{}", err_mdl, err_pid, detail)
+            } else if e.contains("404") {
+                format!("API Error (404) — model {} was not found at {}. Pick another model in Settings.
+{}", err_mdl, err_pid, detail)
             } else if e.contains("401") || e.to_lowercase().contains("unauthorized") {
                 "API Error (401): Invalid API key. Please check your key in Settings.".to_string()
             } else if e.contains("429") {

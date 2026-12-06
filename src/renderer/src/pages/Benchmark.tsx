@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react'
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar, Cell } from 'recharts'
+import { RenderMessage } from '@/utils/renderMessage'
 
 
 interface Question {
@@ -204,12 +205,19 @@ export default function Benchmark() {
 
       {/* Controls */}
       <div className="bg-slate border border-hairline rounded-lg p-5 mb-6">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-4">
           <div>
             <label className="text-[12px] text-ash font-body block mb-1">Provider</label>
-            <select value={selectedProvider} onChange={e => setSelectedProvider(e.target.value)} className="w-full bg-ink border border-hairline rounded px-3 py-2 text-[13px] text-ivory font-body">
+            <select value={selectedProvider} onChange={e => { const pid = e.target.value; setSelectedProvider(pid); const p = providers.find((x: any) => x.id === pid); if (p?.models?.length) setSelectedModel(p.models[0]) }} className="w-full bg-ink border border-hairline rounded px-3 py-2 text-[13px] text-ivory font-body">
               <option value="">Select provider</option>
               {providers.map(p => (<option key={p.id} value={p.id}>{p.name}</option>))}
+            </select>
+          </div>
+          <div>
+            <label className="text-[12px] text-ash font-body block mb-1">Model</label>
+            <select value={selectedModel} onChange={e => setSelectedModel(e.target.value)} className="w-full bg-ink border border-hairline rounded px-3 py-2 text-[13px] text-ivory font-body">
+              {(providers.find((p: any) => p.id === selectedProvider)?.models || []).map((m: string) => (<option key={m} value={m}>{m}</option>))}
+              {!(providers.find((p: any) => p.id === selectedProvider)?.models?.length) && (<option value={selectedModel}>{selectedModel || 'Default model'}</option>)}
             </select>
           </div>
           <div>
@@ -383,7 +391,7 @@ export default function Benchmark() {
                       </span>
                       <details className="flex-1">
                         <summary className="text-[11px] text-ash font-body cursor-pointer hover:text-ivory transition-colors">Show AI answer</summary>
-                        <p className="text-[12px] text-fog font-body mt-1 whitespace-pre-wrap break-words">{answered ? r.answer : 'The model returned no answer for this question. Check that the selected provider has a valid API key configured.'}</p>
+                        {answered ? (<div className="mt-1"><RenderMessage content={r.answer} /></div>) : (<p className="text-[12px] text-fog font-body mt-1 whitespace-pre-wrap break-words">The model returned no answer for this question. Check that the selected provider has a valid API key configured.</p>)}
                       </details>
                     </div>
                   </div>
