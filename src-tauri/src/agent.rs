@@ -1119,6 +1119,128 @@ impl Tool for ResearchSymbolTool {
 // Rig agent run with model cascade
 // ---------------------------------------------------------------------------
 
+/// Explicit local budget route for the Rig path: Rig 0.47's typed OpenAI
+/// options expose no num_ctx/think/reasoning_effort setter for chat
+/// completions, so for local endpoints (Ollama/LM Studio) we run a tiny
+/// per-run localhost proxy that injects the tier's options.num_ctx (and
+/// Ollama think level) into Rig's JSON bodies and splices responses back
+/// verbatim (streaming preserved). Returns (proxy_base_url, stop_flag).
+fn start_budget_proxy(upstream_base: &str, effort: &crate::llm::EffortConfig, include_think: bool) -> Option<(String, std::sync::Arc<std::sync::atomic::AtomicBool>)> {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let rest = upstream_base.strip_prefix("http://")?;
+    let (hostport, prefix) = match rest.find('/') {
+        Some(i) => (&rest[..i], rest[i..].trim_end_matches('/')),
+        None => (rest, ""),
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").ok()?;
+    listener.set_nonblocking(true).ok()?;
+    let port = listener.local_addr().ok()?.port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop2 = stop.clone();
+    let upstream_hostport = hostport.to_string();
+    let num_ctx = effort.local_num_ctx;
+    let think = effort.local_think.to_string();
+    std::thread::spawn(move || {
+        while !stop2.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut client, _)) => {
+                    let up = upstream_hostport.clone();
+                    let think_c = think.clone();
+                    std::thread::spawn(move || {
+                        let _ = client.set_read_timeout(Some(std::time::Duration::from_secs(120)));
+                        let mut raw: Vec<u8> = Vec::new();
+                        let mut buf = [0u8; 8192];
+                        let header_end = loop {
+                            match client.read(&mut buf) {
+                                Ok(0) => return,
+                                Ok(n) => {
+                                    raw.extend_from_slice(&buf[..n]);
+                                    let text = String::from_utf8_lossy(&raw);
+                                    if let Some(he) = text.find("\r\n\r\n") { break he; }
+                                    if raw.len() > 65536 { return; }
+                                }
+                                Err(_) => return,
+                            }
+                        };
+                        let headers = String::from_utf8_lossy(&raw[..header_end]).to_string();
+                        let request_line = headers.lines().next().unwrap_or("").to_string();
+                        let clen: usize = headers.lines().find_map(|l| {
+                            let mut p = l.splitn(2, ':');
+                            let k = p.next()?.trim().to_lowercase();
+                            if k == "content-length" { p.next()?.trim().parse().ok() } else { None }
+                        }).unwrap_or(0);
+                        while raw.len() < header_end + 4 + clen {
+                            match client.read(&mut buf) {
+                                Ok(0) => break,
+                                Ok(n) => raw.extend_from_slice(&buf[..n]),
+                                Err(_) => return,
+                            }
+                        }
+                        let body = &raw[header_end + 4..(header_end + 4 + clen).min(raw.len())];
+                        let mut new_body: Vec<u8> = body.to_vec();
+                        let is_responses = request_line.contains("/responses");
+                        if request_line.contains("chat/completions") || is_responses {
+                            if let Ok(text) = std::str::from_utf8(body) {
+                                let trimmed = text.trim_end();
+                                if trimmed.starts_with('{') && trimmed.ends_with('}') {
+                                    let inject = if is_responses {
+                                        if include_think {
+                                            format!(",\"options\":{{\"num_ctx\":{}}},\"reasoning\":{{\"effort\":\"{}\"}}", num_ctx, think_c)
+                                        } else {
+                                            format!(",\"options\":{{\"num_ctx\":{}}}", num_ctx)
+                                        }
+                                    } else if include_think {
+                                        format!(",\"options\":{{\"num_ctx\":{}}},\"think\":\"{}\"", num_ctx, think_c)
+                                    } else {
+                                        format!(",\"options\":{{\"num_ctx\":{}}}", num_ctx)
+                                    };
+                                    let mut nb = trimmed[..trimmed.len() - 1].to_string();
+                                    nb.push_str(&inject);
+                                    nb.push('}');
+                                    new_body = nb.into_bytes();
+                                }
+                            }
+                        }
+                        let mut upstream = match TcpStream::connect(&up) { Ok(s) => s, Err(_) => return };
+                        let _ = upstream.set_read_timeout(Some(std::time::Duration::from_secs(300)));
+                        let mut new_headers = String::new();
+                        let mut saw_connection = false;
+                        for (i, line) in headers.lines().enumerate() {
+                            if i == 0 { new_headers.push_str(line); new_headers.push_str("\r\n"); continue; }
+                            let low = line.to_lowercase();
+                            if low.starts_with("content-length:") {
+                                new_headers.push_str(&format!("Content-Length: {}\r\n", new_body.len()));
+                            } else if low.starts_with("connection:") {
+                                saw_connection = true;
+                                new_headers.push_str("Connection: close\r\n");
+                            } else {
+                                new_headers.push_str(line);
+                                new_headers.push_str("\r\n");
+                            }
+                        }
+                        if !saw_connection { new_headers.push_str("Connection: close\r\n"); }
+                        new_headers.push_str("\r\n");
+                        if upstream.write_all(new_headers.as_bytes()).is_err() { return; }
+                        if upstream.write_all(&new_body).is_err() { return; }
+                        let mut rbuf = [0u8; 16384];
+                        loop {
+                            match upstream.read(&mut rbuf) {
+                                Ok(0) => break,
+                                Ok(n) => { if client.write_all(&rbuf[..n]).is_err() { break; } }
+                                Err(_) => break,
+                            }
+                        }
+                    });
+                }
+                Err(_) => { std::thread::sleep(std::time::Duration::from_millis(10)); }
+            }
+        }
+    });
+    Some((format!("http://127.0.0.1:{}{}", port, prefix), stop))
+}
 fn build_model(provider_id: &str, model: &str, base_url: &str, api_key: &str) -> Result<DynModel<Completion>, String> {
     match provider_id {
         "anthropic" => Ok(rig::providers::anthropic::Anthropic::new(api_key).completion(model).erase()),
@@ -1181,12 +1303,24 @@ pub(crate) async fn run_rig_chat(
         if !m.is_empty() && !ordered.contains(&m) { ordered.push(m); }
     }
     ordered.truncate(5);
+    // Local budget proxy (Ollama/LM Studio): injects per-tier num_ctx/think
+    // into Rig's chat-completion bodies at the wire level (see
+    // start_budget_proxy). No-op for cloud providers.
+    let (proxy_base, proxy_stop) = if matches!(provider_id, "ollama" | "lmstudio") {
+        match start_budget_proxy(base_url, &effort, provider_id == "ollama") {
+            Some((b, s)) => (Some(b), Some(s)),
+            None => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    let effective_base = proxy_base.as_deref().unwrap_or(base_url);
     let mut last_err = String::new();
     let mut tried: Vec<String> = Vec::new();
     for model_name in &ordered {
         tried.push(model_name.clone());
         let sources = new_sources();
-        let model = match build_model(provider_id, model_name, base_url, api_key) {
+        let model = match build_model(provider_id, model_name, effective_base, api_key) {
             Ok(m) => m,
             Err(e) => { last_err = e; continue; }
         };
@@ -1353,6 +1487,7 @@ pub(crate) async fn run_rig_chat(
                     a["status"] = json!("done");
                 }
             }
+            if let Some(s) = &proxy_stop { s.store(true, std::sync::atomic::Ordering::SeqCst); }
             return Ok((final_text, collected, model_name.clone(), reasoning_all, activities, thinking_ms));
         }
         if emitted_any_text {
@@ -1364,6 +1499,7 @@ pub(crate) async fn run_rig_chat(
                     a["status"] = json!("done");
                 }
             }
+            if let Some(s) = &proxy_stop { s.store(true, std::sync::atomic::Ordering::SeqCst); }
             return Ok((final_text, collected, model_name.clone(), reasoning_all, activities, thinking_ms));
         }
         // Route-around for OpenAI-compatible local endpoints (Ollama/LM
@@ -1383,12 +1519,14 @@ pub(crate) async fn run_rig_chat(
                             a["status"] = json!("done");
                         }
                     }
+                    if let Some(s) = &proxy_stop { s.store(true, std::sync::atomic::Ordering::SeqCst); }
                     return Ok((text, collected, model_name.clone(), reasoning_all, activities, thinking_ms));
                 }
             }
         }
         last_err = stream_err.unwrap_or_else(|| "empty response from model".to_string());
     }
+    if let Some(s) = &proxy_stop { s.store(true, std::sync::atomic::Ordering::SeqCst); }
     Err(format!("{} (tried models: {})", last_err, tried.join(", ")))
 }
 
@@ -1532,5 +1670,74 @@ mod tests_real_ollama_stream {
         });
         eprintln!("OLLAMA-STREAM-VIA={} len={}", via, streamed.len());
         assert!(streamed.chars().any(|c| c.is_ascii_digit()) && streamed.len() > 20, "real streamed/fallback reply must be substantive via {}: {}", via, &streamed[..streamed.len().min(300)]);
+    }
+}
+
+#[cfg(test)]
+mod tests_budget_proxy {
+    use super::*;
+
+    fn run_async<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(f)
+    }
+
+    /// The Rig path for local providers carries per-tier budgets on the wire:
+    /// Low vs Deep must arrive at the (mock) local server with different
+    /// num_ctx/think values injected by the budget proxy.
+    #[test]
+    fn rig_local_budget_proxy_injects_tier_budgets_on_wire() {
+        let (port, bodies) = crate::llm::test_support::start_mock(|_path, _body| {
+            json!({"id": "chatcmpl-test", "object": "chat.completion", "model": "llama3.1", "choices": [{"index": 0, "message": {"role": "assistant", "content": "Local SIP future value is **232,339**."}, "finish_reason": "stop"}]}).to_string()
+        });
+        let upstream = format!("http://127.0.0.1:{}/v1", port);
+        for (tier_name, expect_ctx, expect_think) in [("low", "2048", "low"), ("deep", "16384", "high")] {
+            let eff = crate::llm::effort_from_str(tier_name);
+            let (proxy_base, stop) = start_budget_proxy(&upstream, &eff, true).expect("budget proxy must start");
+            let model = build_model("ollama", "llama3.1", &proxy_base, "").unwrap();
+            let agent = AgentBuilder::new(model).preamble("You are Zenith, a finance assistant.").build();
+            let dbg = run_async(async {
+                let response = agent.prompt("Compute SIP returns: 10000 monthly for 10 years at 12%.").max_turns(10).await.unwrap();
+                format!("{:?}", response)
+            });
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            assert!(dbg.contains("232,339"), "tier {} reply: {}", tier_name, dbg);
+            let captured = bodies.lock().unwrap().last().cloned().unwrap_or_default();
+            assert!(captured.contains(&format!("\"num_ctx\":{}", expect_ctx)), "tier {} must send num_ctx {}: {}", tier_name, expect_ctx, captured);
+            assert!(captured.contains(&format!("\"think\":\"{}\"", expect_think)) || captured.contains(&format!("\"effort\":\"{}\"", expect_think)), "tier {} must send think/effort={}: {}", tier_name, expect_think, captured);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests_local_proxy_real {
+    use super::*;
+
+    fn run_async<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(f)
+    }
+
+    /// Real local Ollama through Rig + budget proxy: Low and Deep tiers both
+    /// complete through build_model with per-tier num_ctx/think injected at
+    /// the wire level by start_budget_proxy. Ignored by default; run with:
+    ///   cargo test rig_local_proxy_real_ollama_tiers -- --ignored --nocapture
+    #[test]
+    #[ignore = "requires a running local Ollama server with a pulled model"]
+    fn rig_local_proxy_real_ollama_tiers() {
+        let _guard = crate::llm::real_ollama_gate::lock();
+        let base = std::env::var("ZENITH_OLLAMA_BASE").unwrap_or_else(|_| "http://127.0.0.1:11434/v1".to_string());
+        let model_name = std::env::var("ZENITH_OLLAMA_MODEL").unwrap_or_else(|_| "qwen2.5:0.5b".to_string());
+        for tier_name in ["low", "deep"] {
+            let eff = crate::llm::effort_from_str(tier_name);
+            let (proxy_base, stop) = start_budget_proxy(&base, &eff, true).expect("budget proxy must start");
+            let model = build_model("ollama", &model_name, &proxy_base, "").unwrap();
+            let agent = AgentBuilder::new(model).preamble("You are Zenith, a finance assistant. Answer concisely with concrete numbers.").build();
+            let dbg = run_async(async {
+                let response = agent.prompt("Compute SIP returns: 10000 monthly for 10 years at 12% annual return. Give the future value.").max_turns(10).await.unwrap();
+                format!("{:?}", response)
+            });
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            assert!(dbg.chars().any(|c| c.is_ascii_digit()) && dbg.len() > 100, "tier {} via proxy must reply substantively: {}", tier_name, &dbg[..dbg.len().min(300)]);
+            eprintln!("OLLAMA-PROXY-TIER {} ok num_ctx={}", tier_name, eff.local_num_ctx);
+        }
     }
 }

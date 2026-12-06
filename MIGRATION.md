@@ -544,3 +544,20 @@ with mock payloads - no live provider needed:
 - Live Kite sync remains the one manual verification step: it needs
   the user's own Kite API key/secret in Settings (Keychain-only by
   design; the assistant cannot supply credentials).
+
+## Rig-path local budgets via wire-level budget proxy (2026-12-06)
+
+Rig 0.47 typed OpenAI options expose no num_ctx/think/reasoning_effort
+setter for either route (verified in the crate source: ChatOptions and
+OpenAiShared have no such fields), so local tier budgets on the Rig
+agent path are applied by start_budget_proxy in agent.rs: a per-run
+localhost proxy (started only for ollama/lmstudio in run_rig_chat)
+injects options.num_ctx (+ think for Ollama chat-completions, +
+reasoning.effort for the Responses route Rig actually sends) into the
+JSON body and splices responses back verbatim - tools and streaming
+preserved. Mock-wire test proves Low (2048) vs Deep (16384) budgets
+arrive differently; the ignored real-server test proves both tiers
+complete through Rig+proxy against live Ollama. Cloud reasoning_effort
+on the Rig path remains unapplied (no setter exists); the claim stays
+corrected in EffortConfig docs. Proxy threads stop via AtomicBool at
+every run_rig_chat return path.
