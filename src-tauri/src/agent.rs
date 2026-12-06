@@ -55,6 +55,14 @@ fn tool_defs() -> Value {
                 "description": "Get recent news headlines for a company/ticker from Google News RSS.",
                 "parameters": {"type": "object", "properties": {"symbol": {"type": "string"}}, "required": ["symbol"]}
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "research_symbol",
+                "description": "Deep research bundle for one symbol: live quote, fundamentals (P/E, EPS, dividend yield, beta, margins, sector), computed 1M/3M/6M/1Y returns, annualized volatility, position in 52-week range, and recent news headlines. Use this first for deep-dive/compare/analysis questions.",
+                "parameters": {"type": "object", "properties": {"symbol": {"type": "string"}}, "required": ["symbol"]}
+            }
         }
     ])
 }
@@ -350,6 +358,68 @@ async fn tool_fetch_page(url: &str, sources: &mut Vec<Value>) -> Value {
     json!({"url": url, "title": title, "content": truncated})
 }
 
+async fn tool_research_symbol(symbol: &str, sources: &mut Vec<Value>) -> Value {
+    let quote = crate::yahoo::get_quote(symbol).await;
+    let detail = crate::yahoo::get_stock_detail(symbol).await;
+    let points = crate::yahoo::get_chart(symbol, "1y", "1d").await;
+    let closes: Vec<f64> = points.iter().filter_map(|p| p.get("close").and_then(|v| v.as_f64())).collect();
+    let ret_days = |n: usize| -> Option<f64> {
+        if closes.len() > n && closes[closes.len() - 1 - n] > 0.0 {
+            Some((closes[closes.len() - 1] / closes[closes.len() - 1 - n] - 1.0) * 100.0)
+        } else { None }
+    };
+    let daily: Vec<f64> = closes.windows(2).filter_map(|w| if w[0] > 0.0 { Some((w[1] - w[0]) / w[0]) } else { None }).collect();
+    let vol_pct = if daily.len() >= 5 {
+        let mean = daily.iter().sum::<f64>() / daily.len() as f64;
+        let var = daily.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / daily.len() as f64;
+        Some(var.sqrt() * (252.0f64).sqrt() * 100.0)
+    } else { None };
+    let hi = closes.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    let lo = closes.iter().cloned().fold(f64::INFINITY, f64::min);
+    let last = closes.last().cloned().unwrap_or(0.0);
+    let pos_in_range = if hi > lo && last > 0.0 { Some((last - lo) / (hi - lo) * 100.0) } else { None };
+    let name_for_news = quote.as_ref().and_then(|q| q.get("name")).and_then(|v| v.as_str()).unwrap_or(symbol).to_string();
+    let news_items = crate::yahoo::get_stock_news(&name_for_news).await;
+    for it in &news_items {
+        push_source(sources,
+            it.get("link").and_then(|v| v.as_str()).unwrap_or(""),
+            it.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+            it.get("publisher").and_then(|v| v.as_str()).unwrap_or(""));
+    }
+    let fundamentals = detail.as_ref().map(|d| {
+        let fields = ["pe", "eps", "forwardPE", "priceToBook", "dividendYield", "beta", "profitMargin", "returnOnEquity", "sector", "industry", "marketCap", "high52Week", "low52Week"];
+        let mut m = serde_json::Map::new();
+        for f in fields {
+            if let Some(v) = d.get(f) {
+                if !v.is_null() { m.insert(f.to_string(), v.clone()); }
+            }
+        }
+        Value::Object(m)
+    }).unwrap_or(json!({}));
+    json!({
+        "symbol": symbol,
+        "name": quote.as_ref().and_then(|q| q.get("name")).cloned().unwrap_or(json!(name_for_news)),
+        "currency": quote.as_ref().and_then(|q| q.get("currency")).cloned().unwrap_or(json!("USD")),
+        "quote": quote.map(|q| json!({
+            "price": q.get("price").cloned().unwrap_or(json!(0)),
+            "change": q.get("change").cloned().unwrap_or(json!(0)),
+            "changePercent": q.get("changePercent").cloned().unwrap_or(json!(0)),
+            "volume": q.get("volume").cloned().unwrap_or(Value::Null),
+        })).unwrap_or(json!({})),
+        "fundamentals": fundamentals,
+        "returnsPct": {"1m": ret_days(21), "3m": ret_days(63), "6m": ret_days(126), "1y": ret_days(252)},
+        "volatilityPctAnnualized": vol_pct,
+        "positionIn52wRangePct": pos_in_range,
+        "chartHigh": if hi.is_finite() { json!(hi) } else { Value::Null },
+        "chartLow": if lo.is_finite() { json!(lo) } else { Value::Null },
+        "recentNews": news_items.iter().take(5).map(|it| json!({
+            "title": it.get("title").cloned().unwrap_or(Value::Null),
+            "url": it.get("link").cloned().unwrap_or(Value::Null),
+            "publishedAt": it.get("publishedAt").cloned().unwrap_or(Value::Null),
+        })).collect::<Vec<_>>(),
+    })
+}
+
 async fn execute_tool(name: &str, args: &Value, sources: &mut Vec<Value>) -> Value {
     let arg_str = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     match name {
@@ -405,6 +475,7 @@ async fn execute_tool(name: &str, args: &Value, sources: &mut Vec<Value>) -> Val
                 "publishedAt": it.get("publishedAt").cloned().unwrap_or(Value::Null),
             })).collect::<Vec<_>>()})
         }
+        "research_symbol" => tool_research_symbol(&arg_str("symbol"), sources).await,
         _ => json!({"error": format!("unknown tool {}", name)}),
     }
 }
@@ -435,7 +506,7 @@ pub(crate) async fn run_chat_agent(
     let mut messages = initial_messages;
     let mut sources: Vec<Value> = Vec::new();
     let tools = tool_defs();
-    for round in 0..4 {
+    for round in 0..7 {
         emit_status(&app, "thinking", "Thinking…");
         let (content, calls) = chat_complete_tools_with(provider_id, model, base_url, api_key, &messages, &tools, temperature, max_tokens).await?;
         if calls.is_empty() {

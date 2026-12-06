@@ -26,10 +26,10 @@ function dedupeSteps(log: { phase: string; message: string; detail?: string }[])
 }
 
 const QUICK_ACTIONS = [
-  { tag: 'IDX', text: 'Deep Dive into NSE Indices' },
-  { tag: 'CMP', text: 'Compare ICICI Bank & HDFC Bank' },
+  { tag: 'IDX', text: 'Deep dive into NSE indices: levels vs 52-week range, 1M/3M/1Y returns, what drove today (news, India VIX, breadth, FII/DII flows), valuation context, key risks, and what to watch next.' },
+  { tag: 'CMP', text: 'Compare ICICI Bank & HDFC Bank: prices and 1Y returns, valuation (P/E, PEG if available), fundamentals (ROE, NIM, GNPA if available), recent news drivers, and key risks for each.' },
   { tag: 'CAP', text: 'Explain Market Capitalisation' },
-  { tag: 'GLD', text: 'Analyze Gold performance trends' },
+  { tag: 'GLD', text: 'Analyze gold performance: 1M/3M/1Y returns vs 52-week range, drivers (dollar, real yields, central-bank buying, geopolitics), and key risks.' },
 ]
 
 const MessageItem = React.memo(({ msg, isLastUserMsg, isStreaming, agentLog }: {
