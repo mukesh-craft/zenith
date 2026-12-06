@@ -556,10 +556,10 @@ export default function Benchmark() {
                     <span className="text-[12px] text-ash font-body ml-1">({run.provider})</span>
                     {topCat && <span className="text-[11px] text-brass font-body ml-2">Best: {topCat[0]} ({Math.round(topCat[1].accuracy * 100)}%)</span>}
                   </div>
-                  <div className="flex items-center gap-4">
-                    <span className="text-[14px] font-mono font-medium text-brass">{Math.round(run.accuracy * 100)}</span>
-                    <span className="text-[11px] text-ash font-mono">{run.correct}/{run.total_questions} pts</span>
-                    <span className="text-[11px] text-ash font-mono">{run.avg_response_time_ms}ms</span>
+                  <div className="flex items-center gap-6">
+                    <span className="text-[14px] font-mono font-medium text-brass tabular-nums min-w-[3rem] text-right">{Math.round(run.accuracy * 100)}%</span>
+                    <span className="text-[11px] text-ash font-mono tabular-nums whitespace-nowrap">{run.correct} pts · {run.total_questions} Q</span>
+                    <span className="text-[11px] text-ash font-mono tabular-nums whitespace-nowrap">{run.avg_response_time_ms}ms</span>
                     <span className="text-[11px] text-ash font-body">{new Date(run.created_at).toLocaleDateString()}</span>
                   </div>
                 </div>

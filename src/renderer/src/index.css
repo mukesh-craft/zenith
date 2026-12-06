@@ -301,6 +301,12 @@ body {
     background: transparent !important;
     border: none !important;
     box-shadow: none !important;
+    /* WKWebView draws its own native focus ring for text inputs unless the
+       native appearance is removed; without this a second inner highlight
+       appears inside the container's single focus ring. */
+    -webkit-appearance: none !important;
+    appearance: none !important;
+    outline: none !important;
   }
 
   /* Popup-button selects */
