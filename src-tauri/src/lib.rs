@@ -14,6 +14,7 @@ use tauri::Manager;
 
 pub(crate) mod agent;
 pub(crate) mod backtest;
+pub(crate) mod broker;
 pub(crate) mod llm;
 pub(crate) mod news;
 pub(crate) mod services;
@@ -1131,6 +1132,12 @@ pub fn run() {
             backtest::backtest_summarize,
             backtest::backtest_optimize,
             backtest::backtest_walkforward,
+            broker::broker_set_credentials,
+            broker::broker_status,
+            broker::broker_disconnect,
+            broker::broker_login_url,
+            broker::broker_exchange_token,
+            broker::broker_sync,
             backtest::backtest_analyze,
         ])
         .run(tauri::generate_context!())

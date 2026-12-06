@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useChatStore } from '@/state/useChatStore'
 
 export default function Settings() {
@@ -32,6 +32,18 @@ export default function Settings() {
   const [confirmNewPassword, setConfirmNewPassword] = useState('')
   const [accountMessage, setAccountMessage] = useState('')
   const [accountError, setAccountError] = useState('')
+  const [brokerKey, setBrokerKey] = useState('')
+  const [brokerSecret, setBrokerSecret] = useState('')
+  const [brokerReqToken, setBrokerReqToken] = useState('')
+  const [brokerStatus, setBrokerStatus] = useState<any>(null)
+  const [brokerBusy, setBrokerBusy] = useState(false)
+  const [brokerMsg, setBrokerMsg] = useState('')
+  const [brokerError, setBrokerError] = useState('')
+
+  const refreshBrokerStatus = async () => {
+    try { setBrokerStatus(await window.api.brokerStatus()) } catch {}
+  }
+  useEffect(() => { refreshBrokerStatus() }, [])
 
   const currentProvider = customProviders.find((p) => p.id === selectedProviderId)
 
@@ -371,6 +383,39 @@ export default function Settings() {
         )}
       </div>
 
+      {/* Broker Connection (Zerodha Kite, read-only) */}
+      <div className="bg-slate border border-hairline rounded-lg p-5 mb-5">
+        <h3 className="text-[14px] font-semibold text-ivory font-body mb-1">Broker Connection — Zerodha Kite (read-only)</h3>
+        <p className="text-[12px] text-ash font-body mb-4 leading-relaxed">
+          Connect your Kite account to sync holdings into the Portfolio for on-device analysis. Credentials and tokens live only in your macOS Keychain — never in the app database — and the connection is read-only: Zenith cannot place orders. Kite access tokens expire daily, so reconnect each morning before syncing.
+        </p>
+        {brokerMsg && <div className="mb-3 p-2.5 rounded-[6px] bg-gain/10 border border-gain/20 text-gain text-[12px] font-body">{brokerMsg}</div>}
+        {brokerError && <div className="mb-3 p-2.5 rounded-[6px] bg-loss/10 border border-loss/20 text-loss text-[12px] font-body">{brokerError}</div>}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
+          <div>
+            <label className="block text-[13px] text-fog font-body mb-1.5">Kite API Key</label>
+            <input value={brokerKey} onChange={(e) => setBrokerKey(e.target.value)} placeholder="Stored in Keychain" className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory font-mono focus:border-brass focus:outline-none" />
+          </div>
+          <div>
+            <label className="block text-[13px] text-fog font-body mb-1.5">Kite API Secret</label>
+            <input type="password" value={brokerSecret} onChange={(e) => setBrokerSecret(e.target.value)} placeholder="Stored in Keychain" className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory font-mono focus:border-brass focus:outline-none" />
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2 mb-4">
+          <button disabled={brokerBusy} onClick={async () => { setBrokerBusy(true); setBrokerMsg(''); setBrokerError(''); try { await window.api.brokerSetCredentials(brokerKey.trim(), brokerSecret); setBrokerSecret(''); setBrokerMsg('Credentials saved to Keychain'); await refreshBrokerStatus() } catch (e: any) { setBrokerError(e?.message || 'Could not save credentials') } finally { setBrokerBusy(false) } }} className="btn-brass px-4 py-2 rounded-[6px] text-[13px] font-body font-medium disabled:opacity-40">Save to Keychain</button>
+          <button disabled={brokerBusy || !brokerStatus?.configured} onClick={async () => { setBrokerBusy(true); setBrokerError(''); try { const url = await window.api.brokerLoginUrl(); await window.api.openBrowser(url) } catch (e: any) { setBrokerError(e?.message || 'Could not open Kite login') } finally { setBrokerBusy(false) } }} className="border border-hairline text-fog font-body text-[13px] rounded-md px-4 py-2 hover:bg-white/[0.04] disabled:opacity-40">Open Kite login</button>
+          <button disabled={brokerBusy || !brokerStatus?.connected} onClick={async () => { setBrokerBusy(true); setBrokerMsg(''); setBrokerError(''); try { const r: any = await window.api.brokerSync(); setBrokerMsg('Synced ' + (r?.holdings ?? 0) + ' holdings and ' + (r?.positions ?? 0) + ' open positions into your Portfolio') } catch (e: any) { setBrokerError(e?.message || 'Sync failed') } finally { setBrokerBusy(false) } }} className="border border-brass/50 text-brass font-body text-[13px] rounded-md px-4 py-2 hover:bg-brass/10 disabled:opacity-40">Sync holdings now</button>
+          {(brokerStatus?.configured || brokerStatus?.connected) && <button disabled={brokerBusy} onClick={async () => { setBrokerBusy(true); setBrokerMsg(''); setBrokerError(''); try { await window.api.brokerDisconnect(); setBrokerMsg('Broker disconnected — credentials removed from Keychain'); await refreshBrokerStatus() } catch (e: any) { setBrokerError(e?.message || 'Disconnect failed') } finally { setBrokerBusy(false) } }} className="border border-loss/50 text-loss font-body text-[13px] rounded-md px-4 py-2 hover:bg-loss/10 disabled:opacity-40">Disconnect</button>}
+        </div>
+        <div>
+          <label className="block text-[13px] text-fog font-body mb-1.5">Request token — paste it (or the full redirect URL) after login</label>
+          <div className="flex gap-2">
+            <input value={brokerReqToken} onChange={(e) => setBrokerReqToken(e.target.value)} placeholder="request_token from the redirect URL" className="flex-1 bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory font-mono focus:border-brass focus:outline-none" />
+            <button disabled={brokerBusy || !brokerReqToken.trim()} onClick={async () => { setBrokerBusy(true); setBrokerMsg(''); setBrokerError(''); try { await window.api.brokerExchangeToken(brokerReqToken.trim()); setBrokerReqToken(''); setBrokerMsg('Connected. You can sync holdings now.'); await refreshBrokerStatus() } catch (e: any) { setBrokerError(e?.message || 'Connection failed') } finally { setBrokerBusy(false) } }} className="btn-brass px-4 py-2.5 rounded-[6px] text-[13px] font-body font-medium disabled:opacity-40">Connect</button>
+          </div>
+          <p className="text-[11px] text-ash font-body mt-2">Status: {brokerStatus?.connected ? 'Connected — sync enabled' : brokerStatus?.configured ? 'Credentials saved — complete the login to connect' : 'Not set up'}</p>
+        </div>
+      </div>
       {/* Disclaimer */}
       <div className="bg-slate border border-hairline rounded-lg p-5 mb-5">
         <p className="text-[11px] text-ash font-body leading-relaxed">

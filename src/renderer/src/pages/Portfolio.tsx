@@ -36,6 +36,8 @@ export default function Portfolio() {
   const [importText, setImportText] = useState('')
   const [importResult, setImportResult] = useState<any>(null)
   const [lastRefresh, setLastRefresh] = useState<Date | null>(null)
+  const [brokerSyncing, setBrokerSyncing] = useState(false)
+  const [brokerSyncError, setBrokerSyncError] = useState('')
   const [baseCurrency, setBaseCurrency] = useState('INR')
   const [exchangeRates, setExchangeRates] = useState<Record<string, number>>({})
   const [resolving, setResolving] = useState(false)
@@ -284,9 +286,19 @@ export default function Portfolio() {
             <button onClick={() => loadHoldings(true)} className="text-[11px] text-brass hover:text-ivory transition-colors">
               Refresh
             </button>
+            {brokerSyncError && <span className="text-[11px] text-loss font-body">{brokerSyncError}</span>}
           </div>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
+          <button
+            onClick={async () => { setBrokerSyncing(true); setBrokerSyncError(''); try { await window.api.brokerSync(); await loadHoldings(true) } catch (e: any) { setBrokerSyncError(e?.message || 'Broker sync failed — connect Zerodha in Settings') } finally { setBrokerSyncing(false) } }}
+            disabled={brokerSyncing}
+            title="Sync holdings from Zerodha Kite (connect in Settings)"
+            className="px-3 py-1.5 rounded-[6px] text-[12px] font-body text-ash hover:text-ivory border border-hairline hover:border-brass/30 transition-colors flex items-center gap-1.5 disabled:opacity-40"
+          >
+            <span className="material-symbols-outlined" style={{ fontSize: 14 }}>sync</span>
+            {brokerSyncing ? 'Syncing…' : 'Sync Broker'}
+          </button>
           <button
             onClick={() => setShowImport(!showImport)}
             className="px-3 py-1.5 rounded-[6px] text-[12px] font-body text-ash hover:text-ivory border border-hairline hover:border-brass/30 transition-colors flex items-center gap-1.5"

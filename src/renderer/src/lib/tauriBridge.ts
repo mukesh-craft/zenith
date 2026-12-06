@@ -138,6 +138,14 @@ const api: Api = {
   runBenchmarkQuestion: (question, provider, model, context) =>
     call('benchmark_run_question', { question, provider, model, context: context || '' }),
 
+  // Broker connection (Zerodha Kite, read-only; credentials in Keychain only)
+  brokerSetCredentials: (apiKey, apiSecret) => call('broker_set_credentials', { apiKey, apiSecret }),
+  brokerStatus: () => call('broker_status'),
+  brokerLoginUrl: () => call('broker_login_url'),
+  brokerExchangeToken: (requestToken) => call('broker_exchange_token', { requestToken }),
+  brokerSync: () => call('broker_sync'),
+  brokerDisconnect: () => call('broker_disconnect'),
+
   // Market
   getMarketQuote: (symbol) => call('market_quote', { symbol }),
   getMarketQuotes: (symbols) => call('market_quotes', { symbols }),

@@ -87,6 +87,12 @@ interface Api {
   getBenchmarkRuns: () => Promise<any[]>
   saveBenchmarkRun: (modelName: string, provider: string, results: any[]) => Promise<any>
   runBenchmarkQuestion: (question: string, provider: string, model: string, context?: string) => Promise<any>
+  brokerSetCredentials: (apiKey: string, apiSecret: string) => Promise<any>
+  brokerStatus: () => Promise<any>
+  brokerLoginUrl: () => Promise<string>
+  brokerExchangeToken: (requestToken: string) => Promise<any>
+  brokerSync: () => Promise<any>
+  brokerDisconnect: () => Promise<any>
 
   // Market
   getMarketQuote: (symbol: string) => Promise<any>
