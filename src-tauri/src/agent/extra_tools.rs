@@ -183,7 +183,11 @@ async fn tool_social_sentiment(query: &str, sources: &Sources) -> Value {
             candidates.push(raw_sym.clone());
         }
         if !base_sym.is_empty() && base_sym != raw_sym {
-            candidates.push(base_sym);
+            candidates.push(base_sym.clone());
+        }
+        if !raw_sym.contains('.') && !base_sym.is_empty() {
+            candidates.push(format!("{}.NS", base_sym));
+            candidates.push(format!("{}.BO", base_sym));
         }
         for sym in candidates {
             if sym.is_empty() || !sym.chars().all(|c| c.is_alphanumeric() || c == '.' || c == '-') {
@@ -260,6 +264,8 @@ async fn tool_social_sentiment(query: &str, sources: &Sources) -> Value {
         for q in [
             format!("{} stocktwits OR reddit OR twitter sentiment recent", query),
             format!("{} bullish OR bearish sentiment stock", query),
+            format!("site:stocktwits.com {}", query),
+            format!("site:reddit.com {}", query),
         ] {
             let raw = tool_web_search(&q, sources).await;
             let results: Vec<Value> = raw.get("results").and_then(|v| v.as_array()).cloned().unwrap_or_default();

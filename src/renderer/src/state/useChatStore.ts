@@ -135,12 +135,16 @@ const DEFAULT_PROVIDERS: ProviderConfig[] = Object.entries(PROVIDER_MODELS).filt
 
 function stripLeadingNarration(text: string): string {
   const t = text.trimStart()
-  const split = t.indexOf('\n\n')
-  if (split < 0) return text
-  const first = t.slice(0, split).trim()
-  const lower = first.toLowerCase()
-  const starters = ['running your', 'running the', 'starting with', 'let me', "i'll", 'i will', 'working on', 'gathering', 'pulling', 'fetching', 'now checking', 'now gathering', 'now pulling', "here's", 'here is']
-  if (first.length < 300 && starters.some(st => lower.startsWith(st))) return t.slice(split).trimStart()
+  const starters = ['running your', 'running the', 'starting with', 'starting', 'testing', 'test run', 'let me', "let's", "i'll", 'i will', 'working on', 'gathering', 'pulling', 'fetching', 'to begin', 'first,', 'now checking', 'now gathering', 'now pulling', "here's", 'here is']
+  const isNarration = (first: string) => {
+    const f = first.trim()
+    const lower = f.toLowerCase()
+    return f.length < 300 && starters.some(st => lower.startsWith(st))
+  }
+  const paraSplit = t.indexOf('\n\n')
+  if (paraSplit >= 0 && isNarration(t.slice(0, paraSplit))) return t.slice(paraSplit).trimStart()
+  const nl = t.indexOf('\n')
+  if (nl >= 0 && isNarration(t.slice(0, nl)) && t.slice(nl).trim().length > 0) return t.slice(nl).trimStart()
   return text
 }
 
