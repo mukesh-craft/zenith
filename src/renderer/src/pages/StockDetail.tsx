@@ -15,17 +15,6 @@ const TIME_RANGES = [
   { label: 'Max', range: 'max', interval: '1mo', coinDays: 3650 },
 ]
 
-const RANGE_CAPTIONS: Record<string, string> = {
-  '1d': 'today',
-  '5d': 'past 5 days',
-  '1mo': 'past month',
-  '6mo': 'past 6 months',
-  ytd: 'year to date',
-  '1y': 'past year',
-  '5y': 'past 5 years',
-  max: 'all time',
-}
-
 function fmt(val?: number, decimals = 2): string {
   if (val == null || isNaN(val)) return '—'
   return val.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })
@@ -287,8 +276,8 @@ export default function StockDetail() {
         </div>
         <div className="text-right">
           <div className="text-[28px] text-ivory font-display font-bold tabular-nums">{displaySym}{fmt(price)}</div>
-          <div className={`text-[14px] font-body tabular-nums ${periodStats ? (periodStats.pct >= 0 ? 'text-gain' : 'text-loss') : (change != null && change >= 0 ? 'text-gain' : 'text-loss')}`}>
-            {periodStats ? (periodStats.points >= 0 ? '+' : '') + fmt(periodStats.points) + ' (' + (periodStats.pct >= 0 ? '+' : '') + fmt(periodStats.pct) + '%)' + (RANGE_CAPTIONS[selectedRange] ? ' · ' + RANGE_CAPTIONS[selectedRange] : '') : (change != null && change >= 0 ? '+' : '') + fmt(change) + ' (' + (changePercent != null && changePercent >= 0 ? '+' : '') + fmt(changePercent) + '%)'}
+          <div className={`text-[14px] font-body tabular-nums ${change != null && change >= 0 ? 'text-gain' : 'text-loss'}`}>
+            {change != null && change >= 0 ? '+' : ''}{fmt(change)} ({changePercent != null && changePercent >= 0 ? '+' : ''}{fmt(changePercent)}%)
           </div>
         </div>
       </div>

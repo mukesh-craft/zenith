@@ -107,17 +107,6 @@ const TIME_RANGES = [
   { label: 'Max', range: 'max', interval: '1mo' },
 ]
 
-const RANGE_CAPTIONS: Record<string, string> = {
-  '1d': 'today',
-  '5d': 'past 5 days',
-  '1mo': 'past month',
-  '6mo': 'past 6 months',
-  ytd: 'year to date',
-  '1y': 'past year',
-  '5y': 'past 5 years',
-  max: 'all time',
-}
-
 function formatPrice(price: number, currency?: string): string {
   if (price == null || isNaN(price)) return '--'
   const prefix = getCurrencySymbol(currency)
@@ -505,8 +494,8 @@ export default function MarketDashboard() {
                   </button>
                   <div className="text-right">
                     <div className="text-[22px] text-ivory font-display font-bold tabular-nums">{formatPrice(selectedQuote.price, chartCurrency)}</div>
-                    <div className={`text-[13px] font-body tabular-nums ${periodStats ? (periodStats.pct >= 0 ? 'text-gain' : 'text-loss') : (selectedQuote.change >= 0 ? 'text-gain' : 'text-loss')}`}>
-                      {periodStats ? formatChange(periodStats.points) + ' (' + (periodStats.pct >= 0 ? '+' : '') + periodStats.pct.toFixed(2) + '%)' + (RANGE_CAPTIONS[selectedRange] ? ' · ' + RANGE_CAPTIONS[selectedRange] : '') : formatChange(selectedQuote.change)}
+                    <div className={`text-[13px] font-body tabular-nums ${selectedQuote.change >= 0 ? 'text-gain' : 'text-loss'}`}>
+                      {formatChange(selectedQuote.change)} ({selectedQuote.changePercent >= 0 ? '+' : ''}{selectedQuote.changePercent.toFixed(2)}%)
                     </div>
                   </div>
                 </div>
