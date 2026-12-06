@@ -1407,6 +1407,7 @@ mod tests_rig_local {
     #[test]
     fn rig_agent_roundtrip_mock_local_provider_with_skill_injection() {
         // 1. Distill a skill into a temp DB and recall it for prompt injection.
+        let _ollama_guard = crate::llm::real_ollama_gate::lock();
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::init_db(&conn).unwrap();
         crate::memory::record_episode(&conn, Some("u1"), "Compute SIP returns for RELIANCE portfolio monthly", &["market_quote".to_string(), "calculate".to_string()], "success", "").unwrap();
@@ -1463,6 +1464,7 @@ mod tests_real_ollama {
     #[test]
     #[ignore = "requires a running local Ollama server with a pulled model"]
     fn rig_agent_real_ollama_roundtrip_with_skill_injection() {
+        let _ollama_guard = crate::llm::real_ollama_gate::lock();
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::init_db(&conn).unwrap();
         crate::memory::record_episode(&conn, Some("u1"), "Compute SIP returns for RELIANCE portfolio monthly", &["market_quote".to_string(), "calculate".to_string()], "success", "").unwrap();
@@ -1501,6 +1503,7 @@ mod tests_real_ollama_stream {
     #[test]
     #[ignore = "requires a running local Ollama server with a pulled model"]
     fn rig_streaming_real_ollama_with_fallback() {
+        let _ollama_guard = crate::llm::real_ollama_gate::lock();
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::init_db(&conn).unwrap();
         crate::memory::record_episode(&conn, Some("u1"), "Compute SIP returns for RELIANCE portfolio monthly", &["market_quote".to_string(), "calculate".to_string()], "success", "").unwrap();

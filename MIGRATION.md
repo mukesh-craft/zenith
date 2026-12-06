@@ -522,3 +522,25 @@ with mock payloads - no live provider needed:
   path applies tier via thoughts/max_turns/verification.
 - cargo test: 26 passed + 3 ignored (all 3 real-Ollama tests pass when
   run with --ignored against the local server).
+
+## Local effort budgets on the wire + real-server tier e2e (2026-12-06)
+
+- Direct-path local mapping: EffortConfig now carries local_num_ctx
+  (2048/4096/8192/16384) and local_think (low/medium/high/high).
+  chat_complete_with_effort sends options.num_ctx (+ think for Ollama)
+  to local endpoints, reasoning_effort only to cloud OpenAI-compatible
+  providers - asserted on the captured wire bodies in mock tests for
+  both ollama and openai provider ids.
+- Real-server tier test: all four tiers complete against the installed
+  Ollama (qwen2.5:0.5b) through the direct path, and a Deep-tier
+  verification pass re-checks a wrong answer end-to-end. Real-server
+  tests are serialized with a shared lock (single local runner; parallel
+  suites flaked under contention).
+- Claim hygiene: documentation now states plainly that Rig-path OpenAI
+  providers get no reasoning_effort (no setter exists in Rig 0.47's
+  chat-route typed options) - the tier applies there via
+  thoughts/max_turns/verification, and via reasoning_effort only on
+  the direct completion path.
+- Live Kite sync remains the one manual verification step: it needs
+  the user's own Kite API key/secret in Settings (Keychain-only by
+  design; the assistant cannot supply credentials).

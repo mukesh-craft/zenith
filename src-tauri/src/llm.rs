@@ -75,7 +75,9 @@ pub(crate) fn resolve_provider(conn: &Connection, provider_override: Option<&str
 /// Gemini thought inclusion plus harness-side limits (Rig 0.47 exposes no
 /// chat-route reasoning_effort setter for OpenAI providers, so that path
 /// applies the tier via max_turns and verification passes only).
-/// reasoning_effort is never sent to local endpoints (Ollama/LM Studio).
+/// Local endpoints (Ollama/LM Studio) instead receive per-tier
+/// options.num_ctx + Ollama think level on the direct path; cloud
+/// reasoning_effort is never sent to them.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct EffortConfig {
     pub tier: &'static str,
@@ -83,14 +85,18 @@ pub(crate) struct EffortConfig {
     pub openai_effort: &'static str,
     pub max_turns: usize,
     pub verify_passes: usize,
+    /// Local-endpoint budget (direct path): Ollama/LM Studio context size.
+    pub local_num_ctx: u32,
+    /// Local-endpoint thinking level sent as Ollama think (direct path).
+    pub local_think: &'static str,
 }
 
 pub(crate) fn effort_from_str(s: &str) -> EffortConfig {
     match s.trim().to_lowercase().as_str() {
-        "low" => EffortConfig { tier: "low", thinking_budget: Some(1024), openai_effort: "low", max_turns: 10, verify_passes: 0 },
-        "high" => EffortConfig { tier: "high", thinking_budget: Some(8192), openai_effort: "high", max_turns: 35, verify_passes: 1 },
-        "deep" => EffortConfig { tier: "deep", thinking_budget: Some(16384), openai_effort: "high", max_turns: 50, verify_passes: 2 },
-        _ => EffortConfig { tier: "medium", thinking_budget: Some(4096), openai_effort: "medium", max_turns: 25, verify_passes: 0 },
+        "low" => EffortConfig { tier: "low", thinking_budget: Some(1024), openai_effort: "low", max_turns: 10, verify_passes: 0, local_num_ctx: 2048, local_think: "low" },
+        "high" => EffortConfig { tier: "high", thinking_budget: Some(8192), openai_effort: "high", max_turns: 35, verify_passes: 1, local_num_ctx: 8192, local_think: "high" },
+        "deep" => EffortConfig { tier: "deep", thinking_budget: Some(16384), openai_effort: "high", max_turns: 50, verify_passes: 2, local_num_ctx: 16384, local_think: "high" },
+        _ => EffortConfig { tier: "medium", thinking_budget: Some(4096), openai_effort: "medium", max_turns: 25, verify_passes: 0, local_num_ctx: 4096, local_think: "medium" },
     }
 }
 
@@ -304,7 +310,7 @@ pub(crate) async fn chat_complete_with_effort(
                 if let Some(obj) = body.as_object_mut() { obj.remove("temperature"); }
             }
         }
-        let mut req = client.post(format!("{}/messages", base))
+    let mut req = client.post(format!("{}/messages", base))
             .header("anthropic-version", "2023-06-01")
             .header("content-type", "application/json");
         if !api_key.is_empty() { req = req.header("x-api-key", api_key); }
@@ -325,9 +331,19 @@ pub(crate) async fn chat_complete_with_effort(
         "stream": false,
         "max_tokens": max_tokens,
     });
-        if let Some(cfg) = effort {
-        if matches!(provider_id, "openai" | "google" | "custom" | "deepseek" | "xai") {
-            body["reasoning_effort"] = json!(cfg.openai_effort);
+    if let Some(cfg) = effort {
+        match provider_id {
+            "openai" | "google" | "custom" | "deepseek" | "xai" => {
+                body["reasoning_effort"] = json!(cfg.openai_effort);
+            }
+            "ollama" => {
+                body["options"] = json!({"num_ctx": cfg.local_num_ctx});
+                body["think"] = json!(cfg.local_think);
+            }
+            "lmstudio" => {
+                body["options"] = json!({"num_ctx": cfg.local_num_ctx});
+            }
+            _ => {}
         }
     }
     let mut req = client.post(format!("{}/chat/completions", base)).header("content-type", "application/json");
@@ -363,6 +379,9 @@ mod tests {
         assert_eq!(deep.openai_effort, "high");
         assert_eq!(effort_from_str("nonsense").tier, "medium");
         assert_eq!(effort_from_str("DEEP").tier, "deep");
+        assert!(low.local_num_ctx < med.local_num_ctx && med.local_num_ctx < high.local_num_ctx && high.local_num_ctx < deep.local_num_ctx);
+        assert_eq!(low.local_think, "low");
+        assert_eq!(deep.local_num_ctx, 16384);
     }
 }
 
@@ -445,9 +464,12 @@ mod tests_mock {
         let captured = bodies.lock().unwrap()[0].clone();
         assert!(captured.contains("calculate tool for SIP"), "skill text must reach the local provider: {}", captured);
         assert!(!captured.contains("reasoning_effort"), "local endpoint must not receive reasoning_effort: {}", captured);
+        assert!(captured.contains("num_ctx") && captured.contains("8192"), "ollama high tier must send num_ctx 8192: {}", captured);
+        assert!(captured.contains("think") && captured.contains("high"), "ollama high tier must send think=high");
         let _ = run_async(chat_complete_with_effort("openai", "gpt-x", &base, "", msgs, 0.3, 512, Some(eff))).unwrap();
         let captured2 = bodies.lock().unwrap()[1].clone();
         assert!(captured2.contains("\"reasoning_effort\":\"high\""), "openai path should carry the effort tier: {}", captured2);
+        assert!(!captured2.contains("num_ctx"), "openai path must not receive local num_ctx: {}", captured2);
     }
 }
 
@@ -511,5 +533,16 @@ mod tests_autodetect {
         assert_eq!(r.get("detected").and_then(|v| v.as_bool()), Some(false));
         let conn = state.0.lock().unwrap();
         assert_eq!(scoped_setting(&conn, "selectedProvider").as_deref(), Some("google"));
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod real_ollama_gate {
+    use std::sync::{Mutex, MutexGuard, OnceLock};
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    /// Serialize ignored real-server tests: one local Ollama runner serves
+    /// one model at a time reliably; parallel suites contend and flake.
+    pub(crate) fn lock() -> MutexGuard<'static, ()> {
+        LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner())
     }
 }

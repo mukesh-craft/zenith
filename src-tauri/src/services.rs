@@ -1278,6 +1278,7 @@ mod tests_e2e_local {
     #[test]
     #[ignore = "requires a running local Ollama server with a pulled model"]
     fn real_ollama_tiers_and_verification_e2e() {
+        let _ollama_guard = crate::llm::real_ollama_gate::lock();
         let base = std::env::var("ZENITH_OLLAMA_BASE").unwrap_or_else(|_| "http://127.0.0.1:11434/v1".to_string());
         let model = std::env::var("ZENITH_OLLAMA_MODEL").unwrap_or_else(|_| "qwen2.5:0.5b".to_string());
         let cands = vec![model.clone()];
@@ -1287,8 +1288,14 @@ mod tests_e2e_local {
             json!({"role": "system", "content": "You are a finance assistant. Answer concisely with the number."}),
             json!({"role": "user", "content": "SIP 10000 monthly for 10 years at 12% annual return: future value?"}),
         ];
-        let out = run_async(llm::chat_complete_with_effort("ollama", &model, &base, "", msgs, 0.3, 512, Some(low))).unwrap();
+        let out = run_async(llm::chat_complete_with_effort("ollama", &model, &base, "", msgs.clone(), 0.3, 512, Some(low))).unwrap();
         assert!(out.chars().any(|c| c.is_ascii_digit()) && out.len() > 10, "low-tier local reply: {}", out);
+        for tier_name in ["low", "medium", "high", "deep"] {
+            let tier = llm::effort_from_str(tier_name);
+            let o = run_async(llm::chat_complete_with_effort("ollama", &model, &base, "", msgs.clone(), 0.3, 512, Some(tier))).unwrap();
+            assert!(!o.trim().is_empty(), "tier {} must get a reply", tier_name);
+            eprintln!("OLLAMA-TIER {} reply[:120]={}", tier_name, &o[..o.len().min(120)]);
+        }
 
         let deep = llm::effort_from_str("deep");
         assert_eq!(deep.verify_passes, 2);
