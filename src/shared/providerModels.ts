@@ -38,10 +38,15 @@ export const PROVIDER_MODELS: Record<string, string[]> = {
     'claude-3-5-haiku-20241022',
   ],
   google: [
+    // Free-tier models first (3.x models require billing on many projects).
+    'gemini-2.5-flash-lite',
+    'gemini-2.5-flash',
+    'gemini-2.0-flash',
+    'gemini-2.0-flash-lite',
     'gemini-3.5-flash',
+    'gemini-3.1-flash-lite',
     'gemini-3.5',
     'gemini-3.1-pro',
-    'gemini-3.1-flash-lite',
     'gemini-3.1-flash',
   ],
   groq: [

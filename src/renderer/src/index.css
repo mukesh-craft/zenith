@@ -318,6 +318,18 @@ body {
   }
 }
 
+/* Chat textarea lives inside the pill container — it must never draw its own box. */
+.chatbox-textarea {
+  border: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+}
+.chatbox-textarea:focus {
+  border: none !important;
+  box-shadow: none !important;
+  outline: none !important;
+}
+
 .material-symbols-outlined {
   font-variation-settings:
     'FILL' 0,

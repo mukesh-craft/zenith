@@ -422,8 +422,8 @@ fn init_db(conn: &Connection) -> Result<(), String> {
                 "INSERT OR IGNORE INTO providers (id, name, base_url, models, requires_api_key) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![id, name, base_url, models.to_string(), requires],
             ).map_err(|e| e.to_string())?;
-            // Backfill model lists for rows seeded empty by earlier builds.
-            let _ = conn.execute("UPDATE providers SET models = ?1 WHERE id = ?2 AND (models = '[]' OR models IS NULL)", params![models.to_string(), id]);
+            // Keep seeded metadata (models/base URL/name) in sync across builds.
+            let _ = conn.execute("UPDATE providers SET models = ?1, base_url = ?2, name = ?3 WHERE id = ?4", params![models.to_string(), base_url, name, id]);
         }
     }
     Ok(())

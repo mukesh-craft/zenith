@@ -383,11 +383,7 @@ export default function Chat() {
 
           {/* Chat Input Bar — pill shape per spec */}
           <form onSubmit={handleSubmit} className="relative">
-            <div className={`flex items-end gap-2 bg-slate rounded-full border transition-all duration-150 ${
-              isInputFocused
-                ? 'border-brass'
-                : 'border-hairline'
-            }`}>
+            <div className="flex items-end gap-1 rounded-[26px] border border-white/[0.1] bg-white/[0.06] py-1.5 pl-1.5 pr-1.5 transition-all duration-150 focus-within:border-accent/60 focus-within:ring-[3px] focus-within:ring-accent/25">
               {/* File Upload */}
               <button
                 type="button"
@@ -408,7 +404,7 @@ export default function Chat() {
                 onFocus={() => setIsInputFocused(true)}
                 onBlur={() => setIsInputFocused(false)}
                 rows={1}
-                className="flex-1 bg-transparent border-none text-[14px] text-ivory resize-none focus:ring-0 placeholder:text-ash py-3 min-h-[44px] max-h-[200px] font-body"
+                className="chatbox-textarea flex-1 px-1 py-2 text-[14px] text-ivory resize-none outline-none placeholder:text-ash min-h-[44px] max-h-[200px] font-body"
                 placeholder={attachedFileIds.length > 0 ? 'Ask about your data...' : 'Ask your intelligent financial query here…'}
                 disabled={isStreaming}
               />
