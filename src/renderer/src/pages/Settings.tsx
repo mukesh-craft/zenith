@@ -144,6 +144,12 @@ export default function Settings() {
       <div className="bg-slate border border-hairline rounded-lg p-5 mb-5">
         <h3 className="text-[14px] font-semibold text-ivory font-body mb-1">Select Provider</h3>
         <p className="text-[13px] text-fog font-body mb-4">Save your API key, then select a model</p>
+        <div className="flex items-center gap-3 mb-4 flex-wrap">
+          <button onClick={async () => { try { const r: any = await window.api.localAutodetect(); if (r?.detected) window.location.reload(); else setFetchError('No local Ollama or LM Studio server found on this Mac.') } catch (e: any) { setFetchError(e?.message || 'Local detection failed') } }} className="px-3 py-1.5 rounded-[6px] text-[12px] font-body border border-brass/40 text-brass hover:bg-brass/10 transition-colors">
+            Detect local AI (Ollama / LM Studio)
+          </button>
+          <span className="text-[11px] text-ash font-body">Local models run 100% on-device — no API key needed. Cloud providers are opt-in.</span>
+        </div>
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2">
           {customProviders.map((p) => (
             <button

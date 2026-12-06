@@ -155,6 +155,7 @@ const api: Api = {
   harnessRevert: (id) => call('harness_revert', { id }),
   backtestEvolve: (symbol, strategy, initialCapital, range, interval, config) =>
     call('backtest_evolve', { symbol, strategy, initialCapital, range, interval, config }),
+  localAutodetect: () => call('local_autodetect'),
 
   // Market
   getMarketQuote: (symbol) => call('market_quote', { symbol }),

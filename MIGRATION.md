@@ -499,3 +499,26 @@ with mock payloads - no live provider needed:
   max_turns, verification passes, and Gemini thought inclusion; the
   direct completion path sends reasoning_effort to cloud
   OpenAI-compatible providers and never to local endpoints.
+
+## Local-first default path (2026-12-06)
+
+- Auto-detection: at startup (and via Settings -> Detect local AI) the
+  app probes Ollama (127.0.0.1:11434) then LM Studio (1234/v1) with 2s
+  timeouts. Only when the user has NOT explicitly selected a provider
+  does it adopt the local server as default (selectedProvider/Model in
+  scoped settings, provider model list refreshed from /api/tags). Cloud
+  providers remain strictly opt-in through Settings; an explicit cloud
+  selection is never overridden (unit-tested both ways on temp DBs with
+  a mock Ollama server).
+- Real-server e2e coverage now spans the whole local path:
+  Rig completion + streaming (with production fallback) + skill
+  injection (previous turn), plus Low-tier direct completion and a
+  Deep-tier recursive verification pass against the real server
+  (services tests_e2e_local, ignored-by-default, passes explicitly).
+- Claim correction: Rig 0.47 has no chat-route reasoning_effort setter
+  for OpenAI providers, so no UI/docs/code claims it applies there.
+  The accurate mapping is documented on EffortConfig: direct path sends
+  reasoning_effort (cloud OpenAI-compatible only, never local), Rig
+  path applies tier via thoughts/max_turns/verification.
+- cargo test: 26 passed + 3 ignored (all 3 real-Ollama tests pass when
+  run with --ignored against the local server).

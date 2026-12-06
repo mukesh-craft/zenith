@@ -1071,6 +1071,14 @@ pub fn run() {
             let conn = Connection::open(&db_path)?;
             init_db(&conn)?;
             app.manage(DbState(Mutex::new(conn)));
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Some(state) = handle.try_state::<DbState>() {
+                        let _ = crate::llm::run_local_autodetect(state.inner()).await;
+                    }
+                });
+            }
             app.manage(ConfirmState(std::sync::Mutex::new(std::collections::HashMap::new())));
             Ok(())
         })
@@ -1176,6 +1184,7 @@ pub fn run() {
             harness::harness_optimize,
             harness::harness_runs,
             harness::harness_revert,
+            llm::local_autodetect,
             backtest::backtest_evolve,
             backtest::backtest_analyze,
         ])

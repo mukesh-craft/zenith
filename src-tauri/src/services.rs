@@ -1260,3 +1260,44 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
         "confidence": 0.5,
     }))
 }
+
+#[cfg(test)]
+mod tests_e2e_local {
+    use super::*;
+
+    fn run_async<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(f)
+    }
+
+    /// Full local path against a real Ollama server: direct completion at Low
+    /// effort (local endpoint must not receive reasoning_effort - covered by
+    /// the wire unit test) and a Deep-tier recursive verification pass that
+    /// re-checks a wrong answer. Ignored by default; run explicitly with a
+    /// local server up:
+    ///   cargo test real_ollama_tiers_and_verification -- --ignored --nocapture
+    #[test]
+    #[ignore = "requires a running local Ollama server with a pulled model"]
+    fn real_ollama_tiers_and_verification_e2e() {
+        let base = std::env::var("ZENITH_OLLAMA_BASE").unwrap_or_else(|_| "http://127.0.0.1:11434/v1".to_string());
+        let model = std::env::var("ZENITH_OLLAMA_MODEL").unwrap_or_else(|_| "qwen2.5:0.5b".to_string());
+        let cands = vec![model.clone()];
+
+        let low = llm::effort_from_str("low");
+        let msgs = vec![
+            json!({"role": "system", "content": "You are a finance assistant. Answer concisely with the number."}),
+            json!({"role": "user", "content": "SIP 10000 monthly for 10 years at 12% annual return: future value?"}),
+        ];
+        let out = run_async(llm::chat_complete_with_effort("ollama", &model, &base, "", msgs, 0.3, 512, Some(low))).unwrap();
+        assert!(out.chars().any(|c| c.is_ascii_digit()) && out.len() > 10, "low-tier local reply: {}", out);
+
+        let deep = llm::effort_from_str("deep");
+        assert_eq!(deep.verify_passes, 2);
+        let revised = run_async(verify_and_revise(
+            "ollama", &base, "", &model, &cands, deep,
+            "SIP 10000 monthly for 10 years at 12% annual return: future value?",
+            "The future value is 500,000.".to_string(),
+        ));
+        assert!(!revised.trim().is_empty(), "verification pass must return an answer");
+        eprintln!("OLLAMA-VERIFY revised[:200]={}", &revised[..revised.len().min(200)]);
+    }
+}

@@ -4,6 +4,7 @@
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::time::Duration;
+use tauri::State;
 
 
 fn scoped_setting(conn: &Connection, key: &str) -> Option<String> {
@@ -69,9 +70,12 @@ pub(crate) fn resolve_provider(conn: &Connection, provider_override: Option<&str
 
 /// User-selected reasoning effort tier (TopBar segmented control, persisted
 /// as the reasoningEffort setting). Maps to provider-native knobs where
-/// they exist (OpenAI-compatible reasoning_effort, Anthropic thinking
-/// budgets, Gemini thought inclusion via Rig) plus harness-side limits:
-/// agent max_turns and recursive self-verification passes in services.
+/// they exist: on the DIRECT completion path, OpenAI-compatible
+/// reasoning_effort and Anthropic thinking budgets; on the Rig agent path,
+/// Gemini thought inclusion plus harness-side limits (Rig 0.47 exposes no
+/// chat-route reasoning_effort setter for OpenAI providers, so that path
+/// applies the tier via max_turns and verification passes only).
+/// reasoning_effort is never sent to local endpoints (Ollama/LM Studio).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct EffortConfig {
     pub tier: &'static str,
@@ -96,6 +100,85 @@ pub(crate) fn effort_from_setting(conn: &Connection) -> EffortConfig {
         .unwrap_or_else(|| effort_from_str("medium"))
 }
 
+
+fn set_scoped_setting(conn: &Connection, user_id: Option<&str>, key: &str, value: &str) -> Result<(), String> {
+    let k = match user_id { Some(u) => format!("user:{}:{}", u, key), None => key.to_string() };
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        rusqlite::params![k, value],
+    ).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+async fn probe_ollama_models(client: &reqwest::Client, native_base: &str) -> Option<Vec<String>> {
+    let base = native_base.trim_end_matches('/');
+    let version = client.get(format!("{}/api/version", base)).send().await.ok()?;
+    if !version.status().is_success() { return None; }
+    let tags = client.get(format!("{}/api/tags", base)).send().await.ok()?;
+    if !tags.status().is_success() { return None; }
+    let body: Value = tags.json().await.ok()?;
+    let names: Vec<String> = body.get("models")?.as_array()?.iter().filter_map(|m| m.get("name").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
+    if names.is_empty() { None } else { Some(names) }
+}
+
+async fn probe_lmstudio_models(client: &reqwest::Client, base: &str) -> Option<Vec<String>> {
+    let base = base.trim_end_matches('/');
+    let resp = client.get(format!("{}/models", base)).send().await.ok()?;
+    if !resp.status().is_success() { return None; }
+    let body: Value = resp.json().await.ok()?;
+    let names: Vec<String> = body.get("data")?.as_array()?.iter().filter_map(|m| m.get("id").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
+    if names.is_empty() { None } else { Some(names) }
+}
+
+/// Local-first default: when the user has not explicitly chosen a provider
+/// and a local Ollama (preferred) or LM Studio server answers on this Mac,
+/// select it (and its first pulled model) as the default. Cloud providers
+/// stay strictly opt-in via Settings. Never overrides an explicit choice.
+pub(crate) async fn run_local_autodetect_bases(state: &crate::DbState, ollama_native: &str, lmstudio_base: &str) -> Result<Value, String> {
+    let (already_selected, user_id) = {
+        let conn = state.0.lock().map_err(|e| e.to_string())?;
+        (scoped_setting(&conn, "selectedProvider").map(|s| !s.trim().is_empty()).unwrap_or(false), crate::session_user_id(&conn))
+    };
+    if already_selected {
+        return Ok(json!({"detected": false, "reason": "provider already selected"}));
+    }
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(2)).build().map_err(|e| e.to_string())?;
+    let found: Option<(&str, Vec<String>)> = match probe_ollama_models(&client, ollama_native).await {
+        Some(models) => Some(("ollama", models)),
+        None => match probe_lmstudio_models(&client, lmstudio_base).await {
+            Some(models) => Some(("lmstudio", models)),
+            None => None,
+        },
+    };
+    let Some((provider, models)) = found else {
+        return Ok(json!({"detected": false}));
+    };
+    let model = models.first().cloned().unwrap_or_default();
+    {
+        let conn = state.0.lock().map_err(|e| e.to_string())?;
+        if scoped_setting(&conn, "selectedProvider").map(|s| !s.trim().is_empty()).unwrap_or(false) {
+            return Ok(json!({"detected": false, "reason": "provider already selected"}));
+        }
+        set_scoped_setting(&conn, user_id.as_deref(), "selectedProvider", provider)?;
+        if !model.is_empty() {
+            set_scoped_setting(&conn, user_id.as_deref(), "selectedModel", &model)?;
+        }
+        conn.execute(
+            "UPDATE providers SET models = ?1 WHERE id = ?2",
+            rusqlite::params![json!(models).to_string(), provider],
+        ).map_err(|e| e.to_string())?;
+    }
+    Ok(json!({"detected": true, "provider": provider, "model": model, "models": models}))
+}
+
+pub(crate) async fn run_local_autodetect(state: &crate::DbState) -> Result<Value, String> {
+    run_local_autodetect_bases(state, "http://127.0.0.1:11434", "http://127.0.0.1:1234/v1").await
+}
+
+#[tauri::command]
+pub(crate) async fn local_autodetect(state: State<'_, crate::DbState>) -> Result<Value, String> {
+    run_local_autodetect(&state).await
+}
 pub(crate) async fn chat_complete(
     conn: &Connection,
     provider_override: Option<&str>,
@@ -365,5 +448,68 @@ mod tests_mock {
         let _ = run_async(chat_complete_with_effort("openai", "gpt-x", &base, "", msgs, 0.3, 512, Some(eff))).unwrap();
         let captured2 = bodies.lock().unwrap()[1].clone();
         assert!(captured2.contains("\"reasoning_effort\":\"high\""), "openai path should carry the effort tier: {}", captured2);
+    }
+}
+
+#[cfg(test)]
+mod tests_autodetect {
+    use super::*;
+
+    fn run_async<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(f)
+    }
+
+    fn temp_state() -> crate::DbState {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::init_db(&conn).unwrap();
+        crate::DbState(std::sync::Mutex::new(conn))
+    }
+
+    fn mock_ollama() -> (usize, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        test_support::start_mock(|path, _body| {
+            if path.contains("/api/version") {
+                json!({"version": "0.40.21"}).to_string()
+            } else if path.contains("/api/tags") {
+                json!({"models": [{"name": "qwen2.5:0.5b"}, {"name": "llama3.2:1b"}]}).to_string()
+            } else {
+                json!({}).to_string()
+            }
+        })
+    }
+
+    #[test]
+    fn autodetect_selects_ollama_only_when_unset() {
+        let (port, _bodies) = mock_ollama();
+        let state = temp_state();
+        let base = format!("http://127.0.0.1:{}", port);
+        let r = run_async(run_local_autodetect_bases(&state, &base, "http://127.0.0.1:9/v1")).unwrap();
+        assert_eq!(r.get("detected").and_then(|v| v.as_bool()), Some(true), "{}", r);
+        assert_eq!(r.get("provider").and_then(|v| v.as_str()), Some("ollama"));
+        assert_eq!(r.get("model").and_then(|v| v.as_str()), Some("qwen2.5:0.5b"));
+        {
+            let conn = state.0.lock().unwrap();
+            assert_eq!(scoped_setting(&conn, "selectedProvider").as_deref(), Some("ollama"));
+            assert_eq!(scoped_setting(&conn, "selectedModel").as_deref(), Some("qwen2.5:0.5b"));
+            let models_json: String = conn.query_row("SELECT models FROM providers WHERE id = 'ollama'", [], |row| row.get(0)).unwrap();
+            assert!(models_json.contains("qwen2.5:0.5b"), "provider models updated: {}", models_json);
+        }
+        // Second run: a selection now exists, so autodetect is a no-op.
+        let r2 = run_async(run_local_autodetect_bases(&state, &base, "http://127.0.0.1:9/v1")).unwrap();
+        assert_eq!(r2.get("detected").and_then(|v| v.as_bool()), Some(false));
+    }
+
+    #[test]
+    fn autodetect_respects_explicit_cloud_selection() {
+        let (port, _bodies) = mock_ollama();
+        let state = temp_state();
+        {
+            let conn = state.0.lock().unwrap();
+            set_scoped_setting(&conn, None, "selectedProvider", "google").unwrap();
+        }
+        let base = format!("http://127.0.0.1:{}", port);
+        let r = run_async(run_local_autodetect_bases(&state, &base, "http://127.0.0.1:9/v1")).unwrap();
+        assert_eq!(r.get("detected").and_then(|v| v.as_bool()), Some(false));
+        let conn = state.0.lock().unwrap();
+        assert_eq!(scoped_setting(&conn, "selectedProvider").as_deref(), Some("google"));
     }
 }
