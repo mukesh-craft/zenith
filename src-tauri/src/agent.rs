@@ -1366,6 +1366,27 @@ pub(crate) async fn run_rig_chat(
             }
             return Ok((final_text, collected, model_name.clone(), reasoning_all, activities, thinking_ms));
         }
+        // Route-around for OpenAI-compatible local endpoints (Ollama/LM
+        // Studio via /v1): Rig's streaming handler may finish with no text
+        // events against some local servers even though the model answered.
+        // Retry once non-streaming on the same agent before giving up on
+        // this candidate; emit the text as one chunk so the UI shows it.
+        if final_text.trim().is_empty() {
+            if let Ok(resp) = agent.prompt(prompt).history(&history).max_turns(effort.max_turns).await {
+                let text = resp.output().to_string();
+                if !text.trim().is_empty() {
+                    let _ = app.emit("chat-chunk", text.clone());
+                    let collected = sources.lock().map(|g| g.clone()).unwrap_or_default();
+                    let thinking_ms = if reasoning_ms > 0 { reasoning_ms } else { first_text_ms.unwrap_or_else(|| run_start.elapsed().as_millis() as i64) };
+                    for a in activities.iter_mut() {
+                        if a.get("status").and_then(|v| v.as_str()) == Some("running") {
+                            a["status"] = json!("done");
+                        }
+                    }
+                    return Ok((text, collected, model_name.clone(), reasoning_all, activities, thinking_ms));
+                }
+            }
+        }
         last_err = stream_err.unwrap_or_else(|| "empty response from model".to_string());
     }
     Err(format!("{} (tried models: {})", last_err, tried.join(", ")))
@@ -1401,8 +1422,8 @@ mod tests_rig_local {
             // production chat path falls back to the direct cascade on an
             // empty agent reply, which this JSON shape satisfies).
             if body.contains("\"stream\":true") {
-                let chunk = |content: &str, finish: Option<&str>| format!("data: {}\n\n", json!({"id": "chatcmpl-test", "object": "chat.completion.chunk", "created": 1700000000, "model": "llama3.1", "choices": [{"index": 0, "delta": {"content": content}, "finish_reason": finish}]}));
-                format!("{}data: [DONE]\n\n", chunk("Local SIP future value is **232,339**.", Some("stop")))
+                let chunk = |content: &str, finish: Option<&str>| format!("data: {}\r\n\r\n", json!({"id": "chatcmpl-test", "object": "chat.completion.chunk", "created": 1700000000, "model": "llama3.1", "choices": [{"index": 0, "delta": {"content": content}, "finish_reason": finish}]}));
+                format!("{}data: [DONE]\r\n\r\n", chunk("Local SIP future value is **232,339**.", Some("stop")))
             } else {
                 json!({"id": "chatcmpl-test", "object": "chat.completion", "model": "llama3.1", "choices": [{"index": 0, "message": {"role": "assistant", "content": "Local SIP future value is **232,339**."}, "finish_reason": "stop"}]}).to_string()
             }
@@ -1460,5 +1481,53 @@ mod tests_real_ollama {
         let has_digit = dbg.chars().any(|c| c.is_ascii_digit());
         let preview = dbg.get(..600).unwrap_or(&dbg);
         assert!(has_digit && dbg.len() > 100, "real Ollama reply must be substantive: {}", preview);
+    }
+}
+
+#[cfg(test)]
+mod tests_real_ollama_stream {
+    use super::*;
+
+    fn run_async<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(f)
+    }
+
+    /// Streaming path against a real local Ollama server through the Rig
+    /// agent: consume Text stream events exactly like run_rig_chat does, and
+    /// if the stream yields no text (the OpenAI-compatible streaming quirk
+    /// production now routes around), fall back to prompt().await - the same
+    /// fallback run_rig_chat performs. Ignored by default; run explicitly:
+    ///   cargo test rig_streaming_real_ollama -- --ignored --nocapture
+    #[test]
+    #[ignore = "requires a running local Ollama server with a pulled model"]
+    fn rig_streaming_real_ollama_with_fallback() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::init_db(&conn).unwrap();
+        crate::memory::record_episode(&conn, Some("u1"), "Compute SIP returns for RELIANCE portfolio monthly", &["market_quote".to_string(), "calculate".to_string()], "success", "").unwrap();
+        let skills = crate::memory::recall_skills(&conn, Some("u1"), "SIP returns RELIANCE portfolio", 3);
+        let skills_text = crate::memory::format_skills_for_prompt(&skills);
+        assert!(skills_text.contains("calculate"));
+        let base = std::env::var("ZENITH_OLLAMA_BASE").unwrap_or_else(|_| "http://127.0.0.1:11434/v1".to_string());
+        let model_name = std::env::var("ZENITH_OLLAMA_MODEL").unwrap_or_else(|_| "qwen2.5:0.5b".to_string());
+        let model = build_model("ollama", &model_name, &base, "").unwrap();
+        let preamble = format!("You are Zenith, a finance assistant. Answer concisely with concrete numbers.\n\n{}", skills_text);
+        let agent = AgentBuilder::new(model).preamble(preamble).build();
+        let (streamed, via) = run_async(async {
+            let mut stream = agent.prompt("Compute SIP returns: 10000 monthly for 10 years at 12% annual return. Give the future value.").max_turns(10).stream();
+            let mut out = String::new();
+            while let Some(item) = stream.next().await {
+                if let Ok(MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Text { text: t, .. }))) = item {
+                    out.push_str(&t);
+                }
+            }
+            if out.trim().is_empty() {
+                let resp = agent.prompt("Compute SIP returns: 10000 monthly for 10 years at 12% annual return. Give the future value.").max_turns(10).await.unwrap();
+                (resp.output().to_string(), "fallback-completion")
+            } else {
+                (out, "streaming")
+            }
+        });
+        eprintln!("OLLAMA-STREAM-VIA={} len={}", via, streamed.len());
+        assert!(streamed.chars().any(|c| c.is_ascii_digit()) && streamed.len() > 20, "real streamed/fallback reply must be substantive via {}: {}", via, &streamed[..streamed.len().min(300)]);
     }
 }

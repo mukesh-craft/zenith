@@ -245,6 +245,7 @@ export default function Backtester() {
   const [oos, setOos] = useState<{ oosReturn: number; oosSharpe: number; folds: number } | null>(null)
   const [evolving, setEvolving] = useState(false)
   const [evolveResult, setEvolveResult] = useState<any>(null)
+  const [autoEvolve, setAutoEvolve] = useState(true)
   const searchRef = useRef<HTMLDivElement>(null)
   const savedPanelRef = useRef<HTMLDivElement>(null)
 
@@ -348,6 +349,7 @@ export default function Backtester() {
         )
       }
       if (res?.error) { setError(res.error) } else { setResult(res) }
+      let wfSharpe: number | null = null
       if (!res?.error && mode === 'single' && walkForwardOn) {
         try {
           const wf = await window.api.runWalkForward(
@@ -356,8 +358,18 @@ export default function Backtester() {
             selectedStrategy === 'buy_and_hold' ? {} : config
           )
           if (wf?.error) setError(`Walk-forward: ${wf.error}`)
-          else setOos(wf)
+          else { setOos(wf); wfSharpe = typeof wf.oosSharpe === 'number' ? wf.oosSharpe : null }
         } catch (e: any) { setError(`Walk-forward: ${e.message || 'failed'}`) }
+      }
+      if (!res?.error && mode === 'single' && autoEvolve) {
+        const failedThresholds = (typeof res.sharpeRatio === 'number' && res.sharpeRatio < 0.3) || (typeof res.maxDrawdown === 'number' && res.maxDrawdown > 25) || (wfSharpe !== null && wfSharpe < 0.3)
+        if (failedThresholds) {
+          try {
+            const rangeConfig = TIME_RANGES.find(r => r.value === timeRange)
+            const evo: any = await window.api.backtestEvolve(symbol, selectedStrategy, initialCapital, timeRange, rangeConfig?.interval || timeInterval, selectedStrategy === 'buy_and_hold' ? {} : config)
+            if (!evo?.error) setEvolveResult({ ...evo, reason: 'Auto-triggered after failed run: ' + (evo.reason || '') })
+          } catch {}
+        }
       }
     } catch (e: any) { setError(e.message || 'Backtest failed') }
     setRunning(false)
@@ -836,6 +848,12 @@ export default function Backtester() {
             )}
           </button>
 
+          {mode === 'single' && (
+            <label className="flex items-center gap-2 mt-3 text-[12px] text-fog font-body cursor-pointer select-none">
+              <input type="checkbox" checked={autoEvolve} onChange={(e) => setAutoEvolve(e.target.checked)} className="accent-brass" />
+              Auto-evolve when a run fails thresholds (Sharpe &lt; 0.3 · max drawdown &gt; 25% · OOS Sharpe &lt; 0.3)
+            </label>
+          )}
           {mode === 'single' && (
             <button
               onClick={runEvolve}

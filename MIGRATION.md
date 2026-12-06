@@ -473,3 +473,29 @@ with mock payloads - no live provider needed:
   lists every executed variant. Falls back to spec_execution's single
   baseline variant, then to unadjusted scoring, when python3 is absent.
 - cargo test: 24 passed + 1 ignored (real Ollama, passes when run).
+
+## Auto-evolve trigger + Rig streaming route-around + real Ollama streaming (2026-12-06)
+
+- Backtester auto-evolution: after any single-symbol run, if the result
+  fails thresholds (Sharpe < 0.3, max drawdown > 25%, or walk-forward OOS
+  Sharpe < 0.3 when enabled), evolve runs automatically (toggleable,
+  on by default) and the panel is labeled Auto-triggered. Manual
+  Self-Evolve remains available regardless of thresholds.
+- Rig streaming route-around: run_rig_chat now retries once via
+  non-streaming prompt() when a stream completes with no text (observed
+  with Rig 0.47's OpenAI streaming handler against local
+  OpenAI-compatible endpoints) and emits the recovered text as one
+  chunk, before falling through to the next candidate / direct cascade.
+- Real Ollama streaming verified: against the locally installed server
+  (0.40.21, qwen2.5:0.5b) Rig Text stream events arrive normally
+  (488 chars in test), so the earlier empty-stream behavior was a mock
+  SSE fidelity issue (LF-only separators; mock now uses CRLF). Both
+  ignored-by-default real-server tests (completion + streaming with
+  skill injection) pass explicitly; cargo test: 24 passed, 2 ignored.
+- Rig-path OpenAI reasoning_effort remains unapplied by design:
+  Rig 0.47 typed options expose no chat-route reasoning_effort setter
+  (only Responses-route reasoning options, which our chat-completions
+  client does not use). Effort still applies on that path via
+  max_turns, verification passes, and Gemini thought inclusion; the
+  direct completion path sends reasoning_effort to cloud
+  OpenAI-compatible providers and never to local endpoints.
