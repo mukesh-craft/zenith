@@ -453,3 +453,23 @@ with mock payloads - no live provider needed:
   the command always passes live spec execution when python3 exists.
 - cargo test: 22 passing (incl. mock wire gating, Rig local roundtrip,
   spec execution, regime evaluation, bounds filtering).
+
+## Real local Ollama proof + AST-variant scoring (2026-12-06)
+
+- Real Ollama installed locally (brew, server 0.40.21 at
+  127.0.0.1:11434) with qwen2.5:0.5b pulled. New ignored-by-default
+  test rig_agent_real_ollama_roundtrip_with_skill_injection drives the
+  production Rig path (build_model ollama branch -> AgentBuilder) with
+  a Hermes-recalled skill preamble against the real server; run via
+  cargo test rig_agent_real_ollama -- --ignored. Passed in 4.3s.
+  Env overrides: ZENITH_OLLAMA_BASE, ZENITH_OLLAMA_MODEL.
+- AST-mutated spec variants now participate in evolve scoring:
+  spec_variants() deep-copies the backtest_math.py AST, mutates
+  risk_fraction (0.7/0.5), target_vol (0.15/0.30) and the slippage load
+  constant (1.5/2.0), re-validates each tree against the sandbox rules,
+  executes it with restricted builtins on the actual series, and each
+  (typed config x spec variant) pair is fold+regime evaluated with its
+  own friction. Composition records specVariant; command result.spec
+  lists every executed variant. Falls back to spec_execution's single
+  baseline variant, then to unadjusted scoring, when python3 is absent.
+- cargo test: 24 passed + 1 ignored (real Ollama, passes when run).

@@ -659,6 +659,108 @@ print(json.dumps({"volScale": mod.volatility_scale(vol), "slippageBps": mod.slip
         v.get("positionSize").and_then(|x| x.as_i64())?,
     ))
 }
+/// One executed backtest_math.py variant (AST-mutated constants).
+#[derive(Clone, Debug)]
+pub(crate) struct SpecVariantExec {
+    pub name: String,
+    pub vol_scale: f64,
+    pub slippage_bps: f64,
+    pub position_size: i64,
+}
+
+/// AST-mutate backtest_math.py variants (position sizing, volatility
+/// targeting, slippage loading), re-validate each mutated tree against the
+/// sandbox rules, execute it with restricted builtins on this series, and
+/// return per-variant (vol_scale, slippage_bps, position_size). Empty when
+/// python3 is unavailable - evolve then runs on typed mutations only.
+pub(crate) fn spec_variants(points: &[Value]) -> Vec<SpecVariantExec> {
+    let closes: Vec<f64> = points.iter().filter_map(|v| v.get("close").and_then(|x| x.as_f64())).collect();
+    if closes.len() < 21 { return Vec::new(); }
+    let path = format!("{}/assets/backtest_math.py", env!("CARGO_MANIFEST_DIR"));
+    let script = r#"
+import ast, copy, importlib.util, json, math, sys
+data = json.load(sys.stdin)
+closes = data["closes"]
+capital = data.get("capital", 100000.0)
+rets = [(closes[i]-closes[i-1])/closes[i-1] for i in range(1, len(closes)) if closes[i-1] > 0]
+mean = sum(rets) / len(rets)
+var = sum((r-mean)**2 for r in rets) / len(rets)
+vol = math.sqrt(var) * math.sqrt(252)
+src = open(sys.argv[1]).read()
+base_tree = ast.parse(src)
+def mutate_arg(tree, fn_name, arg_name, value):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == fn_name:
+            names = [a.arg for a in node.args.args]
+            if arg_name not in names: return False
+            idx = names.index(arg_name)
+            d = node.args.defaults[idx - (len(names) - len(node.args.defaults))]
+            if isinstance(d, ast.Constant):
+                d.value = value
+                return True
+    return False
+def mutate_slip(tree, load):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == "slippage_bps":
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.Add) and isinstance(sub.left, ast.Constant) and isinstance(sub.left.value, (int, float)):
+                    sub.left.value = load
+                    return True
+    return False
+allowed = {"min": min, "max": max, "abs": abs, "int": int, "float": float, "round": round, "len": len, "range": range}
+own = {"position_size", "volatility_scale", "slippage_bps"}
+variants = [("baseline", {}), ("risk70", {"risk_fraction": 0.7}), ("risk50", {"risk_fraction": 0.5}), ("targetvol15", {"target_vol": 0.15}), ("targetvol30", {"target_vol": 0.30}), ("slipload15", {"_slip": 1.5}), ("slipload20", {"_slip": 2.0})]
+out = []
+for name, mut in variants:
+    tree = copy.deepcopy(base_tree)
+    ok = True
+    for k, v in mut.items():
+        if k == "_slip":
+            ok = mutate_slip(tree, v) and ok
+        elif k == "risk_fraction":
+            ok = mutate_arg(tree, "position_size", "risk_fraction", v) and ok
+        elif k == "target_vol":
+            ok = mutate_arg(tree, "volatility_scale", "target_vol", v) and ok
+    if not ok: continue
+    bad = False
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)): bad = True
+        if isinstance(node, ast.Call):
+            f = node.func
+            nm = f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else "")
+            if nm and nm not in allowed and nm not in own: bad = True
+    if bad: continue
+    ns = {"__builtins__": allowed}
+    exec(compile(tree, "<variant>", "exec"), ns)
+    out.append({"name": name, "volScale": ns["volatility_scale"](vol), "slippageBps": ns["slippage_bps"](5.0, vol), "positionSize": ns["position_size"](capital, closes[-1])})
+print(json.dumps(out))
+"#;
+    let payload = json!({"closes": closes, "capital": 100000.0}).to_string();
+    let mut child = match std::process::Command::new("python3").arg("-c").arg(script).arg(&path).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn() {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    {
+        use std::io::Write;
+        if child.stdin.as_mut().and_then(|s| s.write_all(payload.as_bytes()).ok()).is_none() { return Vec::new(); }
+    }
+    let out = match child.wait_with_output() { Ok(o) => o, Err(_) => return Vec::new() };
+    if !out.status.success() { return Vec::new(); }
+    let v: Value = match serde_json::from_slice(&out.stdout) { Ok(v) => v, Err(_) => return Vec::new() };
+    let mut result: Vec<SpecVariantExec> = Vec::new();
+    if let Some(arr) = v.as_array() {
+        for item in arr {
+            let (Some(name), Some(vs), Some(slip), Some(pos)) = (
+                item.get("name").and_then(|x| x.as_str()).map(|s| s.to_string()),
+                item.get("volScale").and_then(|x| x.as_f64()),
+                item.get("slippageBps").and_then(|x| x.as_f64()),
+                item.get("positionSize").and_then(|x| x.as_i64()),
+            ) else { continue; };
+            result.push(SpecVariantExec { name, vol_scale: vs, slippage_bps: slip, position_size: pos });
+        }
+    }
+    result
+}
 pub(crate) fn spec_bounds() -> (f64, f64, bool) {
     let path = format!("{}/assets/backtest_math.py", env!("CARGO_MANIFEST_DIR"));
     let script = r#"
@@ -757,9 +859,14 @@ pub(crate) async fn backtest_evolve(state: State<'_, crate::DbState>, payload: O
     if points.len() < 60 { return Ok(json!({"error": "Insufficient data for self-evolution (need at least 60 bars)"})); }
 
     let (max_stop, max_slip, spec_validated) = spec_bounds();
-    let spec_exec = spec_execution(&points);
-    let mut result = evolve_on_points_with_bounds(&points, &base_cfg, &symbol, max_stop, max_slip, spec_exec);
-    result["spec"] = json!({"validated": spec_validated, "maxStopLossPct": max_stop, "maxSlippagePct": max_slip, "source": "backtest_math.py (AST-validated)", "volScale": spec_exec.map(|(v, _, _)| v), "slippageBps": spec_exec.map(|(_, s, _)| s), "positionSizeShares": spec_exec.map(|(_, _, p)| p)});
+    let mut variants = spec_variants(&points);
+    if variants.is_empty() {
+        if let Some((vs, slip, pos)) = spec_execution(&points) {
+            variants.push(SpecVariantExec { name: "baseline".to_string(), vol_scale: vs, slippage_bps: slip, position_size: pos });
+        }
+    }
+    let mut result = evolve_on_points_with_bounds(&points, &base_cfg, &symbol, max_stop, max_slip, &variants);
+    result["spec"] = json!({"validated": spec_validated, "maxStopLossPct": max_stop, "maxSlippagePct": max_slip, "source": "backtest_math.py (AST-mutated variants executed)", "variants": variants.iter().map(|v| json!({"name": v.name, "volScale": v.vol_scale, "slippageBps": v.slippage_bps, "positionSizeShares": v.position_size})).collect::<Vec<_>>()});
     if let Some(ev) = result.get("evolved") {
         if ev.get("config").is_some() {
             if let Ok(conn) = state.0.lock() {
@@ -776,10 +883,10 @@ pub(crate) async fn backtest_evolve(state: State<'_, crate::DbState>, payload: O
 /// baseline walk-forward evaluation, failure trigger, typed mutation probe,
 /// guarded composition. Returns the same JSON shape as the command.
 pub(crate) fn evolve_on_points(points: &[Value], base_cfg: &Value, symbol: &str) -> Value {
-    evolve_on_points_with_bounds(points, base_cfg, symbol, 0.15, 1.0, None)
+    evolve_on_points_with_bounds(points, base_cfg, symbol, 0.15, 1.0, &[])
 }
 
-pub(crate) fn evolve_on_points_with_bounds(points: &[Value], base_cfg: &Value, symbol: &str, max_stop_loss_pct: f64, max_slippage_pct: f64, spec_exec: Option<(f64, f64, i64)>) -> Value {
+pub(crate) fn evolve_on_points_with_bounds(points: &[Value], base_cfg: &Value, symbol: &str, max_stop_loss_pct: f64, max_slippage_pct: f64, spec_variants: &[SpecVariantExec]) -> Value {
     let strategy = base_cfg.get("type").and_then(|v| v.as_str()).unwrap_or("sma_crossover");
     let mut baseline = eval_folds(points, &base_cfg, &symbol);
     let base_regimes = eval_regimes(points, &base_cfg, &symbol);
@@ -790,8 +897,8 @@ pub(crate) fn evolve_on_points_with_bounds(points: &[Value], base_cfg: &Value, s
     // Friction from actually executing backtest_math.slippage_bps on this
     // series: identical penalty for baseline and every candidate, so
     // comparisons stay fair while scores reflect realistic trading costs.
-    let friction = spec_exec.map(|(_, slip_bps, _)| slip_bps / 100.0).unwrap_or(0.0);
-    let base_score = baseline.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0) - friction;
+    let friction0 = spec_variants.iter().find(|v| v.name == "baseline").map(|v| v.slippage_bps / 100.0).unwrap_or(0.0);
+    let base_score = baseline.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0) - friction0;
     baseline["score"] = json!(round2(base_score));
     // Trigger is fold-based (OOS Sharpe / drawdown failure). Regime scores
     // are a composition guardrail below, not a trigger: per-regime buckets
@@ -803,7 +910,7 @@ pub(crate) fn evolve_on_points_with_bounds(points: &[Value], base_cfg: &Value, s
 
     // Propose + Probe: single-parameter typed mutations, each walk-forward scored.
     let mut evaluations: Vec<Value> = Vec::new();
-    let mut best: Option<(f64, serde_json::Map<String, Value>, String, f64, Value)> = None;
+    let mut best: Option<(f64, serde_json::Map<String, Value>, String, f64, Value, String)> = None;
     for (param, values) in mutation_space(&strategy) {
         let current = base_cfg.get(param).and_then(|v| v.as_f64());
         for val in values {
@@ -813,29 +920,36 @@ pub(crate) fn evolve_on_points_with_bounds(points: &[Value], base_cfg: &Value, s
             let mut cand = base_cfg.as_object().cloned().unwrap_or_default();
             cand.insert(param.to_string(), json!(val));
             let cand_cfg = Value::Object(cand.clone());
-            let metrics = eval_folds(points, &cand_cfg, &symbol);
-            let regimes = eval_regimes(points, &cand_cfg, &symbol);
+            let metrics = eval_folds(points, &cand_cfg, symbol);
+            let regimes = eval_regimes(points, &cand_cfg, symbol);
             let worst_regime_c = regimes.get("worstRegimeSharpe").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let score = metrics.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0) - friction;
             let worst = metrics.get("worstSharpe").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            evaluations.push(json!({"param": param, "value": val, "score": score, "avgSharpe": metrics.get("avgSharpe").cloned().unwrap_or(json!(0)), "worstSharpe": metrics.get("worstSharpe").cloned().unwrap_or(json!(0)), "avgMaxDD": metrics.get("avgMaxDD").cloned().unwrap_or(json!(0)), "worstRegimeSharpe": regimes.get("worstRegimeSharpe").cloned().unwrap_or(json!(0))}));
-            // Overfitting guard: never compose a candidate with a catastrophic fold.
-            if worst >= -0.5 && worst_regime_c >= -1.0 {
-                let better = match &best { None => true, Some((bs, _, _, _, _)) => score > *bs };
-                if better { best = Some((score, cand, param.to_string(), val, metrics)); }
+            let raw_score = metrics.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            // Each AST-spec variant reprices slippage friction for this
+            // candidate; composition picks the best (config, variant) pair
+            // under the same fold + regime guards as before.
+            let trials: Vec<(String, f64)> = if spec_variants.is_empty() {
+                vec![("baseline".to_string(), raw_score)]
+            } else {
+                spec_variants.iter().map(|v| (v.name.clone(), raw_score - v.slippage_bps / 100.0)).collect()
+            };
+            for (vname, score) in trials {
+                evaluations.push(json!({"param": param, "value": val, "variant": vname, "score": round2(score), "avgSharpe": metrics.get("avgSharpe").cloned().unwrap_or(json!(0)), "worstSharpe": metrics.get("worstSharpe").cloned().unwrap_or(json!(0)), "avgMaxDD": metrics.get("avgMaxDD").cloned().unwrap_or(json!(0)), "worstRegimeSharpe": regimes.get("worstRegimeSharpe").cloned().unwrap_or(json!(0))}));
+                if worst >= -0.5 && worst_regime_c >= -1.0 {
+                    let better = match &best { None => true, Some((bs, _, _, _, _, _)) => score > *bs };
+                    if better { best = Some((score, cand.clone(), param.to_string(), val, metrics.clone(), vname.clone())); }
+                }
             }
         }
     }
-
-    // Compose: only a clear, guard-passing improvement is adopted.
     let threshold = if base_score > 0.0 { base_score * 1.10 } else { base_score + 0.10 };
     let (evolved, reason) = match best {
-        Some((score, cand, param, val, metrics)) if score > threshold => {
+        Some((score, cand, param, val, metrics, vname)) if score > threshold => {
             let old = base_cfg.get(&param).cloned().unwrap_or(Value::Null);
             let diff = json!({param.clone(): [old, json!(val)]});
-            (Some(json!({"config": Value::Object(cand), "diff": diff, "score": round2(score), "metrics": metrics})), format!("Composed mutation {} -> {} (OOS score {} -> {})", param, val, round2(base_score), round2(score)))
+            (Some(json!({"config": Value::Object(cand), "diff": diff, "score": round2(score), "metrics": metrics, "specVariant": vname})), format!("Composed mutation {} -> {} (spec variant {}, OOS score {} -> {})", param, val, vname, round2(base_score), round2(score)))
         }
-        Some((score, _, param, val, _)) => (None, format!("Best candidate {} -> {} scored {} but did not clear the improvement threshold over baseline {}", param, val, round2(score), round2(base_score))),
+        Some((score, _, param, val, _, vname)) => (None, format!("Best candidate {} -> {} (variant {}) scored {} but did not clear the improvement threshold over baseline {}", param, val, vname, round2(score), round2(base_score))),
         None => (None, "No candidate passed the worst-fold overfitting guard.".to_string()),
     };
     json!({"triggered": true, "baseline": baseline, "evaluations": evaluations, "evolved": evolved, "reason": reason})
@@ -1342,7 +1456,7 @@ mod tests_regime {
     fn spec_bounds_filter_excludes_above_bound_mutations() {
         let pts = gen_declining();
         let cfg = merge_config("sma_crossover", &json!({}));
-        let out = evolve_on_points_with_bounds(&pts, &cfg, "TEST", 0.08, 1.0, None);
+        let out = evolve_on_points_with_bounds(&pts, &cfg, "TEST", 0.08, 1.0, &[]);
         let evals = out.get("evaluations").and_then(|v| v.as_array()).cloned().unwrap_or_default();
         for e in &evals {
             let param = e.get("param").and_then(|v| v.as_str()).unwrap_or("");
@@ -1389,15 +1503,70 @@ mod tests_spec_exec {
     fn evolve_with_spec_execution_still_triggers_and_composes_safely() {
         let pts = gen_declining();
         let cfg = merge_config("sma_crossover", &json!({}));
-        let exec = spec_execution(&pts);
-        assert!(exec.is_some());
-        let out = evolve_on_points_with_bounds(&pts, &cfg, "TEST", 0.15, 1.0, exec);
+        let variants = spec_variants(&pts);
+        assert!(!variants.is_empty());
+        let out = evolve_on_points_with_bounds(&pts, &cfg, "TEST", 0.15, 1.0, &variants);
         assert_eq!(out.get("triggered").and_then(|v| v.as_bool()), Some(true), "out: {}", out);
         if let Some(ev) = out.get("evolved") {
             if !ev.is_null() {
                 let evolved_score = ev.get("score").and_then(|v| v.as_f64()).unwrap_or(f64::NEG_INFINITY);
                 let base_score = out.pointer("/baseline/score").and_then(|v| v.as_f64()).unwrap_or(0.0);
                 assert!(evolved_score > base_score, "friction-adjusted composed score must beat baseline");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests_variants {
+    use super::*;
+
+    fn gen_declining() -> Vec<Value> {
+        (0..800).map(|i| {
+            let close = (100.0 * 0.998f64.powi(i as i32)) * (1.0 + 0.08 * (i as f64 / 9.0).sin());
+            json!({"timestamp": (i as i64) * 86_400_000, "open": close, "high": close * 1.005, "low": close * 0.995, "close": close, "volume": 1000})
+        }).collect()
+    }
+
+    #[test]
+    fn spec_variants_execute_mutated_functions() {
+        let pts = gen_declining();
+        let variants = spec_variants(&pts);
+        assert!(variants.len() >= 5, "expected AST variants, got {}: {:?}", variants.len(), variants.iter().map(|v| &v.name).collect::<Vec<_>>());
+        let names: Vec<&str> = variants.iter().map(|v| v.name.as_str()).collect();
+        assert!(names.contains(&"baseline") && names.contains(&"risk50") && names.contains(&"slipload20"));
+        for v in &variants {
+            assert!((0.25..=2.0).contains(&v.vol_scale), "{} vol scale clamp", v.name);
+            assert!(v.slippage_bps > 0.0, "{} slippage positive", v.name);
+            assert!(v.position_size > 0, "{} position positive", v.name);
+        }
+        let base = variants.iter().find(|v| v.name == "baseline").unwrap();
+        let risk50 = variants.iter().find(|v| v.name == "risk50").unwrap();
+        assert!(risk50.position_size < base.position_size, "risk50 must size down vs baseline");
+        let slip20 = variants.iter().find(|v| v.name == "slipload20").unwrap();
+        assert!(slip20.slippage_bps > base.slippage_bps, "slipload20 must cost more than baseline");
+    }
+
+    #[test]
+    fn evolve_with_variants_evaluates_each_variant_safely() {
+        let pts = gen_declining();
+        let cfg = merge_config("sma_crossover", &json!({}));
+        let variants = spec_variants(&pts);
+        assert!(!variants.is_empty(), "python3 spec execution required for this test");
+        let variant_names: Vec<&str> = variants.iter().map(|v| v.name.as_str()).collect();
+        let out = evolve_on_points_with_bounds(&pts, &cfg, "TEST", 0.15, 1.0, &variants);
+        assert_eq!(out.get("triggered").and_then(|v| v.as_bool()), Some(true), "out: {}", out);
+        let evals = out.get("evaluations").and_then(|v| v.as_array()).expect("evaluations");
+        assert!(!evals.is_empty());
+        for e in evals {
+            let vn = e.get("variant").and_then(|v| v.as_str()).unwrap_or("");
+            assert!(variant_names.contains(&vn), "evaluation variant {} must be an executed AST variant", vn);
+        }
+        if let Some(ev) = out.get("evolved") {
+            if !ev.is_null() {
+                let sv = ev.get("specVariant").and_then(|v| v.as_str()).unwrap_or("");
+                assert!(variant_names.contains(&sv), "composed specVariant {} must be executed variant", sv);
+                assert!(ev.get("score").and_then(|v| v.as_f64()).unwrap() > out.pointer("/baseline/score").and_then(|v| v.as_f64()).unwrap());
             }
         }
     }

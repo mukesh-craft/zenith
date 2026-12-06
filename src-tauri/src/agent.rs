@@ -1424,3 +1424,41 @@ mod tests_rig_local {
         assert!(captured.contains("llama3.1"), "model must be the configured local model: {}", captured);
     }
 }
+
+#[cfg(test)]
+mod tests_real_ollama {
+    use super::*;
+
+    fn run_async<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(f)
+    }
+
+    /// Real local Ollama through the production Rig path (build_model ->
+    /// AgentBuilder) with Hermes skill injection. Ignored by default;
+    /// run explicitly with a local server up:
+    ///   cargo test rig_agent_real_ollama -- --ignored --nocapture
+    /// Env overrides: ZENITH_OLLAMA_BASE (default http://127.0.0.1:11434/v1),
+    /// ZENITH_OLLAMA_MODEL (default qwen2.5:0.5b).
+    #[test]
+    #[ignore = "requires a running local Ollama server with a pulled model"]
+    fn rig_agent_real_ollama_roundtrip_with_skill_injection() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::init_db(&conn).unwrap();
+        crate::memory::record_episode(&conn, Some("u1"), "Compute SIP returns for RELIANCE portfolio monthly", &["market_quote".to_string(), "calculate".to_string()], "success", "").unwrap();
+        let skills = crate::memory::recall_skills(&conn, Some("u1"), "SIP returns RELIANCE portfolio", 3);
+        let skills_text = crate::memory::format_skills_for_prompt(&skills);
+        assert!(skills_text.contains("calculate"), "skill must be recalled: {}", skills_text);
+        let base = std::env::var("ZENITH_OLLAMA_BASE").unwrap_or_else(|_| "http://127.0.0.1:11434/v1".to_string());
+        let model_name = std::env::var("ZENITH_OLLAMA_MODEL").unwrap_or_else(|_| "qwen2.5:0.5b".to_string());
+        let model = build_model("ollama", &model_name, &base, "").unwrap();
+        let preamble = format!("You are Zenith, a finance assistant. Answer concisely with concrete numbers.\n\n{}", skills_text);
+        let agent = AgentBuilder::new(model).preamble(preamble).build();
+        let dbg = run_async(async {
+            let response = agent.prompt("Compute SIP returns for RELIANCE portfolio: 10000 monthly for 10 years at 12% annual return. Give the future value.").max_turns(10).await.unwrap();
+            format!("{:?}", response)
+        });
+        let has_digit = dbg.chars().any(|c| c.is_ascii_digit());
+        let preview = dbg.get(..600).unwrap_or(&dbg);
+        assert!(has_digit && dbg.len() > 100, "real Ollama reply must be substantive: {}", preview);
+    }
+}
