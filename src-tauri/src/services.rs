@@ -478,10 +478,10 @@ pub(crate) fn agent_clear_history(state: State<'_, crate::DbState>) -> Result<Va
 }
 
 #[tauri::command]
-pub(crate) async fn agent_run(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
+pub(crate) async fn agent_run(app: AppHandle, state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
     let command_text = ps(&payload, "command");
     if command_text.is_empty() { return Ok(json!({"content": "", "toolCalls": [], "error": "Empty command"})); }
-    let (system_prompt, messages) = {
+    let system_prompt = {
         let conn = lock_conn(&state)?;
         let agent = ensure_default_agent(&conn)?;
         let active_id = crate::db_setting(&conn, "active_agent_id").unwrap_or_default();
@@ -489,14 +489,14 @@ pub(crate) async fn agent_run(state: State<'_, crate::DbState>, payload: Option<
             let found = conn.query_row("SELECT system_prompt FROM agents WHERE id = ?1", params![active_id], |r| r.get::<_, String>(0)).optional().map_err(|e| e.to_string())?;
             found.unwrap_or_else(|| agent.get("system_prompt").and_then(|v| v.as_str()).unwrap_or(DEFAULT_AGENT_PROMPT).to_string())
         };
-        let msgs = vec![
-            json!({"role": "system", "content": prompt.clone()}),
-            json!({"role": "user", "content": command_text}),
-        ];
-        (prompt, msgs)
+        prompt
     };
     let (pid, mdl, base, key, cands) = { let conn = lock_conn(&state)?; let r = llm::resolve_provider(&conn, None, None); let c = llm::provider_models(&conn, &r.0); (r.0, r.1, r.2, r.3, c) };
-    let result = llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, messages, 0.4, 1200).await;
+    let rig_result = crate::agent::run_rig_chat(app.clone(), &pid, &base, &key, &mdl, &cands, &system_prompt, Vec::new(), &command_text).await;
+    let result = match rig_result {
+        Ok((content, _sources, used_model)) if !content.trim().is_empty() => Ok((content, pid.clone(), used_model)),
+        _ => llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, vec![json!({"role": "system", "content": system_prompt}), json!({"role": "user", "content": command_text.clone()})], 0.4, 4096).await,
+    };
     match result {
         Ok((content, provider_id, model)) => {
             let conn = lock_conn(&state)?;
