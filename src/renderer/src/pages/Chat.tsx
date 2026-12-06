@@ -104,7 +104,8 @@ const TOOL_ICONS: Record<string, string> = {
 }
 
 function fmtDuration(ms: number): string {
-  if (!ms || ms < 0) return ''
+  if (ms == null || ms < 0) return ''
+  if (ms === 0) return '<0.1s'
   if (ms < 1000) return (ms / 1000).toFixed(1) + 's'
   const s = ms / 1000
   if (s < 60) return s.toFixed(1).replace(/\.0$/, '') + 's'
@@ -122,7 +123,8 @@ function toolDetail(args: any): string {
       if (k === 'url') {
         try { return new URL(v).hostname } catch { return v }
       }
-      return args.action && (k === 'symbol' || k === 'ticker') ? args.action + ' ' + v : v
+      const picked = args.action && (k === 'symbol' || k === 'ticker') ? args.action + ' ' + v : v
+      return picked.length > 42 ? picked.slice(0, 42) + '…' : picked
     }
     if (typeof v === 'number') return String(v)
   }
@@ -165,7 +167,7 @@ function TurnActivity({ reasoning, toolCalls, thinkingMs, live }: {
       )}
       {calls.map((t: any, i: number) => {
         const status = t.status || 'done'
-        const detail = toolDetail(t.arguments)
+        const detail = toolDetail(t.arguments) || (t.name === 'get_news' ? 'All sources' : '')
         return (
           <div key={t.id || i}>
             <div className="flex items-center gap-2 rounded-md px-2 py-[5px] text-[12.5px] transition-colors hover:bg-white/[0.03]">
@@ -182,7 +184,7 @@ function TurnActivity({ reasoning, toolCalls, thinkingMs, live }: {
               ) : (
                 <span className="material-symbols-outlined shrink-0 text-[14px] text-accent/70" aria-hidden="true">check</span>
               )}
-              {t.durationMs ? <span className="w-10 shrink-0 text-right font-mono text-[11px] text-ash">{fmtDuration(t.durationMs)}</span> : null}
+              {t.durationMs != null ? <span className="w-10 shrink-0 text-right font-mono text-[11px] text-ash">{fmtDuration(t.durationMs)}</span> : null}
             </div>
             {t.svg && (
               <div

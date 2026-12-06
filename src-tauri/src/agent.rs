@@ -270,6 +270,14 @@ async fn tool_fetch_page(url: &str, sources: &Sources) -> Value {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return json!({"error": "only http(s) urls are allowed"});
     }
+    {
+        let lower_url = url.to_lowercase();
+        for host in ["youtube.com", "youtu.be", "tiktok.com", "instagram.com", "facebook.com", "x.com", "twitter.com"] {
+            if lower_url.contains(&format!("://{}/", host)) || lower_url.contains(&format!("://www.{}/", host)) {
+                return json!({"error": format!("refusing to fetch JS-walled domain {}; pick a readable source instead", host), "url": url});
+            }
+        }
+    }
     let Ok(html) = crate::yahoo::fetch_text(url).await else {
         return json!({"error": "failed to fetch page"});
     };
@@ -290,6 +298,9 @@ async fn tool_fetch_page(url: &str, sources: &Sources) -> Value {
     let text = collapse_ws(&crate::yahoo::decode_entities(&strip_tags(segment)));
     let truncated: String = text.chars().take(9000).collect();
     let excerpt: String = truncated.chars().take(300).collect();
+    if text.chars().count() < 200 {
+        return json!({"error": "page returned little readable content (likely JS-rendered or a redirect shell); pick another source", "url": url, "title": title});
+    }
     push_source(sources, url, &title, &excerpt);
     json!({"url": url, "title": title, "content": truncated})
 }
@@ -598,13 +609,27 @@ pub(crate) async fn run_rig_chat(
         let mut activities: Vec<Value> = Vec::new();
         let mut activity_starts: std::collections::HashMap<String, std::time::Instant> = std::collections::HashMap::new();
         let mut first_text_ms: Option<i64> = None;
+        let mut reasoning_ms: i64 = 0;
+        let mut last_reasoning_at: Option<std::time::Instant> = None;
+        let mut needs_text_separator = false;
         while let Some(item) = stream.next().await {
             match item {
                 Ok(MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Reasoning { text, .. }))) => {
+                    if let Some(prev) = last_reasoning_at.replace(std::time::Instant::now()) {
+                        reasoning_ms += prev.elapsed().as_millis() as i64;
+                    }
                     reasoning_all.push_str(&text);
                     let _ = app.emit("chat-reasoning", text.clone());
                 }
                 Ok(MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Text { text, .. }))) => {
+                    if let Some(prev) = last_reasoning_at.take() {
+                        reasoning_ms += prev.elapsed().as_millis() as i64;
+                    }
+                    if needs_text_separator && emitted_any_text && !final_text.ends_with('\n') {
+                        let _ = app.emit("chat-chunk", "\n\n".to_string());
+                        final_text.push_str("\n\n");
+                    }
+                    needs_text_separator = false;
                     if first_text_ms.is_none() {
                         first_text_ms = Some(run_start.elapsed().as_millis() as i64);
                     }
@@ -618,6 +643,10 @@ pub(crate) async fn run_rig_chat(
                     }
                 }
                 Ok(MultiTurnStreamItem::ToolCall { tool_call }) | Ok(MultiTurnStreamItem::ToolExecutionStarted { tool_call }) => {
+                    if let Some(prev) = last_reasoning_at.take() {
+                        reasoning_ms += prev.elapsed().as_millis() as i64;
+                    }
+                    needs_text_separator = true;
                     let key = format!("{:?}", tool_call.id);
                     let name = tool_call.function.name.to_string();
                     let arguments = Value::Object(tool_call.function.arguments.clone());
@@ -629,9 +658,10 @@ pub(crate) async fn run_rig_chat(
                     emit_status(&app, "tool", &format!("Running {}", name));
                 }
                 Ok(MultiTurnStreamItem::ToolResult { tool_result }) => {
+                    needs_text_separator = true;
                     let key = format!("{:?}", tool_result.call);
                     let name = tool_result.name.to_string();
-                    let duration_ms = activity_starts.get(&key).map(|t| t.elapsed().as_millis() as i64).unwrap_or(0);
+                    let duration_ms = activity_starts.get(&key).map(|t| (t.elapsed().as_millis() as i64).max(1)).unwrap_or(0);
                     let status = if tool_result.is_error { "error" } else { "done" };
                     let content_val = serde_json::to_value(&tool_result.content).unwrap_or(Value::Null);
                     let mut texts: Vec<String> = Vec::new();
@@ -679,7 +709,7 @@ pub(crate) async fn run_rig_chat(
         }
         if !final_text.trim().is_empty() {
             let collected = sources.lock().map(|g| g.clone()).unwrap_or_default();
-            let thinking_ms = first_text_ms.unwrap_or_else(|| run_start.elapsed().as_millis() as i64);
+            let thinking_ms = if reasoning_ms > 0 { reasoning_ms } else { first_text_ms.unwrap_or_else(|| run_start.elapsed().as_millis() as i64) };
             for a in activities.iter_mut() {
                 if a.get("status").and_then(|v| v.as_str()) == Some("running") {
                     a["status"] = json!("done");
@@ -690,7 +720,7 @@ pub(crate) async fn run_rig_chat(
         if emitted_any_text {
             // Partial text already streamed to the UI; keep it rather than retrying.
             let collected = sources.lock().map(|g| g.clone()).unwrap_or_default();
-            let thinking_ms = first_text_ms.unwrap_or_else(|| run_start.elapsed().as_millis() as i64);
+            let thinking_ms = if reasoning_ms > 0 { reasoning_ms } else { first_text_ms.unwrap_or_else(|| run_start.elapsed().as_millis() as i64) };
             for a in activities.iter_mut() {
                 if a.get("status").and_then(|v| v.as_str()) == Some("running") {
                     a["status"] = json!("done");

@@ -18,6 +18,45 @@ fn lock_conn<'a>(state: &'a State<'_, crate::DbState>) -> Result<std::sync::Mute
 }
 fn uid() -> String { uuid::Uuid::new_v4().to_string() }
 
+fn strip_svg_blocks(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    loop {
+        match rest.find("<svg") {
+            Some(start) => {
+                out.push_str(&rest[..start]);
+                let after = &rest[start..];
+                match after.find("</svg>") {
+                    Some(end_rel) => {
+                        rest = &after[end_rel + 6..];
+                    }
+                    None => {
+                        rest = "";
+                    }
+                }
+            }
+            None => {
+                out.push_str(rest);
+                break;
+            }
+        }
+    }
+    let mut cleaned = String::with_capacity(out.len());
+    let mut nl = 0;
+    for c in out.chars() {
+        if c == '\n' {
+            nl += 1;
+            if nl > 2 {
+                continue;
+            }
+        } else {
+            nl = 0;
+        }
+        cleaned.push(c);
+    }
+    cleaned.trim().to_string()
+}
+
 // ---------------------------------------------------------------------------
 // Portfolio
 // ---------------------------------------------------------------------------
@@ -956,7 +995,7 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
         (conv_id, hist, ctx)
     };
 
-    let system = "You are Zenith, a finance research assistant. Answer directly with no preamble about yourself. For any current price, news, or factual market claim, use the provided tools to get live data first. Cite sources inline as [Source Name](url) using a short source name (e.g. Moneycontrol, NSE, Reuters), never raw page titles. Do not use footnote markers or asterisks unless you also include the footnote text. Keep tables clean: one row per instrument with level, change and range. Never mention tool names, internal steps, or raw epoch timestamps — convert dates to human-readable form. If a metric (market cap, margins, etc.) is unavailable from tools, say so plainly instead of guessing. Be explicit about uncertainty. This is informational only, not financial advice. Never claim to execute trades. For deep-dive, compare, analysis or outlook questions, do not stop at prices: research each subject with research_symbol (and market_quote/market_chart as needed), run at least two web searches for drivers and context (latest news, flows, breadth, valuations), fetch at least two relevant source pages, then synthesize structured sections — snapshot, key drivers, breadth/participation, valuation and fundamentals context, risks, and what to watch next. If a data point could not be verified after searching, say so in one line.";
+    let system = "You are Zenith, a finance research assistant. Answer directly with no preamble about yourself. For any current price, news, or factual market claim, use the provided tools to get live data first. Cite sources inline as [Source Name](url) using a short source name (e.g. Moneycontrol, NSE, Reuters), never raw page titles. Do not use footnote markers or asterisks unless you also include the footnote text. Keep tables clean: one row per instrument with level, change and range. Never mention tool names, internal steps, or raw epoch timestamps — convert dates to human-readable form. If a metric (market cap, margins, etc.) is unavailable from tools, say so plainly instead of guessing. Be explicit about uncertainty. This is informational only, not financial advice. Never claim to execute trades. For deep-dive, compare, analysis or outlook questions, do not stop at prices: research each subject with research_symbol (and market_quote/market_chart as needed), run at least two web searches for drivers and context (latest news, flows, breadth, valuations), fetch at least two relevant source pages, then synthesize structured sections — snapshot, key drivers, breadth/participation, valuation and fundamentals context, risks, and what to watch next. If a data point could not be verified after searching, say so in one line. Do not narrate your progress between tool calls and never mention tool names — emit no text until you have all tool results, then give only the final answer. Format every number: prices to 2 decimal places with the correct currency symbol and thousands separators, percentages to 2 decimals, market caps in billions/crores — never copy a raw float with more than 2 decimal places. Use ## headings and bullet lists. Markdown tables must include a |---|---| separator row under the header. Never paste raw SVG or HTML markup into the answer — charts created with create_chart are rendered automatically.";
     let mut messages = vec![json!({"role": "system", "content": system})];
     if !file_context.is_empty() {
         messages.push(json!({"role": "system", "content": format!("Attached file contents:\n{}", file_context)}));
@@ -988,9 +1027,10 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
         }
     }).collect();
     let (mut rig_reasoning, mut rig_activities, mut rig_thinking_ms): (String, Vec<Value>, i64) = (String::new(), Vec::new(), 0);
+    let mut rig_streamed = false;
     let agent_result = crate::agent::run_rig_chat(app.clone(), &pid, &base, &key, &mdl, &cands, &preamble, rig_history, &prompt_text).await;
     let agent_result: Result<(String, String, String), String> = match agent_result {
-        Ok((content, sources, used_model, reasoning, activities, thinking_ms)) if !content.trim().is_empty() => { tool_sources = sources; rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; Ok((content, pid.clone(), used_model)) }
+        Ok((content, sources, used_model, reasoning, activities, thinking_ms)) if !content.trim().is_empty() => { tool_sources = sources; rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; rig_streamed = true; Ok((content, pid.clone(), used_model)) }
         Ok(_) => Err("empty agent response".to_string()),
         Err(e) => Err(e),
     };
@@ -1022,7 +1062,10 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
         }
     };
 
-    let _ = app.emit("chat-chunk", full_response.clone());
+    let full_response = strip_svg_blocks(&full_response);
+    if !rig_streamed {
+        let _ = app.emit("chat-chunk", full_response.clone());
+    }
     let message_id = uid();
     {
         let conn = lock_conn(&state)?;

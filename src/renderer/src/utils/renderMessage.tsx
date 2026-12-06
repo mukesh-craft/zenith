@@ -17,6 +17,13 @@ interface Block {
   chartData?: { type: string; title: string; labels: string[]; values: number[] }
 }
 
+function isTableLine(line: string): boolean {
+  const t = line.trim()
+  if (!t.includes('|')) return false
+  const nonEmpty = t.split('|').filter(c => c.trim().length > 0).length
+  return nonEmpty >= 2
+}
+
 function parseBlocks(content: string): Block[] {
   const blocks: Block[] = []
   const lines = content.split(/\r?\n/)
@@ -38,10 +45,10 @@ function parseBlocks(content: string): Block[] {
       continue
     }
 
-    if (/^(\|.*\|)\s*$/.test(line)) {
+    if (isTableLine(line)) {
       const tableRows: string[][] = []
-      while (i < lines.length && /^(\|.*\|)\s*$/.test(lines[i])) {
-        if (/^\|[\s-:|]+\|\s*$/.test(lines[i])) {
+      while (i < lines.length && isTableLine(lines[i])) {
+        if (/^\|[\s\-:|]+\|?$/.test(lines[i].trim()) || /^[-\s:|]+$/.test(lines[i].trim())) {
           i++
           continue
         }
@@ -55,6 +62,19 @@ function parseBlocks(content: string): Block[] {
           blocks.push({ type: 'paragraph', content: row.join(' | ') })
         }
       }
+      continue
+    }
+
+    if (line.trim().startsWith('<svg')) {
+      const svgLines = [line]
+      let joined = line
+      while (!joined.includes('</svg>') && i + 1 < lines.length) {
+        i++
+        joined += '\n' + lines[i]
+        svgLines.push(lines[i])
+      }
+      i++
+      blocks.push({ type: 'svg', content: svgLines.join('\n') })
       continue
     }
 
@@ -125,7 +145,7 @@ function parseBlocks(content: string): Block[] {
       i < lines.length &&
       lines[i].trim() !== '' &&
       !/^#{1,6}\s/.test(lines[i]) &&
-      !/^(\|.*\|)\s*$/.test(lines[i]) &&
+      !isTableLine(lines[i]) &&
       !lines[i].startsWith('```') &&
       !/^\s*([-*+]|\d+\.)\s+/.test(lines[i])
     ) {
@@ -141,10 +161,10 @@ function parseBlocks(content: string): Block[] {
 }
 
 function parseTableRow(line: string): string[] {
-  return line
-    .split('|')
-    .slice(1, -1)
-    .map(c => c.trim())
+  const parts = line.split('|').map(c => c.trim())
+  const start = parts[0] === '' ? 1 : 0
+  const end = parts.length > 0 && parts[parts.length - 1] === '' ? parts.length - 1 : parts.length
+  return parts.slice(start, end)
 }
 
 function renderMathBlock(expr: string, key: string): React.ReactNode {
@@ -432,12 +452,20 @@ function renderBlocks(content: string): React.ReactNode[] {
       }
       case 'blank':
         return <div key={idx} className="h-2" />
-      case 'svg':
+      case 'svg': {
+        const rawSvg = block.content || ''
+        const safeSvg = rawSvg
+          .replace(/<script[\s\S]*?(<\/script>)?>/gi, '')
+          .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+          .replace(/href\s*=\s*("javascript:[^"]*"|'javascript:[^']*')/gi, 'href="#"')
         return (
-          <div key={idx} className="my-3 flex justify-center">
-            <pre className="max-w-full overflow-x-auto text-[11px] text-on-surface-variant">{block.content || ''}</pre>
-          </div>
+          <div
+            key={idx}
+            className="my-3 flex justify-center [&>svg]:h-auto [&>svg]:max-w-full"
+            dangerouslySetInnerHTML={{ __html: safeSvg }}
+          />
         )
+      }
       case 'chart':
         return block.chartData ? (
           <Suspense key={idx} fallback={<div className="py-6 text-center text-sm text-on-surface-variant">Loading chart…</div>}>

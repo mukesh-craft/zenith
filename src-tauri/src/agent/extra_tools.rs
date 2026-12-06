@@ -80,9 +80,21 @@ fn fts_query(q: &str) -> String {
 }
 
 async fn tool_get_ratios(symbol: &str) -> Value {
-    let Some(d) = crate::yahoo::get_stock_detail(symbol).await else {
+    let Some(mut d) = crate::yahoo::get_stock_detail(symbol).await else {
         return err_json(format!("No fundamentals found for {}", symbol));
     };
+    if d.get("marketCap").map(|v| v.is_null()).unwrap_or(true) {
+        if let Some(q) = crate::yahoo::get_quote(symbol).await {
+            for k in ["marketCap", "price", "currency"] {
+                let missing = d.get(k).map(|v| v.is_null()).unwrap_or(true);
+                if missing {
+                    if let Some(v) = q.get(k) {
+                        d[k] = v.clone();
+                    }
+                }
+            }
+        }
+    }
     let get = |k: &str| d.get(k).cloned().unwrap_or(Value::Null);
     json!({
         "symbol": get("symbol"), "name": get("name"), "price": get("price"),
@@ -156,6 +168,27 @@ async fn tool_social_sentiment(query: &str, sources: &Sources) -> Value {
     let results: Vec<Value> = raw.get("results").and_then(|v| v.as_array()).cloned().unwrap_or_default();
     if results.is_empty() {
         return json!({"query": query, "signal": "unknown", "summary": "No social signal available — no recent social-media results found."});
+    }
+    let token = query.split_whitespace().next().unwrap_or("").to_lowercase();
+    let results: Vec<Value> = if token.len() >= 3 {
+        results
+            .iter()
+            .filter(|r| {
+                format!(
+                    "{} {}",
+                    r.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                    r.get("snippet").and_then(|v| v.as_str()).unwrap_or("")
+                )
+                .to_lowercase()
+                .contains(&token)
+            })
+            .cloned()
+            .collect()
+    } else {
+        results.clone()
+    };
+    if results.is_empty() {
+        return json!({"query": query, "signal": "unknown", "summary": "No social signal available — no recent posts actually mention this ticker/topic."});
     }
     let text = results
         .iter()
@@ -319,7 +352,7 @@ fn create_pie_svg(data: &[(String, f64)], title: &str) -> String {
             i * 22,
             color,
             i * 22 + 11,
-            esc_svg(&format!("{} ({})", label, value))
+            esc_svg(&format!("{} ({})", label, fmt_num(*value)))
         ));
         cum += angle;
     }
@@ -355,11 +388,16 @@ fn create_bar_svg(data: &[(String, f64)], title: &str) -> String {
         let bar_h = if max_val > 0.0 { (value / max_val) * chart_h } else { 0.0 };
         let x = off_x + i as f64 * (bar_w + 8.0);
         let y = 40.0 + chart_h - bar_h;
+        let (label_y, label_fill) = if y < 46.0 {
+            (y + 16.0, "#101012")
+        } else {
+            (y - 6.0, "#c8d6e5")
+        };
         parts.push(format!(
-            "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"4\" fill=\"{}\" opacity=\"0.9\"/><text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" fill=\"#c8d6e5\" font-size=\"10\">{}</text>",
-            x, y, bar_w, bar_h, color, x + bar_w / 2.0, y - 6.0, value
+            "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"4\" fill=\"{}\" opacity=\"0.9\"/><text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" fill=\"{}\" font-size=\"10\">{}</text>",
+            x, y, bar_w, bar_h, color, x + bar_w / 2.0, label_y, label_fill, fmt_num(*value)
         ));
-        let short: String = if label.chars().count() > 8 { format!("{}...", label.chars().take(7).collect::<String>()) } else { label.clone() };
+        let short: String = if label.chars().count() > 13 { format!("{}...", label.chars().take(12).collect::<String>()) } else { label.clone() };
         parts.push(format!(
             "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" fill=\"#8899aa\" font-size=\"10\" transform=\"rotate(-25 {:.1} {:.1})\">{}</text>",
             x + bar_w / 2.0, 40.0 + chart_h + 16.0, x + bar_w / 2.0, 40.0 + chart_h + 16.0, esc_svg(&short)
@@ -703,8 +741,8 @@ fn sim_stats(mut vals: Vec<f64>, start: f64) -> Value {
     let p = |q: f64| percentile_sorted(&vals, q);
     let prob_above = vals.iter().filter(|v| **v > start).count() as f64 / n;
     json!({
-        "mean": mean, "median": p(0.5), "p5": p(0.05), "p25": p(0.25), "p50": p(0.5),
-        "p75": p(0.75), "p95": p(0.95), "stdDev": var.sqrt(), "probAboveStart": prob_above,
+        "mean": round2(mean), "median": round2(p(0.5)), "p5": round2(p(0.05)), "p25": round2(p(0.25)), "p50": round2(p(0.5)),
+        "p75": round2(p(0.75)), "p95": round2(p(0.95)), "stdDev": round2(var.sqrt()), "probAboveStart": prob_above,
     })
 }
 
@@ -821,14 +859,14 @@ async fn tool_simulate_stock(args: &SimulateArgs) -> Value {
     let r2 = |v: f64| (v * 100.0).round() / 100.0;
     let vol_ann = vol_daily * 252.0f64.sqrt() * 100.0;
     json!({
-        "ticker": ticker, "currentPrice": price, "currency": currency,
+        "ticker": ticker, "currentPrice": if price.abs() >= 0.01 { round2(price) } else { price }, "currency": currency,
         "projections": [p30, p60, p90],
         "risk": {
             "expectedReturn90Pct": r2(expected90), "probAboveStart90Pct": r2(prob90),
             "volatilityPctAnnualized": r2(vol_ann),
             "momentum30Pct": r2(momentum30),
-            "support": if support.is_finite() { json!(support) } else { Value::Null },
-            "resistance": if resistance.is_finite() { json!(resistance) } else { Value::Null },
+            "support": if support.is_finite() { json!(round2(support)) } else { Value::Null },
+            "resistance": if resistance.is_finite() { json!(round2(resistance)) } else { Value::Null },
         },
         "sentiment": {"label": sentiment_label, "bullishHits": bull, "bearishHits": bear},
         "inputs": {"pe": args.pe, "eps": args.eps, "beta": args.beta, "dividendYield": args.dividend_yield},
