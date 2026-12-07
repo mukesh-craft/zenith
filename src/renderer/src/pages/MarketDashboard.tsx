@@ -679,7 +679,7 @@ export default function MarketDashboard() {
           ) : null}
 
           {/* Tabs */}
-          <div className="flex items-center gap-1 mb-4 border-b border-hairline pb-2">
+          <div className="resp-tabs flex items-center gap-1 mb-4 border-b border-hairline pb-2">
             {(['indices', 'crypto', 'currencies', 'watchlist'] as const).map(tab => (
               <button
                 key={tab}
@@ -706,17 +706,17 @@ export default function MarketDashboard() {
                   <button
                     key={q.symbol}
                     onClick={() => setSelectedStock({ symbol: q.symbol, name: q.name, assetType: 'index' })}
-                    className={`flex items-center justify-between px-4 py-3 rounded-[8px] transition-colors border ${
+                    className={`resp-market-row flex items-center justify-between px-4 py-3 rounded-[8px] transition-colors border ${
                       selectedAsset === q.symbol ? 'bg-brass/5 border-brass/20' : 'bg-obsidian/50 border-hairline hover:bg-white/[0.02]'
                     }`}
                   >
                     <div className="flex items-center gap-3 flex-1 min-w-0">
                       <span className="text-[13px] text-ivory font-mono font-medium w-20 shrink-0">{q.symbol.replace('^', '')}</span>
-                      <span className="text-[12px] text-ash font-body truncate">{q.name}</span>
+                      <span className="resp-hide-narrow text-[12px] text-ash font-body truncate">{q.name}</span>
                     </div>
                     <div className="flex items-center gap-4">
                       <span className="text-[13px] text-ivory font-mono tabular-nums">{formatPrice(q.price, q.currency)}</span>
-                      <span className={`text-[12px] font-mono tabular-nums w-28 text-right ${q.change >= 0 ? 'text-gain' : 'text-loss'}`}>
+                      <span className={`text-[12px] font-mono tabular-nums mkt-change text-right ${q.change >= 0 ? 'text-gain' : 'text-loss'}`}>
                         {formatChange(q.change)}
                       </span>
                       <span
@@ -744,17 +744,17 @@ export default function MarketDashboard() {
                 <button
                   key={c.id}
                   onClick={() => setSelectedStock({ symbol: c.id, name: c.name, assetType: 'crypto' })}
-                  className={`flex items-center justify-between px-4 py-3 rounded-[8px] transition-colors border ${
+                  className={`resp-market-row flex items-center justify-between px-4 py-3 rounded-[8px] transition-colors border ${
                     selectedAsset === c.id ? 'bg-brass/5 border-brass/20' : 'bg-obsidian/50 border-hairline hover:bg-white/[0.02]'
                   }`}
                 >
                   <div className="flex items-center gap-3 flex-1 min-w-0">
                     <span className="text-[13px] text-ivory font-mono font-medium w-12 shrink-0">{c.symbol}</span>
-                    <span className="text-[12px] text-ash font-body truncate">{c.name}</span>
+                    <span className="resp-hide-narrow text-[12px] text-ash font-body truncate">{c.name}</span>
                   </div>
                   <div className="flex items-center gap-4">
                     <span className="text-[13px] text-ivory font-mono tabular-nums">${c.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                    <span className={`text-[12px] font-mono tabular-nums w-28 text-right ${c.changePercent24h >= 0 ? 'text-gain' : 'text-loss'}`}>
+                    <span className={`text-[12px] font-mono tabular-nums mkt-change text-right ${c.changePercent24h >= 0 ? 'text-gain' : 'text-loss'}`}>
                       {c.changePercent24h >= 0 ? '+' : ''}{c.changePercent24h.toFixed(2)}%
                     </span>
                     <span
@@ -787,17 +787,17 @@ export default function MarketDashboard() {
                   <button
                     key={q.symbol}
                     onClick={() => setSelectedStock({ symbol: q.symbol, name: q.name, assetType: 'currency' })}
-                    className={`flex items-center justify-between px-4 py-3 rounded-[8px] transition-colors border ${
+                    className={`resp-market-row flex items-center justify-between px-4 py-3 rounded-[8px] transition-colors border ${
                       selectedAsset === q.symbol ? 'bg-brass/5 border-brass/20' : 'bg-obsidian/50 border-hairline hover:bg-white/[0.02]'
                     }`}
                   >
                     <div className="flex items-center gap-3 flex-1 min-w-0">
                       <span className="text-[13px] text-ivory font-mono font-medium w-20 shrink-0">{q.symbol.replace('=X', '')}</span>
-                      <span className="text-[12px] text-ash font-body truncate">{q.name}</span>
+                      <span className="resp-hide-narrow text-[12px] text-ash font-body truncate">{q.name}</span>
                     </div>
                     <div className="flex items-center gap-4">
                       <span className="text-[13px] text-ivory font-mono tabular-nums">{formatPrice(q.price, q.currency)}</span>
-                      <span className={`text-[12px] font-mono tabular-nums w-28 text-right ${q.change >= 0 ? 'text-gain' : 'text-loss'}`}>
+                      <span className={`text-[12px] font-mono tabular-nums mkt-change text-right ${q.change >= 0 ? 'text-gain' : 'text-loss'}`}>
                         {formatChange(q.change)}
                       </span>
                       <span
@@ -839,7 +839,7 @@ export default function MarketDashboard() {
                       >
                         <span className="text-[13px] text-ivory font-mono font-medium shrink-0">{item.symbol.replace('^', '').replace('=X', '')}</span>
                         <span className="text-[10px] text-brass bg-brass/10 px-1.5 py-0.5 rounded shrink-0">{typeLabel}</span>
-                        <span className="text-[12px] text-ash font-body truncate">{item.name}</span>
+                        <span className="resp-hide-narrow text-[12px] text-ash font-body truncate">{item.name}</span>
                       </button>
                       <div className="flex items-center gap-4 shrink-0">
                         {wq ? (

@@ -854,3 +854,18 @@ back to id heuristics (:free / free/ prefixes) for stored lists.
   (clamp + ellipsis), charts stack to one column below 760px, asset
   rows stack label-over-amount, holdings table scrolls inside its
   card (min-w 560px) instead of spilling the page.
+
+## Extreme-narrow reflow (Chat + Market rows) (2026-12-07)
+
+- At very narrow container widths (~200px column when the panel is
+  dragged wide) Market index rows overlapped (symbol/price/change all
+  on one line), the Chat composer collided (model label over effort
+  icon, send pushed out), message-footer icons overlapped their text,
+  and the hint row wrapped into neighbors.
+- Fixes: market rows wrap with the change column relaxing to auto 
+  width and names hidden below 760px; tabs wrap; composer model button
+  is w-full/min-w-0/overflow-hidden with a truncating label and the
+  effort label hides below 640px (icon remains); hint row wraps with
+  the left hint hidden narrow. The blowout guard now exempts Material
+  icons/svg/images so glyphs keep their natural width instead of
+  shrinking under following text.

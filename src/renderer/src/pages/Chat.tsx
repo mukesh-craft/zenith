@@ -709,10 +709,10 @@ export default function Chat() {
                         aria-expanded={showModelMenu}
                         aria-label="Select model"
                         title={modelLabel}
-                        className="flex h-7 max-w-[260px] shrink-0 items-center gap-1 rounded-md px-1.5 text-[13px] text-fog transition-colors hover:text-ivory"
+                        className="flex h-7 w-full max-w-[260px] min-w-0 items-center gap-1 overflow-hidden rounded-md px-1.5 text-[13px] text-fog transition-colors hover:text-ivory"
                       >
                         
-                        <span className="truncate">{modelLabel}</span>
+                        <span className="min-w-0 truncate">{modelLabel}</span>
                         <span className="material-symbols-outlined shrink-0 text-[14px] text-fog" aria-hidden="true">expand_more</span>
                       </button>
                       {showModelMenu && (
@@ -767,7 +767,7 @@ export default function Chat() {
                     <div className="relative shrink-0">
                       <button type="button" onClick={() => setEffortOpen(!effortOpen)} aria-haspopup="dialog" aria-expanded={effortOpen} title="Reasoning effort" className="flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-[12px] text-fog transition-colors hover:text-ivory">
                         <span className="material-symbols-outlined text-[15px]" aria-hidden="true">psychology</span>
-                        <span>{effortTier.label}</span>
+                        <span className="resp-effort-label">{effortTier.label}</span>
                         <span className="material-symbols-outlined shrink-0 text-[14px] text-fog" aria-hidden="true">expand_more</span>
                       </button>
                       {effortOpen && (
@@ -905,9 +905,9 @@ export default function Chat() {
           <div className="shrink-0 px-3 pb-3 pt-1 md:px-4">
             <div className="mx-auto w-full max-w-[760px]">
               {composerForm}
-              <div className="mt-2 flex items-center justify-between gap-3 px-1 text-[11px] text-ash">
-                <span>Enter to send · Shift+Enter for a new line</span>
-                <span className="truncate">Zenith can make mistakes. Verify important financial data.</span>
+              <div className="resp-hint-row mt-2 flex items-center justify-between gap-3 px-1 text-[11px] text-ash">
+                <span className="resp-hide-narrow min-w-0">Enter to send · Shift+Enter for a new line</span>
+                <span className="min-w-0 truncate">Zenith can make mistakes. Verify important financial data.</span>
               </div>
             </div>
           </div>
