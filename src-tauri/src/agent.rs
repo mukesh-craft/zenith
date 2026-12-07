@@ -131,6 +131,11 @@ fn symbol_variants(symbol: &str) -> Vec<String> {
         if !v.is_empty() && !out.iter().any(|x| x == v) { out.push(v.to_string()); }
     };
     push(&aliased, &mut out);
+    // Known renames (e.g. Tata Motors demerger): probe new tickers too.
+    match aliased.to_uppercase().as_str() {
+        "TATAMOTORS" | "TATAMOTORS.NS" | "TATAMOTORS.BO" => { push("TMPV.NS", &mut out); push("TMCV.NS", &mut out); }
+        _ => {}
+    }
     let base = aliased.trim_start_matches('^');
     if let Some(stripped) = base.strip_suffix(".NS").or_else(|| base.strip_suffix(".BO")) { push(stripped, &mut out); }
     if !aliased.contains('.') && !aliased.starts_with('^') {
@@ -154,6 +159,14 @@ async fn tool_market_quote(symbol: &str) -> Value {
                     }
                 }
                 q["resolvedSymbol"] = json!(cand);
+                return q;
+            }
+        }
+    }
+    if let Some(found) = resolve_symbol_search(symbol).await {
+        if let Some(mut q) = crate::yahoo::get_quote(&found).await {
+            if q.get("price").and_then(|v| v.as_f64()).map(|p| p > 0.0).unwrap_or(false) {
+                q["resolvedSymbol"] = json!(found);
                 return q;
             }
         }
@@ -1181,6 +1194,16 @@ async fn tool_research_symbol(symbol: &str, sources: &Sources) -> Value {
             }
         }
     }
+    if quote.is_none() {
+        if let Some(found) = resolve_symbol_search(symbol).await {
+            if let Some(q) = crate::yahoo::get_quote(&found).await {
+                if q.get("price").and_then(|v| v.as_f64()).map(|p| p > 0.0).unwrap_or(false) {
+                    quote = Some(q);
+                    resolved_owned = found;
+                }
+            }
+        }
+    }
     let symbol = resolved_owned.as_str();
     let detail = crate::yahoo::get_stock_detail(symbol).await;
     let points = crate::yahoo::get_chart(symbol, "1y", "1d").await;
@@ -1854,6 +1877,35 @@ fn harness_budget(model: &str, effort: &crate::llm::EffortConfig) -> (usize, u64
     (turns, wall, idle)
 }
 
+/// Narration-only endings ("Let me fetch live pages...", "Now let me
+/// get...") mean the model reported progress instead of answering -
+/// treat as unfinished so the forced-finish synthesis replaces it.
+fn looks_like_narration_only(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() { return true; }
+    if t.len() > 900 || t.contains("##") || t.contains('|') { return false; }
+    let lower = t.to_lowercase();
+    ["let me fetch", "let me use", "let me get", "let me search", "let me try", "let me check", "let me look", "now let me", "i'll fetch", "i will fetch", "let me gather", "let me start with"].iter().any(|c| lower.contains(c))
+}
+
+/// Last-resort symbol resolution via Yahoo search (scored results, best
+/// first): probe candidates until one returns a real quote.
+async fn resolve_symbol_search(symbol: &str) -> Option<String> {
+    let q = symbol.trim().trim_start_matches('^');
+    let q = q.strip_suffix(".NS").or_else(|| q.strip_suffix(".BO")).unwrap_or(q);
+    if q.is_empty() { return None; }
+    for r in crate::yahoo::search_symbols(q).await.iter().take(3) {
+        let cand = r.get("symbol").and_then(|v| v.as_str()).unwrap_or("");
+        if cand.is_empty() { continue; }
+        if let Some(qv) = crate::yahoo::get_quote(cand).await {
+            if qv.get("price").and_then(|v| v.as_f64()).map(|p| p > 0.0).unwrap_or(false) {
+                return Some(cand.to_string());
+            }
+        }
+    }
+    None
+}
+
 /// Compact digest of what tools actually returned, fed to the forced
 /// final answer when a run stalls (evidence, not the whole transcript).
 fn evidence_digest(activities: &[Value], sources: &[Value]) -> String {
@@ -2050,9 +2102,16 @@ pub(crate) async fn run_rig_chat(
                         None => text.clone(),
                     };
                     if !clean_text.is_empty() {
-                        emit_chat_text(&app, conv_tag.as_deref(), &clean_text);
-                        final_text.push_str(&clean_text);
-                        emitted_any_text = true;
+                        if !activities.is_empty() && looks_like_narration_only(&clean_text) {
+                            // Progress narration after tools ran is not an answer:
+                            // suppress it and finish from evidence at batch end.
+                            finish_after_batch = true;
+                            stuck_reason = stuck_reason.or_else(|| Some("model narrating instead of answering".to_string()));
+                        } else {
+                            emit_chat_text(&app, conv_tag.as_deref(), &clean_text);
+                            final_text.push_str(&clean_text);
+                            emitted_any_text = true;
+                        }
                     }
                 }
                 Ok(MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Start { kind: PartKind::ToolCall, name, .. }))) => {
@@ -2156,19 +2215,27 @@ pub(crate) async fn run_rig_chat(
                 }
             }
         }
-        let should_finish = stuck_reason.is_some()
+        let narration_only = !activities.is_empty() && looks_like_narration_only(&final_text);
+        let should_finish = narration_only || stuck_reason.is_some()
             || (stream_err.is_some() && completed_tools > 0)
             || (final_text.trim().is_empty() && !activities.is_empty());
         if should_finish {
             let collected_now = sources.lock().map(|g| g.clone()).unwrap_or_default();
             let evidence = evidence_digest(&activities, &collected_now);
             if let Some(text) = forced_final_answer(provider_id, model_name, effective_base, api_key, prompt, &evidence).await {
-                if emitted_any_text && !final_text.is_empty() {
+                if narration_only {
+                    // Discard the narration: the synthesized answer replaces it.
+                    final_text = text.clone();
+                    emit_chat_text(&app, conv_tag.as_deref(), &text);
+                } else if emitted_any_text && !final_text.is_empty() {
                     emit_chat_text(&app, conv_tag.as_deref(), "\n\n");
                     final_text.push_str("\n\n");
+                    emit_chat_text(&app, conv_tag.as_deref(), &text);
+                    final_text.push_str(&text);
+                } else {
+                    emit_chat_text(&app, conv_tag.as_deref(), &text);
+                    final_text.push_str(&text);
                 }
-                emit_chat_text(&app, conv_tag.as_deref(), &text);
-                final_text.push_str(&text);
                 emitted_any_text = true;
             }
         }
@@ -2581,9 +2648,13 @@ mod tests_harness_budget {
         assert!(model_is_small("claude-haiku-4-5"));
         assert!(!model_is_small("gpt-5"));
         assert!(!model_is_small("gemini-2.5-pro"));
-        assert_eq!(symbol_variants("TATAMOTORS.NS"), vec!["TATAMOTORS.NS".to_string(), "TATAMOTORS".to_string()]);
+        assert_eq!(symbol_variants("TATAMOTORS.NS"), vec!["TATAMOTORS.NS".to_string(), "TMPV.NS".to_string(), "TMCV.NS".to_string(), "TATAMOTORS".to_string()]);
         assert!(symbol_variants("RELIANCE").contains(&"RELIANCE.NS".to_string()));
         assert_eq!(symbol_variants("NIFTY"), vec!["^NSEI".to_string()]);
+        assert!(symbol_variants("TATAMOTORS.NS").contains(&"TMPV.NS".to_string()));
+        assert!(looks_like_narration_only("Let me fetch live pages directly for the current price."));
+        assert!(!looks_like_narration_only("RELIANCE closed at 2,645.10, up 1.2% on strong FII inflows."));
+        assert!(!looks_like_narration_only("## Valuation\n\nRELIANCE trades at 28.5x earnings, below its 5-year average."));
     }
 
     #[test]

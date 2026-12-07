@@ -1083,3 +1083,16 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
 - Leaked <tool_call> markup is stripped at stream time, in backend
   post-processing, and in the renderer (fixes already-stored chats).
   Running tool rows are always finalized with real durations.
+
+## Narration endings synthesized + symbol search fallback (2026-12-07)
+
+- Weak models often end turns with progress narration ("Let me fetch
+  live pages...") instead of an answer, even after tools succeeded.
+  Narration-only endings are now detected: streaming narration is
+  suppressed once tools have run, and the turn finishes via the
+  forced no-tools synthesis from gathered evidence (replacing the
+  narration) instead of returning it as the answer.
+- Market tools resolve symbols in depth: variant probing (suffix
+  strip/add, known renames like TATAMOTORS -> TMPV.NS/TMCV.NS), then
+  a scored Yahoo symbol-search fallback probing top hits for a real
+  price - models no longer flail guessing tickers.
