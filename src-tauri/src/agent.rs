@@ -1788,6 +1788,73 @@ fn collect_texts(v: &Value, out: &mut Vec<String>) {
 /// one produces a completed answer. No artificial token budget is set —
 /// the provider/model decides its output limit, and the agent loop runs
 /// until the model stops calling tools (bounded by max_turns as a safety net).
+/// Small models have weak tool discipline (they loop, repeat calls and
+/// burn minutes on simple questions) where big models self-terminate.
+/// Classify by name so budgets adapt per model class - the harness
+/// strategy differs, not just the turn count (Claude Code / OpenHands
+/// style per-model handling).
+fn model_is_small(model: &str) -> bool {
+    let m = model.to_lowercase();
+    if ["0.5b", "1.5b", "1b", "3b", "4b", "7b", "8b", "haiku", "flash-lite", "tiny", "phi-"].iter().any(|k| m.contains(k)) { return true; }
+    // "mini" only as a whole segment (gpt-4.1-mini), never inside gemini/ministral.
+    m.split(|c| c == '-' || c == '/' || c == '_' || c == ':').any(|seg| seg == "mini")
+}
+
+/// (max_turns, wall-clock seconds, idle seconds) for this model+effort.
+/// Big models keep deep-research room (capped at 40 turns); small models
+/// get a tight leash so a loop ends in a forced answer, not 10 minutes.
+fn harness_budget(model: &str, effort: &crate::llm::EffortConfig) -> (usize, u64, u64) {
+    let small = model_is_small(model);
+    let (turns, wall) = match effort.tier {
+        "low" => (6, 75),
+        "medium" => (12, 150),
+        "high" => (20, 240),
+        "deep" | "xhigh" => (28, 360),
+        "max" => (30, 420),
+        _ => (16, 200),
+    };
+    let turns = if small { turns.min(18) } else { turns.max(effort.max_turns.min(40)) };
+    let idle = if small { 20 } else { 30 };
+    (turns, wall, idle)
+}
+
+/// Compact digest of what tools actually returned, fed to the forced
+/// final answer when a run stalls (evidence, not the whole transcript).
+fn evidence_digest(activities: &[Value], sources: &[Value]) -> String {
+    let mut out = String::new();
+    for a in activities {
+        if let Some(p) = a.get("resultPreview").and_then(|v| v.as_str()) {
+            if p.is_empty() { continue; }
+            let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
+            out.push_str(&format!("- {}: {}\n", name, p));
+            if out.len() > 6000 { break; }
+        }
+    }
+    if !sources.is_empty() {
+        out.push_str("\nSources:\n");
+        for s in sources.iter().take(12) {
+            let title = s.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let url = s.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            if !url.is_empty() { out.push_str(&format!("- [{}]({})\n", if title.is_empty() { url } else { title }, url)); }
+            if out.len() > 7000 { break; }
+        }
+    }
+    out
+}
+
+/// Last-resort finish: one direct completion (no tools) that must answer
+/// now from gathered evidence. Single-shot, same model - this is the
+/// forced-answer turn Claude Code / OpenHands use to guarantee
+/// termination instead of looping until turn exhaustion.
+async fn forced_final_answer(provider_id: &str, model: &str, base_url: &str, api_key: &str, question: &str, evidence: &str) -> Option<String> {
+    let evidence_block = if evidence.trim().is_empty() { "(no tool evidence was gathered)" } else { evidence };
+    let msgs = vec![
+        json!({"role": "system", "content": "You are a finance research assistant. Answer the user's question NOW, completely and directly, using only your knowledge plus the evidence below. Do not call tools. Keep the answer structured (headings/bullets) and say in one line what could not be verified from the evidence. Never mention tools, loops, failures or internal steps."}),
+        json!({"role": "user", "content": format!("Question:\n{}\n\nEvidence gathered so far:\n{}", question, evidence_block)}),
+    ];
+    crate::llm::chat_complete_with(provider_id, model, base_url, api_key, msgs, 0.3, 3072).await.ok().filter(|s| !s.trim().is_empty())
+}
+
 pub(crate) async fn run_rig_chat(
     app: AppHandle,
     provider_id: &str,
@@ -1868,9 +1935,10 @@ pub(crate) async fn run_rig_chat(
         // Note: Rig 0.47 typed OpenAI options expose no chat-route
         // reasoning_effort setter; OpenAI effort applies via the direct
         // completion path plus max_turns / verification passes here.
+        let (turn_budget, wall_budget_secs, idle_secs) = harness_budget(model_name, &effort);
         let agent = builder.build();
         emit_status(&app, "thinking", "Thinking…", conv_tag.as_deref());
-        let mut stream = agent.prompt(prompt).history(&history).max_turns(effort.max_turns).stream();
+        let mut stream = agent.prompt(prompt).history(&history).max_turns(turn_budget).stream();
         let mut final_text = String::new();
         let mut emitted_any_text = false;
         let mut stream_err: Option<String> = None;
@@ -1882,12 +1950,24 @@ pub(crate) async fn run_rig_chat(
         let mut reasoning_ms: i64 = 0;
         let mut last_reasoning_at: Option<std::time::Instant> = None;
         let mut needs_text_separator = false;
+        // Stuck detection (OpenHands-style): identical call signatures,
+        // identical errors, and tool calls with no answer-text progress.
+        let mut tool_sigs: Vec<String> = Vec::new();
+        let mut error_sigs: Vec<String> = Vec::new();
+        let mut tools_since_text: usize = 0;
+        let no_progress_limit: usize = if model_is_small(model_name) { 6 } else { 12 };
+        let mut stuck_reason: Option<String> = None;
         loop {
-            let item = match tokio::time::timeout(std::time::Duration::from_secs(30), stream.next()).await {
+            if run_start.elapsed().as_secs() >= wall_budget_secs {
+                stuck_reason = Some(format!("time budget ({}s) reached", wall_budget_secs));
+                break;
+            }
+            let remaining_secs = wall_budget_secs - run_start.elapsed().as_secs();
+            let item = match tokio::time::timeout(std::time::Duration::from_secs(idle_secs.min(remaining_secs.max(1))), stream.next()).await {
                 Ok(Some(it)) => it,
                 Ok(None) => break,
                 Err(_) => {
-                    stream_err = Some("model stopped responding (30s idle); trying next candidate".to_string());
+                    stream_err = Some(format!("model stopped responding ({}s idle); trying next candidate", idle_secs));
                     break;
                 }
             };
@@ -1908,6 +1988,7 @@ pub(crate) async fn run_rig_chat(
                         final_text.push_str("\n\n");
                     }
                     needs_text_separator = false;
+                    tools_since_text = 0;
                     if first_text_ms.is_none() {
                         first_text_ms = Some(run_start.elapsed().as_millis() as i64);
                     }
@@ -1931,6 +2012,18 @@ pub(crate) async fn run_rig_chat(
                     if !activities.iter().any(|a| a.get("id").and_then(|v| v.as_str()) == Some(key.as_str())) {
                         activities.push(json!({"id": key, "name": name, "arguments": arguments.clone(), "status": "running", "durationMs": 0}));
                         activity_starts.insert(key.clone(), std::time::Instant::now());
+                    }
+                    let sig = format!("{}:{}", name, serde_json::to_string(&arguments).unwrap_or_default());
+                    tool_sigs.push(sig.clone());
+                    tools_since_text += 1;
+                    let same_call = tool_sigs.iter().filter(|s| *s == &sig).count();
+                    if same_call >= 3 {
+                        stuck_reason = Some(format!("repeated identical tool call {} (x{})", name, same_call));
+                        break;
+                    }
+                    if tools_since_text >= no_progress_limit {
+                        stuck_reason = Some(format!("{} tool calls with no answer progress", tools_since_text));
+                        break;
                     }
                     emit_activity(&app, &key, &name, &arguments, "running", 0, conv_tag.as_deref());
                     emit_status(&app, "tool", &format!("Running {}", name), conv_tag.as_deref());
@@ -1972,8 +2065,16 @@ pub(crate) async fn run_rig_chat(
                         apply(&mut rec);
                         activities.push(rec);
                     }
+                    if tool_result.is_error {
+                        let esig: String = preview.chars().take(80).collect();
+                        error_sigs.push(esig.clone());
+                        if error_sigs.iter().filter(|s| **s == esig).count() >= 3 {
+                            stuck_reason = Some(format!("repeated tool error from {}", name));
+                        }
+                    }
                     emit_activity(&app, &key, &name, &json!({}), status, duration_ms, conv_tag.as_deref());
                     emit_status(&app, "tool", &format!("{} {}", if status == "error" { "Failed" } else { "Ran" }, name), conv_tag.as_deref());
+                    if stuck_reason.is_some() { break; }
                 }
                 Ok(MultiTurnStreamItem::FinalResponse(resp)) => {
                     final_text = resp.output().to_string();
@@ -1983,6 +2084,24 @@ pub(crate) async fn run_rig_chat(
                     stream_err = Some(e.to_string());
                     break;
                 }
+            }
+        }
+        if stuck_reason.is_some() {
+            let collected_now = sources.lock().map(|g| g.clone()).unwrap_or_default();
+            let evidence = evidence_digest(&activities, &collected_now);
+            if let Some(text) = forced_final_answer(provider_id, model_name, effective_base, api_key, prompt, &evidence).await {
+                if emitted_any_text && !final_text.is_empty() {
+                    emit_chat_text(&app, conv_tag.as_deref(), "\n\n");
+                    final_text.push_str("\n\n");
+                }
+                emit_chat_text(&app, conv_tag.as_deref(), &text);
+                final_text.push_str(&text);
+                emitted_any_text = true;
+            }
+        }
+        if let Some(reason) = &stuck_reason {
+            if final_text.trim().is_empty() {
+                last_err = reason.clone();
             }
         }
         if !final_text.trim().is_empty() {
@@ -2014,7 +2133,7 @@ pub(crate) async fn run_rig_chat(
         // Retry once non-streaming on the same agent before giving up on
         // this candidate; emit the text as one chunk so the UI shows it.
         if final_text.trim().is_empty() {
-            if let Ok(resp) = agent.prompt(prompt).history(&history).max_turns(effort.max_turns).await {
+            if stuck_reason.is_none() { if let Ok(resp) = agent.prompt(prompt).history(&history).max_turns(turn_budget).await {
                 let text = resp.output().to_string();
                 if !text.trim().is_empty() {
                     emit_chat_text(&app, conv_tag.as_deref(), &text);
@@ -2028,7 +2147,7 @@ pub(crate) async fn run_rig_chat(
                     if let Some(s) = &proxy_stop { s.store(true, std::sync::atomic::Ordering::SeqCst); }
                     return Ok((text, collected, model_name.clone(), reasoning_all, activities, thinking_ms));
                 }
-            }
+            } }
         }
         last_err = stream_err.unwrap_or_else(|| "empty response from model".to_string());
     }
@@ -2367,5 +2486,36 @@ mod tests_browser_panel {
         assert!(path.len() >= 9, "human path has intermediate points");
         let last = path.last().copied().unwrap();
         assert!((last.0 - 300.0).abs() < 6.0 && (last.1 - 120.0).abs() < 6.0, "human path ends at target: {:?}", last);
+    }
+}
+
+#[cfg(test)]
+mod tests_harness_budget {
+    use super::*;
+
+    #[test]
+    fn small_models_get_tight_leash_big_models_keep_depth() {
+        let low = crate::llm::effort_from_str("low");
+        let (t, w, i) = harness_budget("qwen2.5:0.5b", &low);
+        assert!(t <= 6 && w <= 75 && i <= 20, "small low budget: {} {} {}", t, w, i);
+        let deep = crate::llm::effort_from_str("deep");
+        let (t2, w2, _) = harness_budget("qwen2.5:0.5b", &deep);
+        assert!(t2 <= 18 && w2 <= 360, "small deep capped: {} {}", t2, w2);
+        let (bt, bw, bi) = harness_budget("claude-sonnet-4-5", &deep);
+        assert!(bt >= 28 && bw >= 360 && bi == 30, "big deep keeps depth: {} {} {}", bt, bw, bi);
+        assert!(model_is_small("llama3.1:8b"));
+        assert!(model_is_small("gpt-4.1-mini"));
+        assert!(model_is_small("claude-haiku-4-5"));
+        assert!(!model_is_small("gpt-5"));
+        assert!(!model_is_small("gemini-2.5-pro"));
+    }
+
+    #[test]
+    fn evidence_digest_caps_and_includes_sources() {
+        let acts = vec![json!({"name": "market_quote", "resultPreview": "RELIANCE 2,645.10 +1.2%"})];
+        let srcs = vec![json!({"title": "Moneycontrol", "url": "https://example.com/a"})];
+        let d = evidence_digest(&acts, &srcs);
+        assert!(d.contains("RELIANCE") && d.contains("Moneycontrol"), "digest: {}", d);
+        assert!(evidence_digest(&[], &[]).is_empty());
     }
 }

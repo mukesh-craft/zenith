@@ -1030,3 +1030,22 @@ back to id heuristics (:free / free/ prefixes) for stored lists.
 - Verified live in Chromium with the shipped script: tracker fetch
   rejected, beacon refused, script window.open nulled, tracker img
   removed, legitimate fetch intact.
+
+## Harness v2: per-model budgets, stuck detection, forced finish (2026-12-07)
+
+Distilled from Claude Code / OpenHands / Goose-class harnesses:
+- Per-model-class budgets: small models (0.5b-8b, mini, haiku,
+  flash-lite, phi...) get tight turn/wall-clock/idle leashes
+  (low 6 turns/75s ... deep 18 turns/360s); big models keep deep
+  research room (up to 40 turns). Web search was unavailable during
+  this pass (quota); built from the published architectures.
+- Stuck detection in the stream loop: identical tool-call signature
+  x3, identical tool error x3, >=6 (small) / >=12 (big) tool calls
+  with no answer-text progress, or wall-clock budget expiry.
+- Forced finish: on stuck/budget, one direct no-tools completion
+  answers from a compact evidence digest (tool previews + sources)
+  instead of looping to turn exhaustion; partial streamed text is
+  preserved and continued. The old empty-stream full-agent retry no
+  longer re-runs when stuck (it doubled loop time for small models).
+- Prompt discipline: batch independent calls in one turn, never
+  repeat a call - change approach or answer with what you have.
