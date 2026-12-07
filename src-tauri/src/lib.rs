@@ -1216,7 +1216,17 @@ if(document.documentElement){clean();new MutationObserver(clean).observe(documen
 pub(crate) fn adblock_enabled_for(app: &tauri::AppHandle) -> bool {
     use tauri::Manager as _;
     let Some(state) = app.try_state::<DbState>() else { return true };
-    let Ok(conn) = state.0.lock() else { return true };
+    // Never block (potentially the main thread) on the DB lock: a chat or
+    // sync holding it briefly must not stall webview creation. Retry a
+    // few times, then default to enabled rather than hanging.
+    let mut conn_opt = None;
+    for _ in 0..10 {
+        match state.0.try_lock() {
+            Ok(g) => { conn_opt = Some(g); break; }
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(25)),
+        }
+    }
+    let Some(conn) = conn_opt else { return true };
     let key = match session_user_id(&conn) {
         Some(u) => format!("user:{}:browserAdBlock", u),
         None => "browserAdBlock".to_string(),
@@ -1252,6 +1262,15 @@ fn spawn_history_emit(app: tauri::AppHandle, wv: tauri::Webview, url: String) {
     });
 }
 
+/// Append a diagnostic line for browser-tab operations (failure forensics).
+fn tab_log(msg: &str) {
+    use std::io::Write as _;
+    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("/tmp/zenith-tabs.log") {
+        let _ = writeln!(f, "[{}] {}", ts, msg);
+    }
+}
+
 /// The one panel builder: Safari UA, adblock (when enabled), history hook.
 fn build_panel_builder(app: &tauri::AppHandle, label: &str, url: tauri::WebviewUrl) -> tauri::webview::WebviewBuilder<tauri::Wry> {
     let adblock = adblock_enabled_for(app);
@@ -1279,7 +1298,9 @@ fn build_panel_builder(app: &tauri::AppHandle, label: &str, url: tauri::WebviewU
 pub(crate) fn panel_screen_origin(app: &tauri::AppHandle) -> Option<(f64, f64)> {
     use tauri::Manager as _;
     let (rx, ry, _, _) = last_panel_rect()?;
-    let win = app.get_webview_window("main")?;
+    // NOTE: never resolve the main window via get_webview_window - it
+    // returns None whenever child webviews (panel tabs) exist on it.
+    let win = app.get_window("main")?;
     let pos = win.inner_position().ok()?;
     let scale = win.scale_factor().unwrap_or(1.0);
     Some((pos.x as f64 / scale + rx, pos.y as f64 / scale + ry))
@@ -1317,7 +1338,7 @@ pub(crate) fn emit_browser_agent(app: &tauri::AppHandle, event: &str, url: &str,
 }
 
 fn create_panel_webview(app: &tauri::AppHandle, target: Option<&str>) -> Result<tauri::Webview, String> {
-    let window = app.get_webview_window("main").or_else(|| app.webview_windows().into_values().next()).ok_or("main window not found")?;
+    let window = app.get_window("main").or_else(|| app.windows().into_values().next()).ok_or("main window not found")?;
     let scale = window.scale_factor().unwrap_or(1.0);
     let phys = window.inner_size().map_err(|e| e.to_string())?;
     let win_w = (phys.width as f64 / scale).max(320.0);
@@ -1329,10 +1350,9 @@ fn create_panel_webview(app: &tauri::AppHandle, target: Option<&str>) -> Result<
         Some(t) if !panel_is_start_target(t) => tauri::WebviewUrl::External(tauri::Url::parse(&panel_normalize_target(t)).map_err(|e| e.to_string())?),
         _ => tauri::WebviewUrl::App("browser-start.html".into()),
     };
-    let host_webview = std::convert::AsRef::<tauri::Webview>::as_ref(&window);
     set_last_panel_rect(x, y, w, h);
     let builder = build_panel_builder(app, PANEL_LABEL, url);
-    let wv = host_webview.window().add_child(builder, tauri::LogicalPosition::new(x, y), tauri::LogicalSize::new(w, h)).map_err(|e| e.to_string())?;
+    let wv = window.add_child(builder, tauri::LogicalPosition::new(x, y), tauri::LogicalSize::new(w, h)).map_err(|e| e.to_string())?;
     register_panel_tab(PANEL_LABEL, true);
     emit_tabs_changed(app);
     Ok(wv)
@@ -1395,7 +1415,7 @@ fn panel_rect(payload: &Option<Value>) -> (f64, f64, f64, f64) {
 }
 
 #[tauri::command]
-fn browser_panel_open(app: tauri::AppHandle, payload: Option<Value>) -> Result<bool, String> {
+async fn browser_panel_open(app: tauri::AppHandle, payload: Option<Value>) -> Result<bool, String> {
     let url_text = payload_str(&payload, "url").unwrap_or_default();
     let navigate = payload.as_ref().and_then(|p| p.get("navigate")).and_then(|v| v.as_bool()).unwrap_or(false);
     let (x, y, w, h) = panel_rect(&payload);
@@ -1411,16 +1431,15 @@ fn browser_panel_open(app: tauri::AppHandle, payload: Option<Value>) -> Result<b
         }
         return Ok(true);
     }
-    let window = app.get_webview_window("main").or_else(|| app.webview_windows().into_values().next()).ok_or("main window not found")?;
+    let window = app.get_window("main").or_else(|| app.windows().into_values().next()).ok_or("main window not found")?;
     let url = if panel_is_start_target(&url_text) {
         tauri::WebviewUrl::App("browser-start.html".into())
     } else {
         tauri::WebviewUrl::External(tauri::Url::parse(&panel_normalize_target(&url_text)).map_err(|e| e.to_string())?)
     };
     set_last_panel_rect(x, y, w, h);
-    let host_webview = std::convert::AsRef::<tauri::Webview>::as_ref(&window);
     let builder = build_panel_builder(&app, PANEL_LABEL, url);
-    host_webview.window().add_child(builder, tauri::LogicalPosition::new(x, y), tauri::LogicalSize::new(w, h)).map_err(|e| e.to_string())?;
+    window.add_child(builder, tauri::LogicalPosition::new(x, y), tauri::LogicalSize::new(w, h)).map_err(|e| e.to_string())?;
     register_panel_tab(PANEL_LABEL, true);
     emit_tabs_changed(&app);
     Ok(true)
@@ -1486,13 +1505,14 @@ fn browser_panel_eval(app: tauri::AppHandle, payload: Option<Value>) -> Result<b
 }
 
 #[tauri::command]
-fn browser_panel_new_tab(app: tauri::AppHandle, payload: Option<Value>) -> Result<Value, String> {
+async fn browser_panel_new_tab(app: tauri::AppHandle, payload: Option<Value>) -> Result<Value, String> {
     use tauri::Manager as _;
     let url_text = payload_str(&payload, "url").unwrap_or_default();
     let (x, y, w, h) = panel_rect(&payload);
+    tab_log(&format!("new_tab entry rect=({:.0},{:.0},{:.0}x{:.0}) url={:?} tabs={:?} active={}", x, y, w, h, url_text, panel_tab_labels(), active_panel_label()));
     set_last_panel_rect(x, y, w, h);
-    let window = app.get_webview_window("main").or_else(|| app.webview_windows().into_values().next()).ok_or("main window not found")?;
-    let host_webview = std::convert::AsRef::<tauri::Webview>::as_ref(&window);
+    let window = app.get_window("main").or_else(|| app.windows().into_values().next()).ok_or("main window not found")?;
+    tab_log("new_tab window ok");
     // Retry with a fresh label: a failed add_child must never silently
     // swallow the new tab (the old code returned Err into a catch-all).
     let mut created: Option<tauri::Webview> = None;
@@ -1507,12 +1527,15 @@ fn browser_panel_new_tab(app: tauri::AppHandle, payload: Option<Value>) -> Resul
         } else {
             match tauri::Url::parse(&panel_normalize_target(&url_text)) { Ok(u) => tauri::WebviewUrl::External(u), Err(e) => { last_err = e.to_string(); continue; } }
         };
+        tab_log(&format!("new_tab attempt {} ghost={}", label, app.get_webview(&label).is_some()));
         let builder = build_panel_builder(&app, &label, url);
-        match host_webview.window().add_child(builder, tauri::LogicalPosition::new(x, y), tauri::LogicalSize::new(w, h)) {
-            Ok(w) => { created = Some(w); break; }
-            Err(e) => { last_err = format!("add_child[{}]: {}", label, e); }
+        tab_log(&format!("new_tab attempt {} builder built, add_child...", label));
+        match window.add_child(builder, tauri::LogicalPosition::new(x, y), tauri::LogicalSize::new(w, h)) {
+            Ok(w) => { tab_log(&format!("add_child[{}] OK", label)); created = Some(w); break; }
+            Err(e) => { tab_log(&format!("add_child[{}] ERR: {}", label, e)); last_err = format!("add_child[{}]: {}", label, e); }
         }
     }
+    if created.is_none() { tab_log(&format!("new_tab FAILED last_err={}", last_err)); }
     let wv = created.ok_or(last_err)?;
     let _ = wv.show();
     register_panel_tab(&label, true);
