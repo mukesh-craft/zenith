@@ -284,8 +284,7 @@ export default function Chat() {
   const {
     currentConversation,
     conversations,
-    isStreaming,
-    streamingContent,
+    streamingByConv,
     sendMessage,
     uploadedFiles,
     attachedFileIds,
@@ -299,8 +298,6 @@ export default function Chat() {
     setSelectedModel,
     loadProviders,
     saveApiKeyAction,
-    streamingReasoning,
-    streamingToolCalls,
     cancelStreaming,
     regenerateLast,
   } = useChatStore() as any
@@ -330,6 +327,15 @@ export default function Chat() {
   const providerMenuRef = useRef<HTMLDivElement>(null)
   const scrollRaf = useRef<number | null>(null)
   const currentConvId = currentConversation?.id
+  // Parallel chats: streaming state is per conversation; this view shows
+  // only the viewed conversation's stream (others keep running).
+  const activeStream = (currentConvId && streamingByConv?.[currentConvId]) || null
+  const isStreaming = !!activeStream
+  const streamingContent = activeStream?.content || ''
+  const streamingReasoning = activeStream?.reasoning || ''
+  const streamingToolCalls = activeStream?.toolCalls || []
+  const currentConvIdRef = useRef(currentConvId)
+  currentConvIdRef.current = currentConvId
 
   useEffect(() => {
     if (scrollRaf.current) return
@@ -346,7 +352,8 @@ export default function Chat() {
 
   useEffect(() => {
     if (!window.api?.onAgentStatus) return
-    const handler = (e: { phase: string; message: string; detail?: string; ts: number }) => {
+    const handler = (e: any) => {
+      if (e?.conversationId && currentConvIdRef.current && e.conversationId !== currentConvIdRef.current) return
       setAgentPhase(e.phase)
     }
     window.api.onAgentStatus(handler)

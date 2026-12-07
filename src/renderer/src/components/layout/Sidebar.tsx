@@ -24,6 +24,7 @@ export default function Sidebar() {
   const currentConversation = useChatStore((s) => s.currentConversation)
   const loadConversation = useChatStore((s) => s.loadConversation)
   const deleteConversationAction = useChatStore((s) => s.deleteConversationAction)
+  const streamingByConv = useChatStore((s) => s.streamingByConv)
 
   if (!sidebarOpen) return null
 
@@ -89,6 +90,7 @@ export default function Sidebar() {
                   className={'group flex h-[30px] w-full items-center gap-2.5 rounded-lg px-2 text-left text-[13px] leading-none transition-colors ' + (active ? 'bg-white/[0.09] text-ivory font-medium' : 'text-ivory/75 hover:bg-white/[0.05] hover:text-ivory')}
                 >
                   <span className={iconClass(active)} aria-hidden="true">edit</span>
+                  {(streamingByConv as any)?.[conv.id] && <span className="w-1.5 h-1.5 rounded-full bg-[#3CD1C6] animate-pulse shrink-0" aria-label="Streaming" title="Streaming" />}
                   <span className="min-w-0 flex-1 truncate">{conv.title || 'New session'}</span>
                   <span
                     role="button"

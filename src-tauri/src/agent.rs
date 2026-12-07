@@ -1734,14 +1734,32 @@ fn build_model(provider_id: &str, model: &str, base_url: &str, api_key: &str) ->
     }
 }
 
-fn emit_status(app: &AppHandle, phase: &str, message: &str) {
+fn emit_status(app: &AppHandle, phase: &str, message: &str, conv: Option<&str>) {
     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
-    let _ = app.emit("agent-status", json!({"phase": phase, "message": message, "detail": "", "ts": ts}));
+    let mut payload = json!({"phase": phase, "message": message, "detail": "", "ts": ts});
+    if let Some(c) = conv { payload["conversationId"] = json!(c); }
+    let _ = app.emit("agent-status", payload);
 }
 
-fn emit_activity(app: &AppHandle, call_id: &str, name: &str, arguments: &Value, status: &str, duration_ms: i64) {
+fn emit_chat_text(app: &AppHandle, conv: Option<&str>, text: &str) {
+    match conv {
+        Some(c) => { let _ = app.emit("chat-chunk", json!({"text": text, "conversationId": c})); }
+        None => { let _ = app.emit("chat-chunk", text.to_string()); }
+    }
+}
+
+fn emit_chat_reasoning(app: &AppHandle, conv: Option<&str>, text: &str) {
+    match conv {
+        Some(c) => { let _ = app.emit("chat-reasoning", json!({"text": text, "conversationId": c})); }
+        None => { let _ = app.emit("chat-reasoning", text.to_string()); }
+    }
+}
+
+fn emit_activity(app: &AppHandle, call_id: &str, name: &str, arguments: &Value, status: &str, duration_ms: i64, conv: Option<&str>) {
     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
-    let _ = app.emit("chat-tool-activity", json!({"callId": call_id, "name": name, "arguments": arguments, "status": status, "durationMs": duration_ms, "ts": ts}));
+    let mut payload = json!({"callId": call_id, "name": name, "arguments": arguments, "status": status, "durationMs": duration_ms, "ts": ts});
+    if let Some(c) = conv { payload["conversationId"] = json!(c); }
+    let _ = app.emit("chat-tool-activity", payload);
 }
 
 fn collect_texts(v: &Value, out: &mut Vec<String>) {
@@ -1781,6 +1799,7 @@ pub(crate) async fn run_rig_chat(
     history: Vec<Message>,
     prompt: &str,
     allowed_tools: Option<&[String]>,
+    conv_tag: Option<String>,
     effort: crate::llm::EffortConfig,
 ) -> Result<(String, Vec<Value>, String, String, Vec<Value>, i64), String> {
     let mut ordered: Vec<String> = Vec::new();
@@ -1850,7 +1869,7 @@ pub(crate) async fn run_rig_chat(
         // reasoning_effort setter; OpenAI effort applies via the direct
         // completion path plus max_turns / verification passes here.
         let agent = builder.build();
-        emit_status(&app, "thinking", "Thinking…");
+        emit_status(&app, "thinking", "Thinking…", conv_tag.as_deref());
         let mut stream = agent.prompt(prompt).history(&history).max_turns(effort.max_turns).stream();
         let mut final_text = String::new();
         let mut emitted_any_text = false;
@@ -1878,27 +1897,27 @@ pub(crate) async fn run_rig_chat(
                         reasoning_ms += prev.elapsed().as_millis() as i64;
                     }
                     reasoning_all.push_str(&text);
-                    let _ = app.emit("chat-reasoning", text.clone());
+                    emit_chat_reasoning(&app, conv_tag.as_deref(), &text);
                 }
                 Ok(MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Text { text, .. }))) => {
                     if let Some(prev) = last_reasoning_at.take() {
                         reasoning_ms += prev.elapsed().as_millis() as i64;
                     }
                     if needs_text_separator && emitted_any_text && !final_text.ends_with('\n') {
-                        let _ = app.emit("chat-chunk", "\n\n".to_string());
+                        emit_chat_text(&app, conv_tag.as_deref(), "\n\n");
                         final_text.push_str("\n\n");
                     }
                     needs_text_separator = false;
                     if first_text_ms.is_none() {
                         first_text_ms = Some(run_start.elapsed().as_millis() as i64);
                     }
-                    let _ = app.emit("chat-chunk", text.clone());
+                    emit_chat_text(&app, conv_tag.as_deref(), &text);
                     final_text.push_str(&text);
                     emitted_any_text = true;
                 }
                 Ok(MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Start { kind: PartKind::ToolCall, name, .. }))) => {
                     if let Some(name) = name {
-                        emit_status(&app, "tool", &format!("Calling {}", name));
+                        emit_status(&app, "tool", &format!("Calling {}", name), conv_tag.as_deref());
                     }
                 }
                 Ok(MultiTurnStreamItem::ToolCall { tool_call }) | Ok(MultiTurnStreamItem::ToolExecutionStarted { tool_call }) => {
@@ -1913,8 +1932,8 @@ pub(crate) async fn run_rig_chat(
                         activities.push(json!({"id": key, "name": name, "arguments": arguments.clone(), "status": "running", "durationMs": 0}));
                         activity_starts.insert(key.clone(), std::time::Instant::now());
                     }
-                    emit_activity(&app, &key, &name, &arguments, "running", 0);
-                    emit_status(&app, "tool", &format!("Running {}", name));
+                    emit_activity(&app, &key, &name, &arguments, "running", 0, conv_tag.as_deref());
+                    emit_status(&app, "tool", &format!("Running {}", name), conv_tag.as_deref());
                 }
                 Ok(MultiTurnStreamItem::ToolResult { tool_result }) => {
                     needs_text_separator = true;
@@ -1953,8 +1972,8 @@ pub(crate) async fn run_rig_chat(
                         apply(&mut rec);
                         activities.push(rec);
                     }
-                    emit_activity(&app, &key, &name, &json!({}), status, duration_ms);
-                    emit_status(&app, "tool", &format!("{} {}", if status == "error" { "Failed" } else { "Ran" }, name));
+                    emit_activity(&app, &key, &name, &json!({}), status, duration_ms, conv_tag.as_deref());
+                    emit_status(&app, "tool", &format!("{} {}", if status == "error" { "Failed" } else { "Ran" }, name), conv_tag.as_deref());
                 }
                 Ok(MultiTurnStreamItem::FinalResponse(resp)) => {
                     final_text = resp.output().to_string();
@@ -1998,7 +2017,7 @@ pub(crate) async fn run_rig_chat(
             if let Ok(resp) = agent.prompt(prompt).history(&history).max_turns(effort.max_turns).await {
                 let text = resp.output().to_string();
                 if !text.trim().is_empty() {
-                    let _ = app.emit("chat-chunk", text.clone());
+                    emit_chat_text(&app, conv_tag.as_deref(), &text);
                     let collected = sources.lock().map(|g| g.clone()).unwrap_or_default();
                     let thinking_ms = if reasoning_ms > 0 { reasoning_ms } else { first_text_ms.unwrap_or_else(|| run_start.elapsed().as_millis() as i64) };
                     for a in activities.iter_mut() {

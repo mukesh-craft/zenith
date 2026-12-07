@@ -7,6 +7,16 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, State};
 
+/// Insert the conversation row if missing (frontend-generated ids for
+/// parallel chats), idempotent on conflict.
+fn ensure_conversation_row(conn: &rusqlite::Connection, id: &str, title: &str, mode: &str, user_id: Option<&str>) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO conversations (id, title, mode, user_id) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO NOTHING",
+        rusqlite::params![id, title, mode, user_id],
+    ).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn ps(payload: &Option<Value>, key: &str) -> String {
     payload.as_ref().and_then(|p| p.get(key)).and_then(|v| v.as_str()).unwrap_or("").to_string()
 }
@@ -607,7 +617,8 @@ pub(crate) async fn agent_run(app: AppHandle, state: State<'_, crate::DbState>, 
     let mut rig_activities: Vec<Value> = Vec::new();
     let mut rig_reasoning = String::new();
     let mut rig_thinking_ms: i64 = 0;
-    let rig_result = crate::agent::run_rig_chat(app.clone(), &pid, &base, &key, &mdl, &cands, &system_prompt, Vec::new(), &command_text, allowed_tools.as_deref(), effort).await;
+    let conv_tag = ps(&payload, "conversationId");
+    let rig_result = crate::agent::run_rig_chat(app.clone(), &pid, &base, &key, &mdl, &cands, &system_prompt, Vec::new(), &command_text, allowed_tools.as_deref(), (!conv_tag.trim().is_empty()).then_some(conv_tag.clone()), effort).await;
     let result = match rig_result {
         Ok((content, _sources, used_model, reasoning, activities, thinking_ms)) if !content.trim().is_empty() => { rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; let verified = verify_and_revise(&pid, &base, &key, &mdl, &cands, effort, &command_text, content).await; Ok((verified, pid.clone(), used_model)) }
         Err(e) if mdl.is_empty() && cands.is_empty() => Err("No model selected, and no models are loaded for this provider yet. Add your API key in Settings and pick a model.".to_string()),
@@ -1131,14 +1142,15 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
         let conn = lock_conn(&state)?;
         let user_id = crate::session_user_id(&conn);
         let conv_id = match payload.as_ref().and_then(|p| p.get("conversationId")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-            Some(existing) => existing.to_string(),
+            Some(existing) => {
+                let title: String = message.chars().take(80).collect();
+                ensure_conversation_row(&conn, existing, &title, &mode, user_id.as_deref())?;
+                existing.to_string()
+            }
             None => {
                 let id = uid();
                 let title: String = message.chars().take(80).collect();
-                conn.execute(
-                    "INSERT INTO conversations (id, title, mode, user_id) VALUES (?1, ?2, ?3, ?4)",
-                    params![id, title, mode, user_id],
-                ).map_err(|e| e.to_string())?;
+                ensure_conversation_row(&conn, &id, &title, &mode, user_id.as_deref())?;
                 id
             }
         };
@@ -1220,7 +1232,7 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
     }).collect();
     let (mut rig_reasoning, mut rig_activities, mut rig_thinking_ms): (String, Vec<Value>, i64) = (String::new(), Vec::new(), 0);
     let mut rig_streamed = false;
-    let agent_result = crate::agent::run_rig_chat(app.clone(), &pid, &base, &key, &mdl, &cands, &preamble, rig_history, &prompt_text, None, effort).await;
+    let agent_result = crate::agent::run_rig_chat(app.clone(), &pid, &base, &key, &mdl, &cands, &preamble, rig_history, &prompt_text, None, Some(conversation_id.clone()), effort).await;
     let agent_result: Result<(String, String, String), String> = match agent_result {
         Ok((content, sources, used_model, reasoning, activities, thinking_ms)) if !content.trim().is_empty() => { tool_sources = sources; rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; rig_streamed = true; Ok((content, pid.clone(), used_model)) }
         Ok(_) => Err("empty agent response".to_string()),
@@ -1268,7 +1280,7 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
         }
     }
     if !rig_streamed {
-        let _ = app.emit("chat-chunk", full_response.clone());
+        let _ = app.emit("chat-chunk", json!({"text": full_response.clone(), "conversationId": conversation_id}));
     }
     let message_id = uid();
     {
@@ -1288,7 +1300,7 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
             );
         }
     }
-    let _ = app.emit("chat-end", "");
+    let _ = app.emit("chat-end", json!({"conversationId": conversation_id.clone()}));
     Ok(json!({
         "conversationId": conversation_id,
         "messageId": message_id,
@@ -1360,5 +1372,23 @@ mod tests_datetime {
         let label = current_datetime_label();
         assert!(label.contains("2026"), "label should carry the current year: {}", label);
         assert!(label.contains(',') || label.contains('-'), "label should be date-like: {}", label);
+    }
+}
+
+#[cfg(test)]
+mod tests_conversation_row {
+    use super::*;
+
+    #[test]
+    fn ensure_conversation_row_is_idempotent_and_messageable() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::init_db(&conn).unwrap();
+        ensure_conversation_row(&conn, "conv-1", "Hello", "byok", None).unwrap();
+        ensure_conversation_row(&conn, "conv-1", "Hello again", "byok", None).unwrap();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM conversations WHERE id = 'conv-1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1, "second ensure must not duplicate");
+        conn.execute("INSERT INTO messages (id, conversation_id, role, content) VALUES ('m1', 'conv-1', 'user', 'hi')", []).unwrap();
+        let c: i64 = conn.query_row("SELECT COUNT(*) FROM messages WHERE conversation_id = 'conv-1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(c, 1);
     }
 }
