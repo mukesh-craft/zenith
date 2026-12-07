@@ -1051,6 +1051,7 @@ async fn settings_get_models(state: tauri::State<'_, DbState>, payload: Option<V
     let mut ids: Vec<String> = Vec::new();
     let mut efforts_map: Vec<(String, Vec<Value>)> = Vec::new();
     let mut free_map: Vec<(String, bool)> = Vec::new();
+    let mut ctx_map: Vec<(String, u64)> = Vec::new();
     if provider == "ollama" {
         for item in &raw_items {
             if let Some(id) = item.get("id").and_then(|v| v.as_str()) { ids.push(id.to_string()); }
@@ -1064,6 +1065,7 @@ async fn settings_get_models(state: tauri::State<'_, DbState>, payload: Option<V
                 ids.push(id.to_string());
                 efforts_map.push((id.to_string(), efforts_for_model_obj(&provider, item)));
                 free_map.push((id.to_string(), model_is_free(&provider, item)));
+                if let Some(n) = item.get("context_length").or_else(|| item.get("context_window")).or_else(|| item.get("max_context_length")).and_then(|v| v.as_u64()) { ctx_map.push((id.to_string(), n)); }
             } else if let Some(s) = item.as_str() {
                 ids.push(s.to_string());
                 efforts_map.push((s.to_string(), efforts_for_model_obj(&provider, &json!({"id": s}))));
@@ -1078,6 +1080,12 @@ async fn settings_get_models(state: tauri::State<'_, DbState>, payload: Option<V
         let conn = state.0.lock().map_err(|e| e.to_string())?;
         let _ = conn.execute("UPDATE providers SET models = ?1 WHERE id = ?2", params![json!(ids).to_string(), provider]);
         persist_model_efforts(&conn, &provider, &efforts_map);
+        if !ctx_map.is_empty() {
+            let key = match session_user_id(&conn) { Some(u) => format!("user:{}:modelCtx:{}", u, provider), None => format!("modelCtx:{}", provider) };
+            let mut merged = db_setting(&conn, &key).and_then(|raw| serde_json::from_str::<Value>(&raw).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+            for (mid, n) in &ctx_map { merged.insert(mid.clone(), json!(n)); }
+            let _ = db_set_setting(&conn, &key, &Value::Object(merged).to_string());
+        }
     }
     Ok(json!(ids.iter().map(|id| {
         let eff = efforts_map.iter().find(|(k, _)| k == id).map(|(_, v)| v.clone()).unwrap_or_else(|| vec![json!({"id": "default", "label": "Default"})]);

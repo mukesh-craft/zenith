@@ -9,6 +9,55 @@ use tauri::{AppHandle, Emitter, State};
 
 /// Insert the conversation row if missing (frontend-generated ids for
 /// parallel chats), idempotent on conflict.
+/// Hermes-style compaction: when the conversation reaches ~80% of the
+/// model's context window, summarize the middle turns (head + tail
+/// protected) via one direct completion and continue with the
+/// compacted view. Full history stays in the DB; this only shapes
+/// what the model sees. Never fails the chat: falls back to dropping
+/// the middle deterministically.
+async fn maybe_compact_messages(app: &AppHandle, pid: &str, mdl: &str, base: &str, key: &str, messages: Vec<Value>, state: &crate::DbState) -> Vec<Value> {
+    let ctx_len: u32 = {
+        let stored = (|| -> Option<u32> {
+            let conn = state.0.lock().ok()?;
+            let k = format!("modelCtx:{}", pid);
+            let raw = crate::llm::scoped_setting(&conn, &k)?;
+            let v: Value = serde_json::from_str(&raw).ok()?;
+            v.get(mdl).and_then(|x| x.as_u64()).map(|n| n as u32)
+        })();
+        stored.unwrap_or_else(|| crate::llm::known_context_length(mdl))
+    };
+    let est = crate::llm::estimate_tokens(&messages);
+    if (est as u64) < (ctx_len as u64 * 4 / 5) { return messages; }
+    let sys_end = messages.iter().position(|m| m.get("role").and_then(|v| v.as_str()) != Some("system")).unwrap_or(messages.len());
+    let hist = &messages[sys_end..];
+    if hist.len() < 6 { return messages; }
+    let head_n = 2usize;
+    let tail_budget = (ctx_len as u64 * 3 / 10) as u32;
+    let mut tail_start = hist.len();
+    let mut acc: u32 = 0;
+    for i in (0..hist.len()).rev() {
+        let c = hist[i].get("content").and_then(|v| v.as_str()).map(|s| (s.chars().count() as u32) / 4 + 4).unwrap_or(0);
+        if acc + c > tail_budget && tail_start < hist.len() { break; }
+        acc += c;
+        tail_start = i;
+        if tail_start <= head_n { break; }
+    }
+    if tail_start <= head_n { return messages; }
+    let middle_text: String = hist[head_n..tail_start].iter().map(|m| format!("{}: {}", m.get("role").and_then(|v| v.as_str()).unwrap_or(""), m.get("content").and_then(|v| v.as_str()).unwrap_or(""))).collect::<Vec<_>>().join("\n").chars().take(24000).collect();
+    let _ = app.emit("agent-status", json!({"phase": "thinking", "message": "Compacting conversation context…", "detail": "", "ts": 0}));
+    let summary = crate::llm::chat_complete_with(pid, mdl, base, key, vec![
+        json!({"role": "system", "content": "Summarize this finance conversation segment compactly so the conversation can continue seamlessly. Preserve tickers, figures with currencies and dates, decisions, user preferences and open questions. No preamble."}),
+        json!({"role": "user", "content": middle_text}),
+    ], 0.3, crate::llm::CHAT_MAX_TOKENS).await.ok().filter(|s| !s.trim().is_empty());
+    let mut out: Vec<Value> = messages[..sys_end].to_vec();
+    if let Some(s) = summary {
+        out.push(json!({"role": "system", "content": format!("Summary of the earlier conversation (compacted at 80% of the {}-token context window; full history is preserved in the app):\n{}", ctx_len, s)}));
+    }
+    out.extend_from_slice(&hist[..head_n]);
+    out.extend_from_slice(&hist[tail_start..]);
+    out
+}
+
 fn ensure_conversation_row(conn: &rusqlite::Connection, id: &str, title: &str, mode: &str, user_id: Option<&str>) -> Result<(), String> {
     conn.execute(
         "INSERT INTO conversations (id, title, mode, user_id) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO NOTHING",
@@ -1225,6 +1274,7 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
     let explicit_pick = !provider_override.trim().is_empty() || !model_override.trim().is_empty();
     let (pid, mdl, base, key, cands) = { let conn = lock_conn(&state)?; let r = llm::resolve_provider(&conn, (!provider_override.trim().is_empty()).then_some(provider_override.as_str()), (!model_override.trim().is_empty()).then_some(model_override.as_str())); let c = if explicit_pick { Vec::new() } else { llm::provider_models(&conn, &r.0) }; (r.0, r.1, r.2, r.3, c) };
     let effort = { let conn = lock_conn(&state)?; llm::effort_from_setting(&conn) };
+    let messages = maybe_compact_messages(&app, &pid, &mdl, &base, &key, messages, &state).await;
     let (err_pid, err_mdl) = (pid.clone(), mdl.clone());
     // Rig agent harness first (typed tools + streaming, no token cap);
     // fall back to the single-shot cascade if the agent run fails outright.

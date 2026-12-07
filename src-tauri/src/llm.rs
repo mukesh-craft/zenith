@@ -7,7 +7,7 @@ use std::time::Duration;
 use tauri::State;
 
 
-fn scoped_setting(conn: &Connection, key: &str) -> Option<String> {
+pub(crate) fn scoped_setting(conn: &Connection, key: &str) -> Option<String> {
     let user = crate::session_user_id(conn);
     let scoped = user.as_ref().map(|u| format!("user:{}:{}", u, key));
     if let Some(k) = &scoped {
@@ -139,15 +139,62 @@ pub(crate) struct EffortConfig {
 /// providers decide - this only bounds direct calls, generously.
 pub(crate) const CHAT_MAX_TOKENS: u32 = 32768;
 
+/// Known context window by model family (longest-match first). Used to
+/// spend the model's FULL window: direct completions get
+/// context-minus-input tokens, and chat compaction triggers at 80%.
+pub(crate) fn known_context_length(model: &str) -> u32 {
+    let m = model.to_lowercase();
+    const TABLE: &[(&str, u32)] = &[
+        ("claude-sonnet-4-5", 1_000_000), ("claude-opus-4-5", 1_000_000), ("claude-opus-4-1", 1_000_000), ("claude", 200_000),
+        ("gpt-5", 400_000), ("gpt-4.1", 1_047_576), ("gpt-4o", 128_000), ("o4-mini", 200_000), ("o3", 200_000), ("o1", 200_000),
+        ("gemini", 1_048_576),
+        ("deepseek-v4", 1_000_000), ("deepseek", 131_072),
+        ("grok-4", 1_000_000), ("grok", 256_000),
+        ("llama-4", 1_048_576), ("llama", 131_072),
+        ("qwen", 131_072), ("codestral", 256_000), ("mistral", 131_072),
+    ];
+    for (k, v) in TABLE { if m.contains(k) { return *v; } }
+    131_072
+}
+
+/// Rough token estimate (chars/4 + per-message overhead), sufficient
+/// for budget/compaction decisions.
+pub(crate) fn estimate_tokens(messages: &[Value]) -> u32 {
+    let mut total: u32 = 0;
+    for m in messages {
+        if let Some(s) = m.get("content").and_then(|v| v.as_str()) { total += (s.chars().count() as u32) / 4 + 4; }
+    }
+    total
+}
+
+/// Effective output ceiling for a direct completion. Requests at or
+/// above CHAT_MAX_TOKENS mean "use the full remaining window"; smaller
+/// explicit requests pass through. Anthropic clamps to its supported
+/// output ceilings; Google clamps to its 65k output max.
+fn effective_max_tokens(provider: &str, model: &str, requested: u32, est_input: u32) -> u32 {
+    if requested < CHAT_MAX_TOKENS { return requested; }
+    let ctx = known_context_length(model);
+    let avail = ctx.saturating_sub(est_input).saturating_sub(1024);
+    let want = avail.max(8192);
+    match provider {
+        "anthropic" => {
+            let m = model.to_lowercase();
+            if m.contains("sonnet-4") || m.contains("opus-4") { want.min(64_000) } else { want.min(8192) }
+        }
+        "google" => want.min(65_536),
+        _ => want,
+    }
+}
+
 pub(crate) fn effort_from_str(s: &str) -> EffortConfig {
     match s.trim().to_lowercase().as_str() {
-        "low" => EffortConfig { tier: "low", thinking_budget: Some(1024), openai_effort: "low", max_turns: 10, verify_passes: 0, local_num_ctx: 2048, local_think: "low" },
-        "high" => EffortConfig { tier: "high", thinking_budget: Some(8192), openai_effort: "high", max_turns: 35, verify_passes: 1, local_num_ctx: 8192, local_think: "high" },
-        "deep" => EffortConfig { tier: "deep", thinking_budget: Some(16384), openai_effort: "high", max_turns: 50, verify_passes: 2, local_num_ctx: 16384, local_think: "high" },
-        "xhigh" => EffortConfig { tier: "xhigh", thinking_budget: Some(16384), openai_effort: "xhigh", max_turns: 50, verify_passes: 2, local_num_ctx: 16384, local_think: "high" },
-        "max" => EffortConfig { tier: "max", thinking_budget: Some(32000), openai_effort: "xhigh", max_turns: 50, verify_passes: 2, local_num_ctx: 16384, local_think: "high" },
-        "default" => EffortConfig { tier: "default", thinking_budget: None, openai_effort: "", max_turns: 25, verify_passes: 0, local_num_ctx: 4096, local_think: "medium" },
-        _ => EffortConfig { tier: "medium", thinking_budget: Some(4096), openai_effort: "medium", max_turns: 25, verify_passes: 0, local_num_ctx: 4096, local_think: "medium" },
+        "low" => EffortConfig { tier: "low", thinking_budget: Some(1024), openai_effort: "low", max_turns: 10, verify_passes: 0, local_num_ctx: 8192, local_think: "low" },
+        "high" => EffortConfig { tier: "high", thinking_budget: Some(8192), openai_effort: "high", max_turns: 35, verify_passes: 1, local_num_ctx: 24576, local_think: "high" },
+        "deep" => EffortConfig { tier: "deep", thinking_budget: Some(16384), openai_effort: "high", max_turns: 50, verify_passes: 2, local_num_ctx: 32768, local_think: "high" },
+        "xhigh" => EffortConfig { tier: "xhigh", thinking_budget: Some(16384), openai_effort: "xhigh", max_turns: 50, verify_passes: 2, local_num_ctx: 32768, local_think: "high" },
+        "max" => EffortConfig { tier: "max", thinking_budget: Some(32000), openai_effort: "xhigh", max_turns: 50, verify_passes: 2, local_num_ctx: 32768, local_think: "high" },
+        "default" => EffortConfig { tier: "default", thinking_budget: None, openai_effort: "", max_turns: 25, verify_passes: 0, local_num_ctx: 16384, local_think: "medium" },
+        _ => EffortConfig { tier: "medium", thinking_budget: Some(4096), openai_effort: "medium", max_turns: 25, verify_passes: 0, local_num_ctx: 16384, local_think: "medium" },
     }
 }
 
@@ -419,6 +466,8 @@ pub(crate) async fn chat_complete_with_effort(
     max_tokens: u32,
     effort: Option<EffortConfig>,
 ) -> Result<String, String> {
+    let est_input = estimate_tokens(&messages);
+    let effective_max = effective_max_tokens(provider_id, model, max_tokens, est_input);
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(120))
         .build()
@@ -431,7 +480,7 @@ pub(crate) async fn chat_complete_with_effort(
         // Anthropic rejects max_tokens above the model's output ceiling;
         // clamp to their common 8192 max (thinking budgets above raise it
         // again below only where the selected model supports them).
-        let anthropic_cap = max_tokens.min(8192);
+        let anthropic_cap = effective_max;
         let mut body = json!({
             "model": model,
             "messages": convo,
@@ -466,7 +515,7 @@ pub(crate) async fn chat_complete_with_effort(
         "messages": messages,
         "temperature": temperature,
         "stream": false,
-        "max_tokens": max_tokens,
+        "max_tokens": effective_max,
     });
     if let Some(cfg) = effort {
         if cfg.tier != "default" {
@@ -520,7 +569,7 @@ mod tests {
         assert_eq!(effort_from_str("DEEP").tier, "deep");
         assert!(low.local_num_ctx < med.local_num_ctx && med.local_num_ctx < high.local_num_ctx && high.local_num_ctx < deep.local_num_ctx);
         assert_eq!(low.local_think, "low");
-        assert_eq!(deep.local_num_ctx, 16384);
+        assert_eq!(deep.local_num_ctx, 32768);
     }
 }
 
@@ -603,7 +652,7 @@ mod tests_mock {
         let captured = bodies.lock().unwrap()[0].clone();
         assert!(captured.contains("calculate tool for SIP"), "skill text must reach the local provider: {}", captured);
         assert!(!captured.contains("reasoning_effort"), "local endpoint must not receive reasoning_effort: {}", captured);
-        assert!(captured.contains("num_ctx") && captured.contains("8192"), "ollama high tier must send num_ctx 8192: {}", captured);
+        assert!(captured.contains("num_ctx") && captured.contains("24576"), "ollama high tier must send num_ctx 24576: {}", captured);
         assert!(captured.contains("think") && captured.contains("high"), "ollama high tier must send think=high");
         let _ = run_async(chat_complete_with_effort("openai", "gpt-x", &base, "", msgs, 0.3, 512, Some(eff))).unwrap();
         let captured2 = bodies.lock().unwrap()[1].clone();

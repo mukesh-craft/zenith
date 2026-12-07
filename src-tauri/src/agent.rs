@@ -1846,35 +1846,20 @@ fn collect_texts(v: &Value, out: &mut Vec<String>) {
 /// one produces a completed answer. No artificial token budget is set —
 /// the provider/model decides its output limit, and the agent loop runs
 /// until the model stops calling tools (bounded by max_turns as a safety net).
-/// Small models have weak tool discipline (they loop, repeat calls and
-/// burn minutes on simple questions) where big models self-terminate.
-/// Classify by name so budgets adapt per model class - the harness
-/// strategy differs, not just the turn count (Claude Code / OpenHands
-/// style per-model handling).
-fn model_is_small(model: &str) -> bool {
-    let m = model.to_lowercase();
-    if ["0.5b", "1.5b", "1b", "3b", "4b", "7b", "8b", "haiku", "flash-lite", "tiny", "phi-"].iter().any(|k| m.contains(k)) { return true; }
-    // "mini" only as a whole segment (gpt-4.1-mini), never inside gemini/ministral.
-    m.split(|c| c == '-' || c == '/' || c == '_' || c == ':').any(|seg| seg == "mini")
-}
-
-/// (max_turns, wall-clock seconds, idle seconds) for this model+effort.
-/// Big models keep deep-research room (capped at 40 turns); small models
-/// get a tight leash so a loop ends in a forced answer, not 10 minutes.
-fn harness_budget(model: &str, effort: &crate::llm::EffortConfig) -> (usize, u64, u64) {
-    let small = model_is_small(model);
-    let (turns, wall) = match effort.tier {
-        "low" => (10, 120),
-        "medium" => (20, 240),
-        "high" => (32, 420),
-        "deep" | "xhigh" => (40, 600),
-        "max" => (40, 720),
-        _ => (20, 300),
-    };
-    let small_cap = match effort.tier { "low" => 8, "medium" => 16, "high" => 24, _ => 32 };
-    let turns = if small { turns.min(small_cap) } else { turns.max(effort.max_turns.min(40)) };
-    let idle = if small { 20 } else { 30 };
-    (turns, wall, idle)
+/// Agent-loop budgets by effort tier only - identical for every model
+/// size. No model gets capped below its full turn allowance; loops
+/// are handled by stuck detection + evidence salvage + compaction
+/// (at the services layer), not by shrinking budgets.
+fn harness_budget(_model: &str, effort: &crate::llm::EffortConfig) -> (usize, u64, u64) {
+    let _ = _model;
+    match effort.tier {
+        "low" => (10, 180, 30),
+        "medium" => (25, 300, 30),
+        "high" => (35, 600, 30),
+        "deep" | "xhigh" => (50, 900, 30),
+        "max" => (50, 1200, 30),
+        _ => (25, 300, 30),
+    }
 }
 
 /// Narration-only endings ("Let me fetch live pages...", "Now let me
@@ -1957,7 +1942,7 @@ async fn forced_final_answer(provider_id: &str, model: &str, base_url: &str, api
     // First attempt: full evidence. Retry once, leaner, on transient
     // provider failures (free tiers stream-die often) before giving up.
     let trimmed: String = evidence_block.chars().take(4000).collect();
-    for (ev, temp, max_tok, secs) in [(evidence_block, 0.3, 16384u32, 45u64), (&trimmed[..], 0.2, 8192u32, 30u64)] {
+    for (ev, temp, max_tok, secs) in [(evidence_block, 0.3, crate::llm::CHAT_MAX_TOKENS, 45u64), (&trimmed[..], 0.2, crate::llm::CHAT_MAX_TOKENS, 30u64)] {
         if let Ok(Ok(s)) = tokio::time::timeout(std::time::Duration::from_secs(secs), crate::llm::chat_complete_with(provider_id, model, base_url, api_key, build_msgs(ev), temp, max_tok)).await {
             if !s.trim().is_empty() { return Some(s); }
         }
@@ -2480,7 +2465,7 @@ mod tests_budget_proxy {
             json!({"id": "chatcmpl-test", "object": "chat.completion", "model": "llama3.1", "choices": [{"index": 0, "message": {"role": "assistant", "content": "Local SIP future value is **232,339**."}, "finish_reason": "stop"}]}).to_string()
         });
         let upstream = format!("http://127.0.0.1:{}/v1", port);
-        for (tier_name, expect_ctx, expect_think) in [("low", "2048", "low"), ("deep", "16384", "high")] {
+        for (tier_name, expect_ctx, expect_think) in [("low", "8192", "low"), ("deep", "32768", "high")] {
             let eff = crate::llm::effort_from_str(tier_name);
             let (proxy_base, stop) = start_budget_proxy(&upstream, &eff, true).expect("budget proxy must start");
             let model = build_model("ollama", "llama3.1", &proxy_base, "").unwrap();
@@ -2662,17 +2647,16 @@ mod tests_harness_budget {
     fn small_models_get_tight_leash_big_models_keep_depth() {
         let low = crate::llm::effort_from_str("low");
         let (t, w, i) = harness_budget("qwen2.5:0.5b", &low);
-        assert!(t <= 8 && w <= 120 && i <= 20, "small low budget: {} {} {}", t, w, i);
+        assert!(t == 10 && w == 180 && i == 30, "low budget same for all models: {} {} {}", t, w, i);
         let deep = crate::llm::effort_from_str("deep");
         let (t2, w2, _) = harness_budget("qwen2.5:0.5b", &deep);
-        assert!(t2 <= 32 && w2 <= 600, "small deep capped: {} {}", t2, w2);
+        let (bt2, bw2, _) = harness_budget("claude-sonnet-4-5", &deep);
+        assert_eq!((t2, w2), (bt2, bw2), "no size-based caps: small and big share deep budget");
         let (bt, bw, bi) = harness_budget("claude-sonnet-4-5", &deep);
-        assert!(bt >= 28 && bw >= 360 && bi == 30, "big deep keeps depth: {} {} {}", bt, bw, bi);
-        assert!(model_is_small("llama3.1:8b"));
-        assert!(model_is_small("gpt-4.1-mini"));
-        assert!(model_is_small("claude-haiku-4-5"));
-        assert!(!model_is_small("gpt-5"));
-        assert!(!model_is_small("gemini-2.5-pro"));
+        assert!(bt == 50 && bw == 900 && bi == 30, "deep budget: {} {} {}", bt, bw, bi);
+        assert_eq!(crate::llm::known_context_length("claude-sonnet-4-5"), 1_000_000);
+        assert_eq!(crate::llm::known_context_length("gpt-4.1-mini"), 1_047_576);
+        assert!(crate::llm::known_context_length("unknown-model-x") == 131_072);
         assert_eq!(symbol_variants("TATAMOTORS.NS"), vec!["TATAMOTORS.NS".to_string(), "TMPV.NS".to_string(), "TMCV.NS".to_string(), "TATAMOTORS".to_string()]);
         assert!(symbol_variants("RELIANCE").contains(&"RELIANCE.NS".to_string()));
         assert_eq!(symbol_variants("NIFTY"), vec!["^NSEI".to_string()]);

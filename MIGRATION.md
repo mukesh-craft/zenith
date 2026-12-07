@@ -1127,3 +1127,17 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   (thinking budgets can still raise it where supported) so large
   requests cannot 400. Benchmark short answers keep their 4096
   grading budget; title generation stays 60 (titles, not chat).
+
+## Full-context utilization + 80% compaction (2026-12-07)
+
+- No size-based caps anywhere: agent loop budgets are by effort tier
+  only (identical for small and big models); local num_ctx raised to
+  8k-32k by tier. Direct completions requesting the chat ceiling now
+  spend the model's full remaining context (known window by family,
+  provider metadata captured at fetch time, Anthropic/Google clamped
+  to their supported output maxima).
+- Compaction: at ~80% of the model window the middle of the chat is
+  summarized by the selected model (head + tail protected, Hermes
+  style) and work continues with the compacted view; full history
+  remains in the DB. Summary failure falls back to deterministic
+  middle-dropping - chatting never hard-fails on context length.
