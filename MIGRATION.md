@@ -1191,3 +1191,13 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
 - Bug fixed en route: finance_facts sentence splitting broke decimal
   figures (28.5 -> 28 + 5); splitter now respects digit.digit and
   strips transcript role prefixes.
+
+## Harness² probes judge over the last 50 prompts + messages (2026-12-07)
+
+- Probe set widened from LIMIT 6 bare user messages to the last 50
+  real user prompts (PROBE_LIMIT), each carrying up to 6 preceding
+  messages from its own conversation (build_probes) — candidates are
+  judged on realistic multi-turn usage, averaged over 50, not a
+  handful of one-liners. Propose failure context widened 5 -> 20
+  episodes. Probes run in bounded-concurrency chunks of 5 so a full
+  50-probe evaluation (100 calls) stays practical on slow endpoints.

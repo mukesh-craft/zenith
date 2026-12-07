@@ -1,8 +1,9 @@
 // Harness^2-style self-optimization (model weights frozen):
 //   Propose - generate ONE candidate guardrail/guidance line for the active
 //             agent prompt, based on recent failure episodes in memory.
-//   Probe   - run the candidate against the current prompt on recent real
-//             user prompts and score both with label-free intrinsic metrics
+//   Probe   - run the candidate against the current prompt on the last 50
+//             real user prompts (with their conversation messages) and score
+//             both with label-free intrinsic metrics
 //             (completion, formatting discipline, no narration, numeric care).
 //   Compose - only if the candidate clearly beats the current prompt on the
 //             probe set is the line appended to the saved agent prompt
@@ -22,6 +23,12 @@ const NARRATION_MARKERS: &[&str] = &[
     "let me check", "i will search", "i'll search", "first, i", "step 1:", "i'll retry", "trying again",
 ];
 
+/// Probe set size: candidates are judged over at least the last 50 real
+/// user prompts (with conversation context), never a handful — small
+/// samples reject good guidance and compose lucky noise.
+const PROBE_LIMIT: usize = 50;
+/// Preceding messages per probe prompt carried as conversation context.
+const PROBE_CONTEXT_MESSAGES: usize = 6;
 /// Label-free intrinsic quality score (0-100) for a probe answer.
 pub(crate) fn score_probe_answer(prompt: &str, answer: &str) -> f64 {
     let a = answer.trim();
@@ -84,6 +91,39 @@ pub(crate) fn revert_run(conn: &Connection, id: &str) -> Result<bool, String> {
     conn.execute("UPDATE harness_runs SET composed = 0 WHERE id = ?1", params![id]).map_err(|e| e.to_string())?;
     Ok(true)
 }
+/// Last `limit` real user prompts, each with up to
+/// PROBE_CONTEXT_MESSAGES preceding messages from its own conversation
+/// (chronological, ending with the prompt itself), newest prompt first.
+fn build_probes(conn: &Connection, limit: usize) -> Vec<Vec<Value>> {
+    let mut stmt = match conn.prepare(
+        "SELECT conversation_id, content, rowid, created_at FROM messages WHERE role = 'user' ORDER BY created_at DESC, rowid DESC LIMIT ?1",
+    ) { Ok(s) => s, Err(_) => return Vec::new() };
+    let rows = stmt.query_map(params![limit as i64], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?, row.get::<_, String>(3)?)));
+    let Ok(rows) = rows else { return Vec::new() };
+    let mut picked: Vec<(String, String, i64, String)> = Vec::new();
+    for r in rows {
+        if let Ok(v) = r {
+            let txt = v.1.trim().to_string();
+            if !txt.is_empty() { picked.push((v.0, txt, v.2, v.3)); }
+        }
+    }
+    let mut out: Vec<Vec<Value>> = Vec::new();
+    for (conv_id, content, rowid, created_at) in picked {
+        let mut hist: Vec<(String, String)> = Vec::new();
+        if let Ok(mut ctx_stmt) = conn.prepare(
+            "SELECT role, content FROM messages WHERE conversation_id = ?1 AND role IN ('user', 'assistant') AND (created_at < ?2 OR (created_at = ?2 AND rowid < ?3)) ORDER BY created_at DESC, rowid DESC LIMIT ?4",
+        ) {
+            if let Ok(rs) = ctx_stmt.query_map(params![conv_id, created_at, rowid, PROBE_CONTEXT_MESSAGES as i64], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))) {
+                hist = rs.flatten().collect();
+            }
+        }
+        hist.reverse();
+        let mut msgs: Vec<Value> = hist.iter().map(|(role, c)| json!({"role": role, "content": c})).collect();
+        msgs.push(json!({"role": "user", "content": content}));
+        out.push(msgs);
+    }
+    out
+}
 #[tauri::command]
 pub(crate) async fn harness_optimize(state: State<'_, crate::DbState>) -> Result<Value, String> {
     let (pid, mdl, base, key, cands, agent_id, system_prompt, failures, user_id) = {
@@ -108,7 +148,7 @@ pub(crate) async fn harness_optimize(state: State<'_, crate::DbState>) -> Result
         };
         let user_id = crate::session_user_id(&conn);
         let mut stmt = conn.prepare(
-            "SELECT task, lesson FROM agent_episodes WHERE outcome = 'failure' AND (user_id IS ?1 OR user_id IS NULL) ORDER BY created_at DESC LIMIT 5",
+            "SELECT task, lesson FROM agent_episodes WHERE outcome = 'failure' AND (user_id IS ?1 OR user_id IS NULL) ORDER BY created_at DESC LIMIT 20",
         ).map_err(|e| e.to_string())?;
         let rows = stmt.query_map(params![user_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).map_err(|e| e.to_string())?;
         let mut failures: Vec<(String, String)> = Vec::new();
@@ -116,21 +156,15 @@ pub(crate) async fn harness_optimize(state: State<'_, crate::DbState>) -> Result
         (r.0, r.1, r.2, r.3, c, agent_id, system_prompt, failures, user_id)
     };
 
-    let probes: Vec<String> = {
+    let probes = {
         let conn = lock_conn(&state)?;
-        let mut stmt = conn.prepare(
-            "SELECT content FROM messages WHERE role = 'user' ORDER BY created_at DESC LIMIT 6",
-        ).map_err(|e| e.to_string())?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())?;
-        let mut v: Vec<String> = Vec::new();
-        for r in rows { if let Ok(s) = r { let t = s.trim().to_string(); if !t.is_empty() { v.push(t); } } }
-        v
+        build_probes(&conn, PROBE_LIMIT)
     };
     let probes = if probes.is_empty() {
         vec![
-            "What is the P/E ratio of RELIANCE and is it cheap versus its own history?".to_string(),
-            "Compute an SIP of 10000 monthly for 10 years at 12%.".to_string(),
-            "Why is NIFTY falling today? Give the main drivers.".to_string(),
+            vec![json!({"role": "user", "content": "What is the P/E ratio of RELIANCE and is it cheap versus its own history?"})],
+            vec![json!({"role": "user", "content": "Compute an SIP of 10000 monthly for 10 years at 12%."})],
+            vec![json!({"role": "user", "content": "Why is NIFTY falling today? Give the main drivers."})],
         ]
     } else { probes };
     harness_cycle(&state, user_id.as_deref(), &pid, &base, &key, &mdl, &cands, &agent_id, &system_prompt, &failures, &probes).await
@@ -139,7 +173,7 @@ pub(crate) async fn harness_optimize(state: State<'_, crate::DbState>) -> Result
 /// Core Propose -> Probe -> Compose cycle with the base model frozen.
 /// Provider params + probe prompts are injected so tests can drive the
 /// cycle against a local mock OpenAI-compatible server on a temp DB.
-pub(crate) async fn harness_cycle(state: &crate::DbState, user_id: Option<&str>, pid: &str, base: &str, key: &str, mdl: &str, cands: &[String], agent_id: &str, system_prompt: &str, failures: &[(String, String)], probes: &[String]) -> Result<Value, String> {
+pub(crate) async fn harness_cycle(state: &crate::DbState, user_id: Option<&str>, pid: &str, base: &str, key: &str, mdl: &str, cands: &[String], agent_id: &str, system_prompt: &str, failures: &[(String, String)], probes: &[Vec<Value>]) -> Result<Value, String> {
     // ---- Propose ----
     let failure_text = if failures.is_empty() {
         "(no recent failures recorded)".to_string()
@@ -161,24 +195,38 @@ pub(crate) async fn harness_cycle(state: &crate::DbState, user_id: Option<&str>,
     };
 
     // ---- Probe ----
-    let probe_one = |sys: &str, q: &str| {
-        let messages = vec![
-            json!({"role": "system", "content": sys}),
-            json!({"role": "user", "content": q}),
-        ];
-        let (pid2, base2, key2, mdl2, cands2) = (pid, base, key, mdl, cands);
-        async move {
-            crate::llm::chat_complete_cascade_with(&pid2, &base2, &key2, &mdl2, &cands2, messages, 0.3, 1024).await
-        }
-    };
+    // Each probe is a full message list (recent conversation context +
+    // the user prompt). Probes run in bounded-concurrency chunks so a
+    // 50-probe evaluation (100 model calls) finishes in reasonable time
+    // even on slow/free endpoints.
+    let cand_sys_full = format!("{}\n\n{}", system_prompt, candidate);
     let mut cur_total = 0.0f64;
     let mut cand_total = 0.0f64;
-    for q in probes {
-        let cur_ans = probe_one(&system_prompt, q).await.map(|(a, _, _)| a).unwrap_or_default();
-        cur_total += score_probe_answer(q, &cur_ans);
-        let cand_sys = format!("{}\n\n{}", system_prompt, candidate);
-        let cand_ans = probe_one(&cand_sys, q).await.map(|(a, _, _)| a).unwrap_or_default();
-        cand_total += score_probe_answer(q, &cand_ans);
+    for chunk in probes.chunks(5) {
+        let mut futs = Vec::new();
+        for msgs in chunk {
+            let q = msgs.last().and_then(|m| m.get("content")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let sys_cur = system_prompt.to_string();
+            let sys_cand = cand_sys_full.clone();
+            let msgs_cur = msgs.clone();
+            let msgs_cand = msgs.clone();
+            let (pid_s, base_s, key_s, mdl_s) = (pid.to_string(), base.to_string(), key.to_string(), mdl.to_string());
+            let cands_s: Vec<String> = cands.to_vec();
+            futs.push(async move {
+                let with_sys = |sys: &str, tail: &[Value]| {
+                    let mut v = vec![json!({"role": "system", "content": sys})];
+                    v.extend(tail.iter().cloned());
+                    v
+                };
+                let cur_ans = crate::llm::chat_complete_cascade_with(&pid_s, &base_s, &key_s, &mdl_s, &cands_s, with_sys(&sys_cur, &msgs_cur), 0.3, 1024).await.map(|(a, _, _)| a).unwrap_or_default();
+                let cand_ans = crate::llm::chat_complete_cascade_with(&pid_s, &base_s, &key_s, &mdl_s, &cands_s, with_sys(&sys_cand, &msgs_cand), 0.3, 1024).await.map(|(a, _, _)| a).unwrap_or_default();
+                (score_probe_answer(&q, &cur_ans), score_probe_answer(&q, &cand_ans))
+            });
+        }
+        for (c, k) in futures::future::join_all(futs).await {
+            cur_total += c;
+            cand_total += k;
+        }
     }
     let n = probes.len().max(1) as f64;
     let current_score = cur_total / n;
@@ -262,6 +310,22 @@ mod tests {
     }
 
     #[test]
+    fn build_probes_covers_last_50_prompts_with_context() {
+        let conn = temp_db();
+        conn.execute("INSERT INTO conversations (id, title, mode, user_id) VALUES ('c1', 'T', 'byok', 'u1')", []).unwrap();
+        for i in 0..55 {
+            conn.execute("INSERT INTO messages (id, conversation_id, role, content) VALUES (?1, 'c1', 'user', ?2)", params![format!("u{}", i), format!("question number {}", i)]).unwrap();
+            conn.execute("INSERT INTO messages (id, conversation_id, role, content) VALUES (?1, 'c1', 'assistant', ?2)", params![format!("a{}", i), format!("answer number {}", i)]).unwrap();
+        }
+        let probes = build_probes(&conn, PROBE_LIMIT);
+        assert_eq!(probes.len(), 50, "probes must cover the last 50 prompts");
+        let newest = &probes[0];
+        assert_eq!(newest.last().unwrap().get("content").and_then(|v| v.as_str()), Some("question number 54"), "newest prompt first");
+        assert!(newest.len() > 1, "probe must carry preceding conversation messages: {:?}", newest.len());
+        assert_eq!(newest.first().unwrap().get("role").and_then(|v| v.as_str()), Some("user"));
+        assert_eq!(newest[newest.len() - 2].get("content").and_then(|v| v.as_str()), Some("answer number 53"), "context must immediately precede the prompt");
+    }
+    #[test]
     fn compose_and_revert_roundtrip() {
         let conn = temp_db();
         conn.execute(
@@ -310,8 +374,8 @@ mod tests_e2e {
         let base = format!("http://127.0.0.1:{}/v1", port);
         let failures = vec![("Why is NIFTY falling today".to_string(), "429 rate limit".to_string())];
         let probes = vec![
-            "Compute SIP of 10000 monthly at 12%".to_string(),
-            "What is the RELIANCE P/E ratio?".to_string(),
+            vec![json!({"role": "user", "content": "Compute SIP of 10000 monthly at 12%"})],
+            vec![json!({"role": "user", "content": "What is the RELIANCE P/E ratio?"})],
         ];
         let result = run_async(harness_cycle(
             &state, Some("u1"), "openai", &base, "", "mock-model", &["mock-model".to_string()],
