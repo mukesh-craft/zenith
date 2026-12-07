@@ -1849,10 +1849,12 @@ fn collect_texts(v: &Value, out: &mut Vec<String>) {
 /// when the model stops calling tools or stuck detection fires.
 const NO_TURN_BUDGET: usize = usize::MAX;
 
-/// Dead-connection guard only: how long the stream may stay completely
-/// silent (no reasoning/text/tool item) before it is treated as dead and
-/// the run salvages from gathered evidence. Active runs never hit this.
-const STREAM_SILENCE_SECS: u64 = 600;
+/// Stall guards only (NOT work budgets): how long the stream may stay
+/// completely silent, or the visible answer may stop growing, before
+/// the run is treated as stalled/dead and salvages the answer from
+/// gathered evidence instead of hanging. Healthy active runs emit
+/// reasoning/text/tool events far more often than this.
+const STREAM_SILENCE_SECS: u64 = 180;
 
 /// Portable reasoning options for the Rig path: the effort tier maps to
 /// Rig's provider-neutral reasoning level and each provider wire applies
@@ -2074,21 +2076,32 @@ pub(crate) async fn run_rig_chat(
         let mut stuck_reason: Option<String> = None;
         let mut completed_tools: usize = 0;
         let mut evidence_texts: Vec<String> = Vec::new();
+        let mut last_event_at = std::time::Instant::now();
+        let mut last_text_at = std::time::Instant::now();
         loop {
             // Finish only at batch boundaries: never abort mid-batch (that
             // leaves tool rows spinning and corrupts the turn). There is
             // no wall-clock budget: the run ends when the model stops, a
             // stuck/narration condition fires at a batch boundary, or the
-            // stream dies. The timeout is a dead-connection guard only
-            // (STREAM_SILENCE_SECS of pure silence); active runs that keep
-            // emitting reasoning/text/tool events never approach it.
+            // stream dies/stalls. Stall detection (not a cap on healthy
+            // runs): total stream silence, or visible-answer growth
+            // stalling after text started (throttled provider trickling
+            // reasoning while producing nothing), salvages from evidence.
             if pending_tools == 0 && finish_after_batch { break; }
-            let item = match tokio::time::timeout(std::time::Duration::from_secs(STREAM_SILENCE_SECS), stream.next()).await {
-                Ok(Some(it)) => it,
+            let tick_secs = if emitted_any_text { 30 } else { STREAM_SILENCE_SECS };
+            let item = match tokio::time::timeout(std::time::Duration::from_secs(tick_secs), stream.next()).await {
+                Ok(Some(it)) => { last_event_at = std::time::Instant::now(); it }
                 Ok(None) => break,
                 Err(_) => {
-                    stream_err = Some(format!("model stopped responding ({}s silence); trying next candidate", STREAM_SILENCE_SECS));
-                    break;
+                    if last_event_at.elapsed().as_secs() >= STREAM_SILENCE_SECS {
+                        stream_err = Some(format!("model stopped responding ({}s silence); trying next candidate", STREAM_SILENCE_SECS));
+                        break;
+                    }
+                    if emitted_any_text && last_text_at.elapsed().as_secs() >= STREAM_SILENCE_SECS && completed_tools > 0 {
+                        stream_err = Some("answer generation stalled; finishing from gathered evidence".to_string());
+                        break;
+                    }
+                    continue;
                 }
             };
             match item {
@@ -2131,6 +2144,7 @@ pub(crate) async fn run_rig_chat(
                             emit_chat_text(&app, conv_tag.as_deref(), &clean_text);
                             final_text.push_str(&clean_text);
                             emitted_any_text = true;
+                            last_text_at = std::time::Instant::now();
                         }
                     }
                 }
@@ -2248,8 +2262,9 @@ pub(crate) async fn run_rig_chat(
             let collected_now = sources.lock().map(|g| g.clone()).unwrap_or_default();
             let evidence = evidence_digest(&activities, &collected_now, &evidence_texts, &reasoning_all);
             if let Some(text) = forced_final_answer(provider_id, model_name, effective_base, api_key, prompt, &evidence).await {
-                if narration_only {
-                    // Discard the narration: the synthesized answer replaces it.
+                if narration_only || final_text.trim().len() < 160 {
+                    // Discard narration / trivial stub (e.g. a frozen
+                    // heading from a stalled stream): synthesis replaces it.
                     final_text = text.clone();
                     emit_chat_text(&app, conv_tag.as_deref(), &text);
                 } else if emitted_any_text && !final_text.is_empty() {

@@ -1163,3 +1163,17 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   startup. Direct completions omit max_tokens when no window is
   advertised (provider decides); local num_ctx = advertised window.
   Compaction at 80% applies only when a window is advertised.
+
+## Stall salvage + no URL-copying citations (2026-12-07)
+
+- Root cause of 10-min hangs: the chat prompt demanded inline
+  `[Source](url)` citations, forcing models to hand-copy 300-char
+  Google News redirect URLs. Prompts now require source NAMES only
+  ([Reuters]); the app attaches source links automatically. URLs are
+  never written by the model.
+- Stall detection replaces the 600s dead-stream guard: 180s of total
+  stream silence OR 180s without visible-answer growth after text
+  started (throttled trickle) finishes from gathered evidence via
+  forced synthesis; trivial stubs (<160 chars, e.g. a frozen heading)
+  are replaced rather than appended to. Healthy productive runs are
+  unaffected — there are still no turn/wall budgets.
