@@ -353,7 +353,7 @@ function App() {
   return (
     <div className="flex h-screen overflow-hidden bg-black text-ivory">
       <Sidebar />
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="zenith-page flex min-w-0 flex-1 flex-col">
         <TopBar />
         <main className="relative flex-1 overflow-y-auto overflow-x-hidden" aria-label="Content">
           <div className="zenith-page min-w-0 px-4 pb-24 pt-4 md:px-6 md:pb-8 md:pt-5">

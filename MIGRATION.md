@@ -908,3 +908,18 @@ back to id heuristics (:free / free/ prefixes) for stored lists.
   container (resp-stats-4), charts stack below 1080px, the Run button
   clips/wraps safely, leaderboard hides provider + Best at <=760px,
   and question-detail headers wrap.
+
+## TopBar containment, Backtester tabs, leaderboard stacking (2026-12-07)
+
+- TopBar overflowed into the browser panel at extreme widths: the
+  title lacked min-w-0 and the main column was outside the container
+  queries. The column is now a container too; title truncates,
+  sidebar toggle/globe/Local-only pill hide below 480px column width,
+  avatar is shrink-0 - the profile button can no longer paint over
+  the panel.
+- Backtester mode buttons shrank under their labels and overlapped;
+  they are now shrink-0 inside a wrapping row. Strategy descriptions
+  wrap anywhere at narrow widths.
+- Benchmark leaderboard rows collapsed the model name out entirely
+  at extreme widths (stats shrink-0 took all space); rows now stack
+  (model line, stats line) below 640px container width.

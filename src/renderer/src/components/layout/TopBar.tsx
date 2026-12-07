@@ -74,19 +74,19 @@ export default function TopBar() {
         onClick={() => setSidebarOpen(!sidebarOpen)}
         aria-label={sidebarOpen ? 'Hide Sidebar' : 'Show Sidebar'}
         aria-expanded={sidebarOpen}
-        className="hidden md:flex h-[28px] w-[28px] items-center justify-center rounded-md text-fog hover:bg-white/[0.08] hover:text-ivory active:bg-white/[0.14]"
+        className="resp-hide-xs hidden md:flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-md text-fog hover:bg-white/[0.08] hover:text-ivory active:bg-white/[0.14]"
       >
         <span className="material-symbols-outlined text-[18px]" aria-hidden="true">view_sidebar</span>
       </button>
 
-      <h1 className="text-[13px] font-semibold text-ivory tracking-[-0.01em] truncate">
+      <h1 className="min-w-0 text-[13px] font-semibold text-ivory tracking-[-0.01em] truncate">
         {PAGE_TITLES[currentPage] ?? 'Zenith Finance'}
       </h1>
 
       <div className="flex-1" />
 
       {localOnly && (
-        <span className="hidden md:inline-flex items-center gap-1 text-[11px] text-brass border border-brass/40 bg-brass/10 rounded-full px-2 py-[3px] font-body shrink-0" title="Local-Only mode: only Ollama/LM Studio on this Mac; cloud providers and Yahoo disabled">
+        <span className="resp-hide-xs hidden md:inline-flex items-center gap-1 text-[11px] text-brass border border-brass/40 bg-brass/10 rounded-full px-2 py-[3px] font-body shrink-0" title="Local-Only mode: only Ollama/LM Studio on this Mac; cloud providers and Yahoo disabled">
           <span className="material-symbols-outlined" style={{ fontSize: 12 }} aria-hidden="true">lock</span>
           Local only
         </span>
@@ -97,12 +97,12 @@ export default function TopBar() {
         aria-pressed={browserOpen}
         aria-label="Zenith Browser"
         title="Zenith Browser (⌘⇧B)"
-        className={'flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-md transition-colors hover:bg-white/[0.08] hover:text-ivory ' + (browserOpen ? 'text-brass' : 'text-fog')}
+        className={'resp-hide-xs flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-md transition-colors hover:bg-white/[0.08] hover:text-ivory ' + (browserOpen ? 'text-brass' : 'text-fog')}
       >
         <span className="material-symbols-outlined text-[16px]" aria-hidden="true">public</span>
       </button>
 
-      <div className="relative" ref={menuRef}>
+      <div className="relative shrink-0" ref={menuRef}>
         <button
           onClick={() => setShowMenu(!showMenu)}
           aria-label="Account menu"

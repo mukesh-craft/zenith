@@ -504,3 +504,9 @@ body {
 @container (max-width: 900px) {
   .resp-run-btn { overflow: hidden; overflow-wrap: anywhere; font-size: 12px; }
 }
+
+@container (max-width: 480px) {
+  .resp-hide-xs { display: none !important; }
+  .resp-leader-row { flex-direction: column; align-items: stretch; gap: 4px; }
+  .resp-leader-row .resp-leader-stats { justify-content: space-between; width: 100%; }
+}

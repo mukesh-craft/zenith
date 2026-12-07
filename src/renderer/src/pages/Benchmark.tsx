@@ -567,7 +567,7 @@ export default function Benchmark() {
               const topCat: any = Object.entries(catScores).sort((a: any, b: any) => b[1].accuracy - a[1].accuracy)[0]
               const medal = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `#${i + 1}`
               return (
-                <div key={i} onClick={() => viewRun(run)} className="flex items-center justify-between py-3 border-b border-hairline last:border-b-0 cursor-pointer hover:bg-ink/40 transition-colors rounded px-2 -mx-2">
+                <div key={i} onClick={() => viewRun(run)} className="resp-leader-row flex items-center justify-between py-3 border-b border-hairline last:border-b-0 cursor-pointer hover:bg-ink/40 transition-colors rounded px-2 -mx-2">
                   <div className="flex-1 flex items-center gap-2 min-w-0">
                     <span className="text-[12px] font-mono text-ash w-8">{medal}</span>
                     <span className="text-[13px] text-ivory font-mono font-medium min-w-0 truncate">{run.model_name}</span>

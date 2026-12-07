@@ -518,22 +518,22 @@ export default function Backtester() {
     <div className="max-w-7xl mx-auto">
       <div className="flex items-center justify-between mb-6 flex-wrap gap-2">
         <h2 className="font-display text-[22px] font-semibold text-ivory tracking-tight min-w-0">Trading Strategy Backtester</h2>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <button
             onClick={() => setMode('single')}
-            className={`px-3 py-1.5 rounded-[6px] text-[12px] font-body transition-colors border ${mode === 'single' ? 'bg-brass/10 border-brass/30 text-brass' : 'border-hairline text-ash hover:text-ivory'}`}
+            className={`shrink-0 px-3 py-1.5 rounded-[6px] text-[12px] font-body transition-colors border ${mode === 'single' ? 'bg-brass/10 border-brass/30 text-brass' : 'border-hairline text-ash hover:text-ivory'}`}
           >
             <span className="material-symbols-outlined" style={{ fontSize: 14, verticalAlign: 'middle' }}>show_chart</span> Single
           </button>
           <button
             onClick={() => setMode('portfolio')}
-            className={`px-3 py-1.5 rounded-[6px] text-[12px] font-body transition-colors border ${mode === 'portfolio' ? 'bg-brass/10 border-brass/30 text-brass' : 'border-hairline text-ash hover:text-ivory'}`}
+            className={`shrink-0 px-3 py-1.5 rounded-[6px] text-[12px] font-body transition-colors border ${mode === 'portfolio' ? 'bg-brass/10 border-brass/30 text-brass' : 'border-hairline text-ash hover:text-ivory'}`}
           >
             <span className="material-symbols-outlined" style={{ fontSize: 14, verticalAlign: 'middle' }}>view_module</span> Portfolio
           </button>
           <button
             onClick={() => { setShowSaved(s => !s); loadSaved() }}
-            className="px-3 py-1.5 rounded-[6px] text-[12px] font-body transition-colors border border-hairline text-ash hover:text-ivory"
+            className="shrink-0 px-3 py-1.5 rounded-[6px] text-[12px] font-body transition-colors border border-hairline text-ash hover:text-ivory"
           >
             <span className="material-symbols-outlined" style={{ fontSize: 14, verticalAlign: 'middle' }}>bookmark</span> Saved ({saved.length})
           </button>
@@ -618,12 +618,12 @@ export default function Backtester() {
           {/* Strategy Selection */}
           <div className="bg-obsidian border border-hairline rounded-[10px] p-4 mb-4 max-h-72 overflow-y-auto">
             <label className="text-[12px] text-ash font-body uppercase tracking-wider mb-3 block">Strategy</label>
-            <div className="space-y-2">
+            <div className="resp-text-safe space-y-2">
               {STRATEGIES.map(s => (
                 <button
                   key={s.id}
                   onClick={() => setSelectedStrategy(s.id)}
-                  className={`w-full px-3 py-2.5 rounded-[6px] text-left transition-colors border ${
+                  className={`w-full max-w-full px-3 py-2.5 rounded-[6px] text-left transition-colors border ${
                     selectedStrategy === s.id
                       ? 'bg-brass/10 border-brass/30 text-ivory'
                       : 'border-transparent text-ash hover:text-ivory hover:bg-white/[0.02]'
