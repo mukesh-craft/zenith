@@ -1885,7 +1885,7 @@ fn looks_like_narration_only(text: &str) -> bool {
     if t.is_empty() { return true; }
     if t.len() > 900 || t.contains("##") || t.contains('|') { return false; }
     let lower = t.to_lowercase();
-    ["let me fetch", "let me use", "let me get", "let me search", "let me try", "let me check", "let me look", "now let me", "i'll fetch", "i will fetch", "let me gather", "let me start with"].iter().any(|c| lower.contains(c))
+    lower.contains("let me") || lower.starts_with("i'll ") || lower.starts_with("i will ") || ["now let me", "good data. now", "excellent"].iter().any(|c| lower.contains(c))
 }
 
 /// Last-resort symbol resolution via Yahoo search (scored results, best
@@ -1908,15 +1908,29 @@ async fn resolve_symbol_search(symbol: &str) -> Option<String> {
 
 /// Compact digest of what tools actually returned, fed to the forced
 /// final answer when a run stalls (evidence, not the whole transcript).
-fn evidence_digest(activities: &[Value], sources: &[Value]) -> String {
+fn evidence_digest(activities: &[Value], sources: &[Value], tool_texts: &[String], reasoning: &str) -> String {
     let mut out = String::new();
-    for a in activities {
-        if let Some(p) = a.get("resultPreview").and_then(|v| v.as_str()) {
-            if p.is_empty() { continue; }
-            let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
-            out.push_str(&format!("- {}: {}\n", name, p));
-            if out.len() > 6000 { break; }
+    for line in tool_texts {
+        out.push_str(line);
+        out.push('\n');
+        if out.len() > 7000 { break; }
+    }
+    if out.is_empty() {
+        for a in activities {
+            if let Some(p) = a.get("resultPreview").and_then(|v| v.as_str()) {
+                if p.is_empty() { continue; }
+                let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
+                out.push_str(&format!("- {}: {}\n", name, p));
+                if out.len() > 6000 { break; }
+            }
         }
+    }
+    // The model's own reasoning often contains the synthesized figures
+    // (extracted from pages) - include its tail as evidence too.
+    let rtrim: String = reasoning.chars().skip(reasoning.chars().count().saturating_sub(3000)).collect();
+    if !rtrim.trim().is_empty() {
+        out.push_str("\nModel notes from research:\n");
+        out.push_str(&rtrim);
     }
     if !sources.is_empty() {
         out.push_str("\nSources:\n");
@@ -1924,7 +1938,7 @@ fn evidence_digest(activities: &[Value], sources: &[Value]) -> String {
             let title = s.get("title").and_then(|v| v.as_str()).unwrap_or("");
             let url = s.get("url").and_then(|v| v.as_str()).unwrap_or("");
             if !url.is_empty() { out.push_str(&format!("- [{}]({})\n", if title.is_empty() { url } else { title }, url)); }
-            if out.len() > 7000 { break; }
+            if out.len() > 11000 { break; }
         }
     }
     out
@@ -1936,14 +1950,19 @@ fn evidence_digest(activities: &[Value], sources: &[Value]) -> String {
 /// termination instead of looping until turn exhaustion.
 async fn forced_final_answer(provider_id: &str, model: &str, base_url: &str, api_key: &str, question: &str, evidence: &str) -> Option<String> {
     let evidence_block = if evidence.trim().is_empty() { "(no tool evidence was gathered)" } else { evidence };
-    let msgs = vec![
+    let build_msgs = |ev: &str| vec![
         json!({"role": "system", "content": "You are a finance research assistant. Answer the user's question NOW, completely and directly, using only your knowledge plus the evidence below. Do not call tools. Keep the answer structured (headings/bullets) and say in one line what could not be verified from the evidence. Never mention tools, loops, failures or internal steps."}),
-        json!({"role": "user", "content": format!("Question:\n{}\n\nEvidence gathered so far:\n{}", question, evidence_block)}),
+        json!({"role": "user", "content": format!("Question:\n{}\n\nEvidence gathered so far:\n{}", question, ev)}),
     ];
-    match tokio::time::timeout(std::time::Duration::from_secs(45), crate::llm::chat_complete_with(provider_id, model, base_url, api_key, msgs, 0.3, 3072)).await {
-        Ok(Ok(s)) if !s.trim().is_empty() => Some(s),
-        _ => None,
+    // First attempt: full evidence. Retry once, leaner, on transient
+    // provider failures (free tiers stream-die often) before giving up.
+    let trimmed: String = evidence_block.chars().take(4000).collect();
+    for (ev, temp, max_tok, secs) in [(evidence_block, 0.3, 3072u32, 45u64), (&trimmed[..], 0.2, 2048u32, 30u64)] {
+        if let Ok(Ok(s)) = tokio::time::timeout(std::time::Duration::from_secs(secs), crate::llm::chat_complete_with(provider_id, model, base_url, api_key, build_msgs(ev), temp, max_tok)).await {
+            if !s.trim().is_empty() { return Some(s); }
+        }
     }
+    None
 }
 
 pub(crate) async fn run_rig_chat(
@@ -2049,6 +2068,7 @@ pub(crate) async fn run_rig_chat(
         let mut finish_after_batch = false;
         let mut stuck_reason: Option<String> = None;
         let mut completed_tools: usize = 0;
+        let mut evidence_texts: Vec<String> = Vec::new();
         loop {
             // Finish only at batch boundaries: never abort mid-batch (that
             // leaves tool rows spinning and corrupts the turn). Hard stop
@@ -2153,6 +2173,11 @@ pub(crate) async fn run_rig_chat(
                     let mut texts: Vec<String> = Vec::new();
                     collect_texts(&content_val, &mut texts);
                     let preview: String = texts.first().map(|t| t.chars().take(240).collect()).unwrap_or_default();
+                    if !tool_result.is_error {
+                        if let Some(first_text) = texts.first() {
+                            evidence_texts.push(format!("{}: {}", name, first_text.chars().take(1500).collect::<String>()));
+                        }
+                    }
                     let mut svg: Option<String> = None;
                     if name == "create_chart" {
                         for t in &texts {
@@ -2221,7 +2246,7 @@ pub(crate) async fn run_rig_chat(
             || (final_text.trim().is_empty() && !activities.is_empty());
         if should_finish {
             let collected_now = sources.lock().map(|g| g.clone()).unwrap_or_default();
-            let evidence = evidence_digest(&activities, &collected_now);
+            let evidence = evidence_digest(&activities, &collected_now, &evidence_texts, &reasoning_all);
             if let Some(text) = forced_final_answer(provider_id, model_name, effective_base, api_key, prompt, &evidence).await {
                 if narration_only {
                     // Discard the narration: the synthesized answer replaces it.
@@ -2661,8 +2686,12 @@ mod tests_harness_budget {
     fn evidence_digest_caps_and_includes_sources() {
         let acts = vec![json!({"name": "market_quote", "resultPreview": "RELIANCE 2,645.10 +1.2%"})];
         let srcs = vec![json!({"title": "Moneycontrol", "url": "https://example.com/a"})];
-        let d = evidence_digest(&acts, &srcs);
+        let d = evidence_digest(&acts, &srcs, &[], "");
         assert!(d.contains("RELIANCE") && d.contains("Moneycontrol"), "digest: {}", d);
-        assert!(evidence_digest(&[], &[]).is_empty());
+        assert!(evidence_digest(&[], &[], &[], "").is_empty());
+        assert!(looks_like_narration_only("Let me pull the news feed for the ticker directly."));
+        assert!(looks_like_narration_only("Let me open the Yahoo Finance quote page for details."));
+        let rich = evidence_digest(&acts, &srcs, &["market_quote: {\"price\":260.65}".to_string()], "Price 260.65 with range 251.5-408 verified.");
+        assert!(rich.contains("260.65") && rich.contains("verified"), "rich digest: {}", rich);
     }
 }

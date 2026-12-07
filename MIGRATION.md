@@ -1096,3 +1096,15 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   strip/add, known renames like TATAMOTORS -> TMPV.NS/TMCV.NS), then
   a scored Yahoo symbol-search fallback probing top hits for a real
   price - models no longer flail guessing tickers.
+
+## Narration endings synthesized + rich evidence (2026-12-07)
+
+- Weak/free models often end turns with progress narration instead
+  of an answer even after gathering rich evidence. Narration cues
+  widened (any short let-me chunk); streaming narration after tools
+  ran is suppressed, and narration-only endings are replaced by the
+  forced synthesis rather than returned as the answer.
+- Evidence digest upgraded Hermes-style (prune-first): full tool
+  output texts (1.5k chars/tool) plus the tail of the model's own
+  reasoning (where extracted figures live), capped overall. The
+  forced completion retries once leaner on transient failures.
