@@ -638,33 +638,15 @@ pub(crate) async fn tool_fetch_page(url: &str, query: Option<&str>, sources: &So
 // page content is extracted from the current URL.
 // ---------------------------------------------------------------------------
 
-fn browser_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
-    app.get_webview_window("browser")
-}
-
-fn last_browser_url() -> std::sync::Arc<std::sync::Mutex<String>> {
-    static LAST: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<String>>> = std::sync::OnceLock::new();
-    LAST.get_or_init(|| std::sync::Arc::new(std::sync::Mutex::new(String::new()))).clone()
-}
-
-fn set_last_browser_url(url: &str) {
-    if let Ok(mut g) = last_browser_url().lock() {
-        *g = url.to_string();
-    }
-}
-
-fn browser_current_url(app: &AppHandle) -> Option<String> {
-    if let Some(win) = browser_window(app) {
-        if let Ok(u) = win.url() {
-            let s = u.to_string();
-            if s.starts_with("http") {
-                return Some(s);
-            }
-        }
-    }
-    let tracked = last_browser_url().lock().map(|g| g.clone()).unwrap_or_default();
-    if tracked.is_empty() { None } else { Some(tracked) }
-}
+// ---------------------------------------------------------------------------
+// AI browser agent: drives the ONE right-side Zenith Browser panel
+// (child webview in the main window) the way Codex/Claude computer-use
+// agents drive a browser - observe (snapshot/DOM read), move the visible
+// on-page cursor, act (click/type/scroll), read again. Page content is
+// extracted from the live DOM of that panel via eval_with_callback; no
+// standalone window is ever opened and browsing never falls back to
+// server-side fetching behind the user's back.
+// ---------------------------------------------------------------------------
 
 async fn browser_wait(ms: u64) {
     tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
@@ -680,74 +662,262 @@ fn browser_unsupported_domain(url: &str) -> Option<String> {
     None
 }
 
-async fn tool_browser_navigate(app: &AppHandle, url: &str, sources: &Sources) -> Value {
-    let target = if url.starts_with("https://") || url.starts_with("http://") {
-        url.to_string()
-    } else {
-        format!("https://{}", url)
+/// Decode an eval_with_callback payload: wry serializes the JS result to
+/// a JSON string, so a JS string result arrives quoted (parse twice); an
+/// object result arrives as raw JSON (parse once).
+fn parse_eval_payload(raw: &str) -> Option<Value> {
+    let v: Value = serde_json::from_str(raw).ok()?;
+    match v {
+        Value::String(s) => serde_json::from_str::<Value>(&s).ok().or_else(|| Some(Value::String(s))),
+        other => Some(other),
+    }
+}
+
+/// Run JS in the panel webview and await its return value by value.
+async fn eval_json(wv: &tauri::Webview, js: String) -> Option<Value> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
+    let slot2 = slot.clone();
+    wv.eval_with_callback(js, move |s: String| {
+        if let Ok(mut g) = slot2.lock() {
+            if let Some(tx) = g.take() { let _ = tx.send(s); }
+        }
+    }).ok()?;
+    let raw = tokio::time::timeout(std::time::Duration::from_secs(6), rx).await.ok()?.ok()?;
+    parse_eval_payload(&raw)
+}
+
+fn panel_url_string(wv: &tauri::Webview) -> String {
+    wv.url().map(|u| u.to_string()).unwrap_or_default()
+}
+
+async fn panel_existing(app: &AppHandle) -> Result<tauri::Webview, String> {
+    crate::panel_webview(app).ok_or_else(|| "the right-side Zenith Browser panel is not open yet; use browser_navigate to open a page there first".to_string())
+}
+
+async fn wait_for_navigation(wv: &tauri::Webview) {
+    let before = panel_url_string(wv);
+    for _ in 0..25 {
+        let cur = panel_url_string(wv);
+        if cur != before && cur.starts_with("http") { return; }
+        browser_wait(200).await;
+    }
+    browser_wait(500).await;
+}
+
+// DOM extraction: readable text + links from the LIVE panel page.
+const BROWSER_EXTRACT_JS: &str = r#"(()=>{try{
+const clean=s=>(s||'').replace(/\s+/g,' ').trim();
+const root=document.querySelector('main,article')||document.body;
+let text=clean(root?root.innerText:'');
+if(text.length<300&&document.body)text=clean(document.body.innerText);
+const links=[...document.querySelectorAll('a[href]')].slice(0,40).map(a=>({text:clean(a.innerText||a.textContent).slice(0,80),href:a.href})).filter(l=>l.text&&l.href.indexOf('http')===0);
+window.__zenithOut={url:location.href,title:document.title,text:text.slice(0,12000),links:links};
+}catch(e){window.__zenithOut={url:location.href,title:document.title,text:'',links:[],error:String(e)};}
+return JSON.stringify(window.__zenithOut);})()"#;
+
+// Visible agent cursor injected into the page (mint arrow + label).
+const BROWSER_CURSOR_JS: &str = r##"(()=>{if(document.getElementById('zenith-agent-cursor'))return 'ok';
+const c=document.createElement('div');c.id='zenith-agent-cursor';
+const svg='<svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M4 2 L20 12 L12 13.5 L15.5 21 L12.5 22.5 L9 14.5 L4 19 Z" fill="#3CD1C6" stroke="#0a0a0c" stroke-width="1.6"/></svg>';
+const tag=document.createElement('span');tag.textContent='Zenith';tag.style.cssText='margin-left:2px;background:#3CD1C6;color:#06231f;font:600 10px -apple-system,sans-serif;padding:1px 6px;border-radius:999px;vertical-align:top';
+c.appendChild(tag);c.insertAdjacentHTML('afterbegin',svg);
+c.style.cssText='position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;opacity:0;transform:translate(12px,12px);transition:transform .55s cubic-bezier(.22,1,.36,1),opacity .25s ease;filter:drop-shadow(0 3px 10px rgba(0,0,0,.55))';
+document.documentElement.appendChild(c);
+window.__zenithCursor={move:function(x,y){c.style.opacity='1';c.style.transform='translate('+Math.round(x)+'px,'+Math.round(y)+'px)';},hide:function(){c.style.opacity='0';}};
+return 'ok';})()"##;
+
+// Snapshot: visible interactive elements with stable refs for this page.
+const BROWSER_SNAPSHOT_JS: &str = r#"(()=>{const clean=s=>(s||'').replace(/\s+/g,' ').trim();
+const els=[...document.querySelectorAll('a[href],button,input,textarea,select,[role=button],[role=link],[role=tab]')].filter(e=>{const r=e.getBoundingClientRect();const cs=getComputedStyle(e);return r.width>1&&r.height>1&&cs.visibility!=='hidden'&&cs.display!=='none';}).slice(0,150);
+window.__zenithRefs=els;
+const out=els.map((e,i)=>{const r=e.getBoundingClientRect();return{ref:'e'+(i+1),tag:e.tagName.toLowerCase(),text:clean(e.innerText||e.value||e.getAttribute('aria-label')||e.placeholder||'').slice(0,80),href:e.href||'',type:e.getAttribute('type')||'',x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};});
+return JSON.stringify({url:location.href,title:document.title,elements:out});})()"#;
+
+fn browser_find_js(text: Option<&str>, selector: Option<&str>, ref_id: Option<&str>) -> String {
+    let js_tpl = "(()=>{let el=null;const ref=__REF__;const sel=__SEL__;const txt=__TXT__;".to_string()
+        + "if(ref){const i=parseInt(String(ref).replace(/\\D/g,''),10);if(window.__zenithRefs&&window.__zenithRefs[i-1])el=window.__zenithRefs[i-1];}"
+        + "if(!el&&sel){try{el=document.querySelector(sel);}catch(e){}}"
+        + "if(!el&&txt){const t=txt.toLowerCase();const c=[...document.querySelectorAll('a,button,[role=button],[role=link],input,textarea,select')];el=c.find(e=>((e.innerText||e.value||e.getAttribute('aria-label')||e.placeholder||'')+'').toLowerCase().includes(t));}"
+        + "if(!el)return JSON.stringify({found:false});"
+        + "el.scrollIntoView({behavior:'smooth',block:'center',inline:'center'});window.__zenithTarget=el;"
+        + "const r=el.getBoundingClientRect();"
+        + "return JSON.stringify({found:true,cx:r.left+r.width/2,cy:r.top+r.height/2,desc:((el.innerText||el.value||el.getAttribute('aria-label')||el.placeholder||el.tagName)+'').replace(/\\s+/g,' ').trim().slice(0,80)});})()";
+    let mut out = js_tpl.to_string();
+    out = out.replace("__REF__", &serde_json::to_string(ref_id.unwrap_or("")).unwrap_or_else(|_| "\"\"".to_string()));
+    out = out.replace("__SEL__", &serde_json::to_string(selector.unwrap_or("")).unwrap_or_else(|_| "\"\"".to_string()));
+    out = out.replace("__TXT__", &serde_json::to_string(text.unwrap_or("")).unwrap_or_else(|_| "\"\"".to_string()));
+    out
+}
+
+const BROWSER_CLICK_JS: &str = r#"(()=>{const el=window.__zenithTarget;if(!el)return JSON.stringify({ok:false});
+const prev=el.style.boxShadow;el.style.boxShadow='0 0 0 3px #3CD1C6';
+setTimeout(()=>{el.style.boxShadow=prev;},1100);
+el.click();return JSON.stringify({ok:true});})()"#;
+
+fn browser_type_js(text: &str, submit: bool) -> String {
+    let submit_js = if submit {
+        "el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true}));el.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',bubbles:true}));const f=el.form;if(f&&f.requestSubmit)f.requestSubmit();"
+    } else { "" };
+    let tpl = "(()=>{const el=window.__zenithTarget;if(!el)return JSON.stringify({ok:false,error:'target lost; run browser_snapshot again'});".to_string()
+        + "el.focus();const value=__TEXT__;"
+        + "let setter=null;let p=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;"
+        + "while(p){const d=Object.getOwnPropertyDescriptor(p,'value');if(d&&d.set){setter=d.set;break;}p=Object.getPrototypeOf(p);}"
+        + "if(setter)setter.call(el,value);else el.value=value;"
+        + "el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));"
+        + submit_js
+        + "return JSON.stringify({ok:true});})()";
+    tpl.replace("__TEXT__", &serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string()))
+}
+
+async fn cursor_move(wv: &tauri::Webview, x: f64, y: f64) {
+    let _ = wv.eval(BROWSER_CURSOR_JS);
+    let _ = wv.eval(format!("window.__zenithCursor&&window.__zenithCursor.move({},{});", x as i64, y as i64));
+}
+
+fn window_around_query(text: &str, query: Option<&str>) -> String {
+    let truncated: String = text.chars().take(9000).collect();
+    let Some(q) = query.map(|s| s.trim()).filter(|s| !s.is_empty()) else { return truncated };
+    let lower = truncated.to_lowercase();
+    for token in q.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|t| t.len() > 3) {
+        if let Some(idx) = lower.find(token) {
+            let start = idx.saturating_sub(200);
+            let mut end = (idx + 3000).min(truncated.len());
+            while end < truncated.len() && !truncated.is_char_boundary(end) { end += 1; }
+            return truncated[start..end].to_string();
+        }
+    }
+    truncated
+}
+
+/// Read the LIVE panel page DOM (never a background fetch).
+async fn browser_dom_extract(wv: &tauri::Webview, sources: &Sources, query: Option<&str>) -> Value {
+    let cur = panel_url_string(wv);
+    let Some(v) = eval_json(wv, BROWSER_EXTRACT_JS.to_string()).await else {
+        return json!({"error": "could not read the page from the Zenith Browser panel (it may still be loading); try browser_read again", "url": cur});
     };
+    let url = v.get("url").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string()).unwrap_or(cur);
+    let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let text = v.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let links = v.get("links").cloned().unwrap_or_else(|| json!([]));
+    if text.chars().count() < 200 {
+        return json!({"error": "page in Zenith Browser returned little readable text (may still be loading or is JS-rendered); wait, scroll, or try browser_read again", "url": url, "title": title, "content": text});
+    }
+    let content_out = window_around_query(&text, query);
+    push_source(sources, &url, &title, &content_out.chars().take(300).collect::<String>());
+    json!({"url": url, "title": title, "content": content_out, "links": links, "source": "browser_dom"})
+}
+
+async fn tool_browser_navigate(app: &AppHandle, url: &str, sources: &Sources) -> Value {
+    let target = if url.starts_with("https://") || url.starts_with("http://") { url.to_string() } else { format!("https://{}", url) };
     if let Err(e) = guard_public_url(&target).await {
         return json!({"error": e, "url": target});
     }
     if let Some(host) = browser_unsupported_domain(&target) {
         return json!({"error": format!("refusing to open JS-walled domain {} in the agent browser; pick a readable source", host), "url": target});
     }
-    if let Err(e) = crate::open_browser_window(app, &target) {
-        return json!({"error": format!("could not open browser window: {}", e), "url": target});
-    }
-    browser_wait(1800).await;
-    let current = browser_current_url(app).unwrap_or_else(|| target.clone());
-    set_last_browser_url(&current);
-    let page = tool_fetch_page(&current, None, sources).await;
-    json!({"action": "navigate", "url": current, "page": page})
+    crate::emit_browser_agent(app, "browser-agent-action", &target, "Opening page");
+    let wv = match crate::ensure_agent_panel(app, Some(&target)).await {
+        Ok(w) => w,
+        Err(e) => return json!({"error": format!("could not open the Zenith Browser panel: {}", e), "url": target}),
+    };
+    wait_for_navigation(&wv).await;
+    let _ = wv.eval(BROWSER_CURSOR_JS);
+    crate::emit_browser_agent(app, "browser-agent-action", &panel_url_string(&wv), "Reading page");
+    let page = browser_dom_extract(&wv, sources, None).await;
+    json!({"action": "navigate", "url": panel_url_string(&wv), "page": page, "hint": "Next: browser_snapshot to list elements with refs, browser_click/browser_type to act, browser_read to re-read the same panel page."})
 }
 
 async fn tool_browser_read(app: &AppHandle, sources: &Sources) -> Value {
-    let Some(url) = browser_current_url(app) else {
-        return json!({"error": "no page is open in the Zenith Browser yet; use browser_navigate first"});
+    let wv = match panel_existing(app).await {
+        Ok(w) => w,
+        Err(e) => return json!({"error": e}),
     };
-    let page = tool_fetch_page(&url, None, sources).await;
-    json!({"action": "read", "url": url, "page": page})
+    let page = browser_dom_extract(&wv, sources, None).await;
+    json!({"action": "read", "url": panel_url_string(&wv), "page": page})
 }
 
-async fn tool_browser_click(app: &AppHandle, text: Option<&str>, selector: Option<&str>, sources: &Sources) -> Value {
-    let target_desc = selector.or(text).unwrap_or("");
-    if target_desc.is_empty() {
-        return json!({"error": "provide text (visible label) or selector (CSS) to click"});
-    }
-    let Some(win) = browser_window(app) else {
-        return json!({"error": "browser window is not open; use browser_navigate first"});
+async fn tool_browser_snapshot(app: &AppHandle) -> Value {
+    let wv = match panel_existing(app).await {
+        Ok(w) => w,
+        Err(e) => return json!({"error": e}),
     };
-    let text_js = serde_json::to_string(text.unwrap_or("")).unwrap_or_else(|_| "\"\"".into());
-    let sel_js = serde_json::to_string(selector.unwrap_or("")).unwrap_or_else(|_| "\"\"".into());
-    let js = format!(
-        "(()=>{{const t={}.toLowerCase(); const s={}; let el=null; if(s){{try{{el=document.querySelector(s);}}catch(e){{}}}} if(!el&&t){{const c=[...document.querySelectorAll('a,button,[role=button],input[type=submit]')]; el=c.find(e=>(e.innerText||e.value||'').toLowerCase().includes(t));}} if(el){{el.scrollIntoView({{block:'center'}}); el.click();}}}})();",
-        text_js, sel_js
-    );
-    let _ = win.eval(&js);
-    let _ = win.show();
-    browser_wait(1600).await;
-    let current = browser_current_url(app);
-    if let Some(u) = &current {
-        set_last_browser_url(u);
-    }
-    let page = match &current {
-        Some(u) => tool_fetch_page(u, None, sources).await,
-        None => json!({"error": "could not determine the current page after the click; use browser_read"}),
+    let _ = wv.eval(BROWSER_CURSOR_JS);
+    let Some(v) = eval_json(&wv, BROWSER_SNAPSHOT_JS.to_string()).await else {
+        return json!({"error": "could not snapshot the panel page (it may still be loading); try browser_read again", "url": panel_url_string(&wv)});
     };
-    json!({"action": "click", "target": target_desc, "url": current, "page": page})
+    let elements = v.get("elements").cloned().unwrap_or_else(|| json!([]));
+    if let Some(first) = elements.as_array().and_then(|a| a.first()) {
+        let x = first.get("x").and_then(|n| n.as_f64()).unwrap_or(24.0);
+        let y = first.get("y").and_then(|n| n.as_f64()).unwrap_or(24.0);
+        cursor_move(&wv, x, y).await;
+    }
+    crate::emit_browser_agent(app, "browser-agent-action", &panel_url_string(&wv), "Inspecting page elements");
+    json!({"action": "snapshot", "url": v.get("url").cloned().unwrap_or(json!(panel_url_string(&wv))), "title": v.get("title").cloned().unwrap_or(json!("")), "elements": elements, "hint": "Act by ref, e.g. browser_click with ref e3, or browser_type with ref and text. Refs reset on navigation - snapshot again after navigating."})
+}
+
+/// Shared find -> smooth-scroll -> cursor-move sequence for click/type.
+/// Returns (desc) on success; the found element stays in
+/// window.__zenithTarget for the follow-up action script.
+async fn browser_find_and_aim(app: &AppHandle, wv: &tauri::Webview, text: Option<&str>, selector: Option<&str>, ref_id: Option<&str>) -> Result<String, Value> {
+    let found = eval_json(wv, browser_find_js(text, selector, ref_id)).await;
+    let (cx, cy, desc) = match found.as_ref().and_then(|v| v.get("found")).and_then(|b| b.as_bool()) {
+        Some(true) => {
+            let v = found.unwrap();
+            (v.get("cx").and_then(|n| n.as_f64()).unwrap_or(0.0), v.get("cy").and_then(|n| n.as_f64()).unwrap_or(0.0), v.get("desc").and_then(|s| s.as_str()).unwrap_or("").to_string())
+        }
+        _ => {
+            let wanted = ref_id.or(selector).or(text).unwrap_or("");
+            return Err(json!({"error": format!("no element matched '{}' on the current panel page; run browser_snapshot to see clickable elements with refs", wanted)}));
+        }
+    };
+    browser_wait(650).await; // smooth scroll settles; rects were pre-scroll, re-aim below
+    let _ = wv.eval(BROWSER_CURSOR_JS);
+    // Recompute the target centre after scrolling before moving the cursor.
+    let reaim = eval_json(wv, "(()=>{const el=window.__zenithTarget;if(!el)return JSON.stringify({found:false});el.scrollIntoView({block:'center',inline:'center'});const r=el.getBoundingClientRect();return JSON.stringify({found:true,cx:r.left+r.width/2,cy:r.top+r.height/2});})()".to_string()).await;
+    let (fx, fy) = match reaim.as_ref().and_then(|v| v.get("found")).and_then(|b| b.as_bool()) {
+        Some(true) => { let v = reaim.unwrap(); (v.get("cx").and_then(|n| n.as_f64()).unwrap_or(cx), v.get("cy").and_then(|n| n.as_f64()).unwrap_or(cy)) }
+        _ => (cx, cy),
+    };
+    cursor_move(wv, fx, fy).await;
+    let _ = app;
+    browser_wait(560).await; // cursor travel is visible to the user
+    Ok(desc)
+}
+
+async fn tool_browser_click(app: &AppHandle, text: Option<&str>, selector: Option<&str>, ref_id: Option<&str>, sources: &Sources) -> Value {
+    if text.unwrap_or("").is_empty() && selector.unwrap_or("").is_empty() && ref_id.unwrap_or("").is_empty() {
+        return json!({"error": "provide ref (from browser_snapshot), text (visible label), or selector (CSS) to click"});
+    }
+    let wv = match panel_existing(app).await { Ok(w) => w, Err(e) => return json!({"error": e}) };
+    let desc = match browser_find_and_aim(app, &wv, text, selector, ref_id).await { Ok(d) => d, Err(e) => return e };
+    crate::emit_browser_agent(app, "browser-agent-action", &panel_url_string(&wv), &format!("Clicking {}", desc));
+    let _ = eval_json(&wv, BROWSER_CLICK_JS.to_string()).await;
+    browser_wait(1400).await;
+    let page = browser_dom_extract(&wv, sources, None).await;
+    json!({"action": "click", "target": desc, "url": panel_url_string(&wv), "page": page})
+}
+
+async fn tool_browser_type(app: &AppHandle, text: &str, label: Option<&str>, selector: Option<&str>, ref_id: Option<&str>, submit: bool, sources: &Sources) -> Value {
+    let wv = match panel_existing(app).await { Ok(w) => w, Err(e) => return json!({"error": e}) };
+    let desc = match browser_find_and_aim(app, &wv, label, selector, ref_id).await { Ok(d) => d, Err(e) => return e };
+    crate::emit_browser_agent(app, "browser-agent-action", &panel_url_string(&wv), &format!("Typing into {}", desc));
+    let out = eval_json(&wv, browser_type_js(text, submit)).await;
+    let ok = out.as_ref().and_then(|v| v.get("ok")).and_then(|b| b.as_bool()).unwrap_or(false);
+    browser_wait(if submit { 1300 } else { 450 }).await;
+    json!({"action": "type", "target": desc, "ok": ok, "url": panel_url_string(&wv), "page": if submit { browser_dom_extract(&wv, sources, None).await } else { json!({"skipped": "read the field with browser_read after typing"}) }})
 }
 
 async fn tool_browser_scroll(app: &AppHandle, direction: &str, amount: f64) -> Value {
-    let Some(win) = browser_window(app) else {
-        return json!({"error": "browser window is not open; use browser_navigate first"});
-    };
+    let wv = match panel_existing(app).await { Ok(w) => w, Err(e) => return json!({"error": e}) };
     let dy = if direction.eq_ignore_ascii_case("up") { -amount } else { amount };
-    let _ = win.eval(&format!("window.scrollBy(0, {});", dy as i64));
-    browser_wait(600).await;
-    json!({"action": "scroll", "direction": direction, "amount": amount, "url": browser_current_url(app)})
+    let _ = wv.eval(format!("window.scrollBy(0, {});", dy as i64));
+    let _ = wv.eval(BROWSER_CURSOR_JS);
+    let _ = wv.eval("window.__zenithCursor&&window.__zenithCursor.move(Math.round(innerWidth/2),Math.round(innerHeight/2));");
+    crate::emit_browser_agent(app, "browser-agent-action", &panel_url_string(&wv), "Scrolling page");
+    browser_wait(650).await;
+    json!({"action": "scroll", "direction": direction, "amount": amount, "url": panel_url_string(&wv), "hint": "browser_read returns the page text at the new scroll position context."})
 }
-
 async fn tool_stock_news(symbol: &str, sources: &Sources) -> Value {
     let items = crate::yahoo::get_stock_news(symbol).await;
     for it in &items {
@@ -987,14 +1157,14 @@ impl Tool for WebSearchTool {
 }
 
 #[derive(Clone)]
-pub(crate) struct FetchPageTool { sources: Sources, app: Option<AppHandle>, attempts: Attempts }
+pub(crate) struct FetchPageTool { sources: Sources, attempts: Attempts }
 impl Tool for FetchPageTool {
     const NAME: &'static str = "fetch_page";
     type Error = AgentToolError;
     type Args = UrlArgs;
     type Output = String;
     fn description(&self) -> String {
-        "Fetch a URL and extract its readable text content. Also opens the page in Zenith's browser window so the user can see the source.".to_string()
+        "Fetch a URL in the background and extract its readable text. Never opens a window; to browse visibly in the Zenith Browser panel use browser_navigate/browser_read instead.".to_string()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {"url": {"type": "string"}, "query": {"type": "string", "description": "Optional keywords to locate in the page; returns the window around the first match"}}, "required": ["url"]})
@@ -1008,11 +1178,6 @@ impl Tool for FetchPageTool {
             ));
         }
         let result = wrap_untrusted("web_page", tool_fetch_page(&args.url, args.query.as_deref(), &self.sources).await.to_string());
-        if !result.contains("\"error\"") {
-            if let Some(app) = &self.app {
-                let _ = crate::open_browser_window(app, &args.url);
-            }
-        }
         Ok(result.to_string())
     }
 }
@@ -1021,11 +1186,22 @@ impl Tool for FetchPageTool {
 pub(crate) struct BrowserClickArgs {
     text: Option<String>,
     selector: Option<String>,
+    #[serde(rename = "ref")]
+    ref_id: Option<String>,
 }
 #[derive(Deserialize)]
 pub(crate) struct BrowserScrollArgs {
     direction: Option<String>,
     amount: Option<f64>,
+}
+#[derive(Deserialize)]
+pub(crate) struct BrowserTypeArgs {
+    text: String,
+    label: Option<String>,
+    selector: Option<String>,
+    #[serde(rename = "ref")]
+    ref_id: Option<String>,
+    submit: Option<bool>,
 }
 
 #[derive(Clone)]
@@ -1040,10 +1216,10 @@ impl Tool for BrowserNavigateTool {
     type Args = UrlArgs;
     type Output = String;
     fn description(&self) -> String {
-        "Open a URL in the visible Zenith Browser window (the user watches you browse, like Codex/ChatGPT browser use) and return the page's readable text. Use this to visit source pages yourself instead of only fetching them in the background.".into()
+        "Open a URL in the right-side Zenith Browser panel (the user watches there) and return the page text read from that live page. This is the only browser surface - never a separate window. Then use browser_snapshot/browser_click/browser_type/browser_read to work on the page.".into()
     }
     fn parameters(&self) -> Value {
-        json!({"type": "object", "properties": {"url": {"type": "string", "description": "URL to open in the browser"}}, "required": ["url"]})
+        json!({"type": "object", "properties": {"url": {"type": "string", "description": "URL to open in the Zenith Browser panel"}}, "required": ["url"]})
     }
     async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
         match &self.app {
@@ -1073,7 +1249,7 @@ impl Tool for BrowserReadTool {
     type Args = extra_tools::EmptyArgs;
     type Output = String;
     fn description(&self) -> String {
-        "Read the current page in the Zenith Browser window (whatever page you or the user navigated to) as readable text. Use after browser_navigate/browser_click, or to read a page the user already opened.".into()
+        "Read the current page in the right-side Zenith Browser panel as readable text, extracted from the live page the user sees. Use after browser_navigate/browser_click/browser_type, or to read a page the user already opened.".into()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {}})
@@ -1081,6 +1257,29 @@ impl Tool for BrowserReadTool {
     async fn call(&self, _context: &mut ToolContext, _args: Self::Args) -> Result<Self::Output, Self::Error> {
         match &self.app {
             Some(app) => Ok(wrap_untrusted("web_page", tool_browser_read(app, &self.sources).await.to_string())),
+            None => Ok(json!({"error": "browser unavailable"}).to_string()),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct BrowserSnapshotTool {
+    app: Option<AppHandle>,
+}
+impl Tool for BrowserSnapshotTool {
+    const NAME: &'static str = "browser_snapshot";
+    type Error = AgentToolError;
+    type Args = extra_tools::EmptyArgs;
+    type Output = String;
+    fn description(&self) -> String {
+        "List the visible clickable/typable elements on the current Zenith Browser panel page with refs (e1, e2, ...), labels and screen positions - the observe step before acting. The on-page cursor moves to the first element so the user sees you looking.".into()
+    }
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {}})
+    }
+    async fn call(&self, _context: &mut ToolContext, _args: Self::Args) -> Result<Self::Output, Self::Error> {
+        match &self.app {
+            Some(app) => Ok(wrap_untrusted("web_page", tool_browser_snapshot(app).await.to_string())),
             None => Ok(json!({"error": "browser unavailable"}).to_string()),
         }
     }
@@ -1097,17 +1296,48 @@ impl Tool for BrowserClickTool {
     type Args = BrowserClickArgs;
     type Output = String;
     fn description(&self) -> String {
-        "Click an element in the Zenith Browser window by its visible text (e.g. a link label like 'Read more') or by CSS selector, then return the resulting page's readable text. The user sees the click happen live.".into()
+        "Click an element in the Zenith Browser panel by snapshot ref (e3), visible text, or CSS selector. The visible cursor travels to the element and it pulses before the click, like computer-use agents; the resulting page is read back from the panel.".into()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {
-            "text": {"type": "string", "description": "Visible text of the link/button to click"},
+            "ref": {"type": "string", "description": "Snapshot ref such as e3"},
+            "text": {"type": "string", "description": "Visible text of the link/button"},
             "selector": {"type": "string", "description": "CSS selector alternative"},
         }})
     }
     async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
         match &self.app {
-            Some(app) => Ok(wrap_untrusted("web_page", tool_browser_click(app, args.text.as_deref(), args.selector.as_deref(), &self.sources).await.to_string())),
+            Some(app) => Ok(wrap_untrusted("web_page", tool_browser_click(app, args.text.as_deref(), args.selector.as_deref(), args.ref_id.as_deref(), &self.sources).await.to_string())),
+            None => Ok(json!({"error": "browser unavailable"}).to_string()),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct BrowserTypeTool {
+    sources: Sources,
+    app: Option<AppHandle>,
+}
+impl Tool for BrowserTypeTool {
+    const NAME: &'static str = "browser_type";
+    type Error = AgentToolError;
+    type Args = BrowserTypeArgs;
+    type Output = String;
+    fn description(&self) -> String {
+        "Type text into a form field in the Zenith Browser panel (by snapshot ref, CSS selector, or field label), moving the visible cursor there first. Set submit=true to press Enter afterwards.".into()
+    }
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {
+            "text": {"type": "string", "description": "Text to type into the field"},
+            "ref": {"type": "string", "description": "Snapshot ref of the field, e.g. e5"},
+            "label": {"type": "string", "description": "Visible label/placeholder of the field"},
+            "selector": {"type": "string", "description": "CSS selector alternative"},
+            "submit": {"type": "boolean", "description": "Press Enter after typing"},
+        }, "required": ["text"]})
+    }
+    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+        match &self.app {
+            Some(app) => Ok(wrap_untrusted("web_page", tool_browser_type(app, &args.text, args.label.as_deref(), args.selector.as_deref(), args.ref_id.as_deref(), args.submit.unwrap_or(false), &self.sources).await.to_string())),
             None => Ok(json!({"error": "browser unavailable"}).to_string()),
         }
     }
@@ -1123,7 +1353,7 @@ impl Tool for BrowserScrollTool {
     type Args = BrowserScrollArgs;
     type Output = String;
     fn description(&self) -> String {
-        "Scroll the Zenith Browser window up or down by a pixel amount, so the user can follow along as you move through a long page.".into()
+        "Scroll the Zenith Browser panel up or down by a pixel amount; the visible cursor follows to mid-page so the user can track your movement through a long page.".into()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {
@@ -1138,7 +1368,6 @@ impl Tool for BrowserScrollTool {
         }
     }
 }
-
 #[derive(Clone)]
 pub(crate) struct ResearchSymbolTool { sources: Sources }
 impl Tool for ResearchSymbolTool {
@@ -1373,11 +1602,13 @@ pub(crate) async fn run_rig_chat(
         if allowed("market_quote") { builder = builder.tool(MarketQuoteTool { sources: sources.clone() }); }
         if allowed("market_chart") { builder = builder.tool(MarketChartTool { sources: sources.clone() }); }
         if allowed("web_search") { builder = builder.tool(WebSearchTool { sources: sources.clone(), attempts: attempts.clone() }); }
-        if allowed("fetch_page") { builder = builder.tool(FetchPageTool { sources: sources.clone(), app: Some(app.clone()), attempts: attempts.clone() }); }
+        if allowed("fetch_page") { builder = builder.tool(FetchPageTool { sources: sources.clone(), attempts: attempts.clone() }); }
         if allowed("browser_navigate") { builder = builder.tool(BrowserNavigateTool { sources: sources.clone(), app: Some(app.clone()), attempts: attempts.clone() }); }
         if allowed("browser_read") { builder = builder.tool(BrowserReadTool { sources: sources.clone(), app: Some(app.clone()) }); }
         if allowed("browser_click") { builder = builder.tool(BrowserClickTool { sources: sources.clone(), app: Some(app.clone()) }); }
         if allowed("browser_scroll") { builder = builder.tool(BrowserScrollTool { app: Some(app.clone()) }); }
+        if allowed("browser_snapshot") { builder = builder.tool(BrowserSnapshotTool { app: Some(app.clone()) }); }
+        if allowed("browser_type") { builder = builder.tool(BrowserTypeTool { sources: sources.clone(), app: Some(app.clone()) }); }
         if allowed("get_news") { builder = builder.tool(extra_tools::GetNewsTool { sources: sources.clone() }); }
         if allowed("research_symbol") { builder = builder.tool(ResearchSymbolTool { sources: sources.clone() }); }
         if allowed("get_ratios") { builder = builder.tool(extra_tools::GetRatiosTool); }
@@ -1865,5 +2096,35 @@ mod tests_search_gate {
             assert_eq!(register_search(&attempts, &t), SearchGate::Allowed, "search {}", i);
         }
         assert_eq!(register_search(&attempts, &toks(&["extra", "finance"])), SearchGate::Budget);
+    }
+}
+
+#[cfg(test)]
+mod tests_browser_panel {
+    use super::*;
+
+    #[test]
+    fn eval_payload_decodes_both_wire_shapes() {
+        // JS string result arrives JSON-quoted; object result arrives raw.
+        let quoted = serde_json::to_string(&serde_json::to_string(&json!({"found": true, "cx": 12})).unwrap()).unwrap();
+        let v = parse_eval_payload(&quoted).expect("quoted payload must decode");
+        assert_eq!(v.get("found").and_then(|b| b.as_bool()), Some(true));
+        let raw = parse_eval_payload("{\"ok\":true}").expect("raw object must decode");
+        assert_eq!(raw.get("ok").and_then(|b| b.as_bool()), Some(true));
+        let plain = parse_eval_payload("\"ok\"").expect("plain string payload");
+        assert_eq!(plain.as_str(), Some("ok"));
+    }
+
+    #[test]
+    fn browser_scripts_carry_cursor_and_dom_read() {
+        assert!(BROWSER_CURSOR_JS.contains("zenith-agent-cursor"), "cursor element id");
+        assert!(BROWSER_CURSOR_JS.contains("#3CD1C6"), "mint cursor");
+        assert!(BROWSER_EXTRACT_JS.contains("innerText"), "DOM extraction uses live page text");
+        assert!(BROWSER_SNAPSHOT_JS.contains("__zenithRefs"), "snapshot stores refs");
+        let find = browser_find_js(Some("Read more"), None, Some("e3"));
+        assert!(!find.contains("__REF__") && !find.contains("__SEL__") && !find.contains("__TXT__"), "find tokens replaced: {}", find);
+        assert!(find.contains("scrollIntoView") && find.contains("__zenithRefs"), "find scrolls and resolves refs");
+        let ty = browser_type_js("hello", true);
+        assert!(ty.contains("getOwnPropertyDescriptor") && ty.contains("requestSubmit"), "type uses native setter + submit: {}", ty);
     }
 }

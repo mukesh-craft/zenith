@@ -1,7 +1,0 @@
-{
-  "$schema": "../gen/schemas/desktop-schema.json",
-  "identifier": "ai-browser",
-  "description": "AI browser window isolation: remote web content gets zero Tauri IPC/invoke permissions (no commands, no events). The window is driven host-side via eval only.",
-  "windows": ["browser"],
-  "permissions": []
-}

@@ -750,3 +750,27 @@ back to id heuristics (:free / free/ prefixes) for stored lists.
   grades exactly the labelled model. chat_send/agent_run return the
   actually-used model/provider; the chat footer displays it.
 - Cascade remains only for implicit resolution (no explicit pick).
+
+## Real panel browser agent + Rust backtest math (2026-12-07)
+
+- Browser: the ONE browser surface is now the right-side panel child
+  webview (browser-panel). The standalone Zenith Browser window and its
+  ai-browser capability are deleted; browser_open, the agent tools and
+  fetch_page can never open a window. Panel gets a real toolbar
+  (back/forward/home/reload, live-synced address bar, agent-activity
+  pill) and a branded start page (public/browser-start.html) instead of
+  opening on DuckDuckGo. Rect syncs no longer reload the page
+  (navigate only on explicit open/agent navigation).
+- Agent: browser_* tools drive only the panel. Content is read from
+  the live DOM via eval_with_callback (innerText + links), never by
+  re-fetching server-side. Computer-use flow: browser_snapshot lists
+  elements with refs (e1..), browser_click/browser_type move a visible
+  injected mint cursor to the target (smooth scroll, travel, pulse) and
+  then act; browser_read re-reads the same panel page. Panel-open and
+  per-action events drive the renderer pill and auto-open the panel.
+- Backtester: backtest_math.py + python3 subprocess execution are gone.
+  The spec (position_size / volatility_scale / slippage_bps + MAX_*
+  bounds) is pure Rust in backtest.rs, executed in-process by evolve
+  scoring with identical golden values; spec_variants are typed
+  mutations (risk50/70, targetvol15/30, slipload15/20). Bundle resource
+  removed; unit tests pin the Rust invariants.

@@ -509,9 +509,16 @@ export default function Chat() {
   const hasMessages = messages.length > 0
 
   const toggleBrowser = useCallback(() => {
-    if (browserOpen) { window.api?.closeBrowser?.().catch(() => {}); setBrowserOpen(false) }
-    else { window.api?.openBrowser?.('https://duckduckgo.com/').catch(() => {}); setBrowserOpen(true) }
+    // The one browser surface is the right-side Zenith Browser panel
+    // (owned by App.tsx) - toggle it there, never a standalone window.
+    window.dispatchEvent(new CustomEvent('zenith:toggle-browser-panel'))
   }, [browserOpen])
+
+  useEffect(() => {
+    const onState = (e: any) => setBrowserOpen(!!e?.detail?.open)
+    window.addEventListener('zenith:browser-panel-state', onState)
+    return () => window.removeEventListener('zenith:browser-panel-state', onState)
+  }, [])
 
   const exportConversation = useCallback(() => {
     const conv = currentConversation

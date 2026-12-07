@@ -106,6 +106,13 @@ const api: Api = {
   browserPanelHide: () => call('browser_panel_hide'),
   browserPanelNavigate: (url: string) => call('browser_panel_navigate', { url }),
   browserPanelClose: () => call('browser_panel_close'),
+  browserPanelState: () => call('browser_panel_state'),
+  onBrowserAgentOpen: (callback) => {
+    listen<any>('browser-agent-open', (e) => callback(e.payload)).then((u) => agentUnlisteners.push(u))
+  },
+  onBrowserAgentAction: (callback) => {
+    listen<any>('browser-agent-action', (e) => callback(e.payload)).then((u) => agentUnlisteners.push(u))
+  },
 
   // Auth
   register: (username, password, displayName) =>

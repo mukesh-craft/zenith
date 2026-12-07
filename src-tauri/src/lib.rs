@@ -1122,46 +1122,102 @@ async fn settings_fetch_remote_models(payload: Option<Value>) -> Result<Value, S
 // App bootstrap
 // ---------------------------------------------------------------------------
 
-// --- Visible browser window (user/agent shared web view) ---
+// --- Right-side Zenith Browser panel (the ONE browser surface) ---
+// A child webview docked in the main window's resizable right sidebar.
+// The user (panel toolbar) and the agent (browser_* tools) drive this
+// same webview - no standalone browser window is ever created. Remote
+// pages are driven host-side via eval only; they get no extra
+// capabilities beyond what the main window already has.
 
-pub(crate) fn open_browser_window(app: &tauri::AppHandle, url: &str) -> Result<(), String> {
-    let target = if url.starts_with("https://") || url.starts_with("http://") { url.to_string() } else { format!("https://{}", url) };
-    if let Some(win) = app.get_webview_window("browser") {
-        if let Ok(js_url) = serde_json::to_string(&target) {
-            let _ = win.eval(&format!("window.location.href = {};", js_url));
+pub(crate) const PANEL_LABEL: &str = "browser-panel";
+
+pub(crate) fn panel_webview(app: &tauri::AppHandle) -> Option<tauri::Webview> {
+    app.get_webview(PANEL_LABEL)
+}
+
+/// Branded start page shipped in frontendDist (src/renderer/public).
+pub(crate) fn panel_start_url() -> tauri::Url {
+    tauri::Url::parse("tauri://localhost/browser-start.html")
+        .unwrap_or_else(|_| tauri::Url::parse("https://www.google.com/").expect("valid fallback url"))
+}
+
+fn panel_is_start_target(url_text: &str) -> bool {
+    let t = url_text.trim();
+    t.is_empty() || t == "__home__" || t.contains("browser-start.html")
+}
+
+fn panel_normalize_target(url_text: &str) -> String {
+    let t = url_text.trim();
+    if t.starts_with("https://") || t.starts_with("http://") { t.to_string() } else { format!("https://{}", t) }
+}
+
+/// Tell the renderer the agent is using the browser (opens the panel on
+/// `browser-agent-open`; updates the "AI browsing" pill on actions).
+pub(crate) fn emit_browser_agent(app: &tauri::AppHandle, event: &str, url: &str, action: &str) {
+    use tauri::Emitter as _;
+    let _ = app.emit(event, json!({"url": url, "action": action}));
+}
+
+fn create_panel_webview(app: &tauri::AppHandle, target: Option<&str>) -> Result<tauri::Webview, String> {
+    let window = app.get_webview_window("main").or_else(|| app.webview_windows().into_values().next()).ok_or("main window not found")?;
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let phys = window.inner_size().map_err(|e| e.to_string())?;
+    let win_w = (phys.width as f64 / scale).max(320.0);
+    let win_h = (phys.height as f64 / scale).max(480.0);
+    let w = 560.0f64.min(win_w);
+    let x = (win_w - w).max(0.0);
+    let (y, h) = (52.0f64, (win_h - 52.0).max(320.0));
+    let url = match target {
+        Some(t) if !panel_is_start_target(t) => tauri::WebviewUrl::External(tauri::Url::parse(&panel_normalize_target(t)).map_err(|e| e.to_string())?),
+        _ => tauri::WebviewUrl::App("browser-start.html".into()),
+    };
+    let host_webview = std::convert::AsRef::<tauri::Webview>::as_ref(&window);
+    let builder = tauri::webview::WebviewBuilder::new(PANEL_LABEL, url);
+    host_webview.window().add_child(builder, tauri::LogicalPosition::new(x, y), tauri::LogicalSize::new(w, h)).map_err(|e| e.to_string())
+}
+
+pub(crate) fn panel_navigate_to(wv: &tauri::Webview, target: &str) -> Result<(), String> {
+    let url = if panel_is_start_target(target) {
+        panel_start_url()
+    } else {
+        tauri::Url::parse(&panel_normalize_target(target)).map_err(|e| e.to_string())?
+    };
+    wv.navigate(url).map_err(|e| e.to_string())
+}
+
+/// Ensure the right-side panel exists and is visible, optionally
+/// navigating it. Asks the frontend first (it owns the exact rect via
+/// its toolbar/body div and creates the child at the right place);
+/// falls back to creating the child at a default right-docked rect.
+pub(crate) async fn ensure_agent_panel(app: &tauri::AppHandle, url: Option<&str>) -> Result<tauri::Webview, String> {
+    emit_browser_agent(app, "browser-agent-open", url.unwrap_or("__home__"), "Opening Zenith Browser");
+    for _ in 0..40 {
+        if let Some(wv) = panel_webview(app) {
+            let _ = wv.show();
+            if let Some(u) = url {
+                let _ = panel_navigate_to(&wv, u);
+            }
+            return Ok(wv);
         }
-        let _ = win.show();
-        let _ = win.set_focus();
-        return Ok(());
+        tokio::time::sleep(std::time::Duration::from_millis(75)).await;
     }
-    let parsed = tauri::Url::parse(&target).map_err(|e| e.to_string())?;
-    tauri::WebviewWindowBuilder::new(app, "browser", tauri::WebviewUrl::External(parsed))
-        .title("Zenith Browser")
-        .inner_size(1100.0, 800.0)
-        .build()
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    let wv = create_panel_webview(app, url)?;
+    let _ = wv.show();
+    Ok(wv)
 }
 
 #[tauri::command]
-fn browser_open(app: tauri::AppHandle, payload: Option<Value>) -> Result<bool, String> {
-    let url = payload.as_ref().and_then(|p| p.get("url")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("https://duckduckgo.com/");
-    open_browser_window(&app, url)?;
+async fn browser_open(app: tauri::AppHandle, payload: Option<Value>) -> Result<bool, String> {
+    let url = payload_str(&payload, "url").unwrap_or_default();
+    ensure_agent_panel(&app, Some(&url)).await?;
     Ok(true)
 }
 
 #[tauri::command]
 fn browser_close(app: tauri::AppHandle) -> Result<bool, String> {
-    if let Some(win) = app.get_webview_window("browser") {
-        win.close().map_err(|e| e.to_string())?;
-    }
+    if let Some(wv) = panel_webview(&app) { let _ = wv.close(); }
     Ok(true)
 }
-
-// --- Right-side browser panel (child webview in the main window) ---
-// The user-facing browser lives as a resizable sidebar panel docked to the
-// right edge of the main window (drag handle in the frontend); the agent's
-// browser_* tools keep using the standalone window above.
 
 fn panel_rect(payload: &Option<Value>) -> (f64, f64, f64, f64) {
     let get = |k: &str, d: f64| payload.as_ref().and_then(|p| p.get(k)).and_then(|v| v.as_f64()).unwrap_or(d);
@@ -1171,28 +1227,34 @@ fn panel_rect(payload: &Option<Value>) -> (f64, f64, f64, f64) {
 #[tauri::command]
 fn browser_panel_open(app: tauri::AppHandle, payload: Option<Value>) -> Result<bool, String> {
     let url_text = payload_str(&payload, "url").unwrap_or_default();
-    let target = if url_text.starts_with("https://") || url_text.starts_with("http://") { url_text } else if url_text.trim().is_empty() { "https://duckduckgo.com/".to_string() } else { format!("https://{}", url_text.trim()) };
+    let navigate = payload.as_ref().and_then(|p| p.get("navigate")).and_then(|v| v.as_bool()).unwrap_or(false);
     let (x, y, w, h) = panel_rect(&payload);
-    if let Some(wv) = app.get_webview("browser-panel") {
+    if let Some(wv) = panel_webview(&app) {
         let _ = wv.set_position(tauri::LogicalPosition::new(x, y));
         let _ = wv.set_size(tauri::LogicalSize::new(w, h));
         let _ = wv.show();
-        if let Ok(js) = serde_json::to_string(&target) {
-            let _ = wv.eval(&format!("window.location.href = {};", js));
+        // Rect syncs (resize/drag) must never reload the page the user or
+        // the agent is looking at; only explicit opens navigate.
+        if navigate {
+            let _ = panel_navigate_to(&wv, &url_text);
         }
         return Ok(true);
     }
     let window = app.get_webview_window("main").or_else(|| app.webview_windows().into_values().next()).ok_or("main window not found")?;
-    let parsed = tauri::Url::parse(&target).map_err(|e| e.to_string())?;
+    let url = if panel_is_start_target(&url_text) {
+        tauri::WebviewUrl::App("browser-start.html".into())
+    } else {
+        tauri::WebviewUrl::External(tauri::Url::parse(&panel_normalize_target(&url_text)).map_err(|e| e.to_string())?)
+    };
     let host_webview = std::convert::AsRef::<tauri::Webview>::as_ref(&window);
-    let builder = tauri::webview::WebviewBuilder::new("browser-panel", tauri::WebviewUrl::External(parsed));
+    let builder = tauri::webview::WebviewBuilder::new(PANEL_LABEL, url);
     host_webview.window().add_child(builder, tauri::LogicalPosition::new(x, y), tauri::LogicalSize::new(w, h)).map_err(|e| e.to_string())?;
     Ok(true)
 }
 
 #[tauri::command]
 fn browser_panel_set_rect(app: tauri::AppHandle, payload: Option<Value>) -> Result<bool, String> {
-    if let Some(wv) = app.get_webview("browser-panel") {
+    if let Some(wv) = panel_webview(&app) {
         let (x, y, w, h) = panel_rect(&payload);
         let _ = wv.set_position(tauri::LogicalPosition::new(x, y));
         let _ = wv.set_size(tauri::LogicalSize::new(w, h));
@@ -1203,29 +1265,35 @@ fn browser_panel_set_rect(app: tauri::AppHandle, payload: Option<Value>) -> Resu
 
 #[tauri::command]
 fn browser_panel_hide(app: tauri::AppHandle) -> Result<bool, String> {
-    if let Some(wv) = app.get_webview("browser-panel") { let _ = wv.hide(); }
+    if let Some(wv) = panel_webview(&app) { let _ = wv.hide(); }
     Ok(true)
 }
 
 #[tauri::command]
 fn browser_panel_navigate(app: tauri::AppHandle, payload: Option<Value>) -> Result<bool, String> {
     let url_text = payload_str(&payload, "url").unwrap_or_default();
-    if let Some(wv) = app.get_webview("browser-panel") {
-        if url_text == "__reload__" {
-            let _ = wv.eval("window.location.reload();");
-        } else {
-            let target = if url_text.starts_with("https://") || url_text.starts_with("http://") { url_text } else { format!("https://{}", url_text.trim()) };
-            if let Ok(js) = serde_json::to_string(&target) {
-                let _ = wv.eval(&format!("window.location.href = {};", js));
-            }
+    if let Some(wv) = panel_webview(&app) {
+        match url_text.as_str() {
+            "__reload__" => { let _ = wv.reload(); }
+            "__back__" => { let _ = wv.eval("history.back();"); }
+            "__forward__" => { let _ = wv.eval("history.forward();"); }
+            _ => { let _ = panel_navigate_to(&wv, &url_text); }
         }
     }
     Ok(true)
 }
 
 #[tauri::command]
+fn browser_panel_state(app: tauri::AppHandle) -> Result<Value, String> {
+    match panel_webview(&app) {
+        Some(wv) => Ok(json!({"open": true, "url": wv.url().map(|u| u.to_string()).unwrap_or_default()})),
+        None => Ok(json!({"open": false, "url": ""})),
+    }
+}
+
+#[tauri::command]
 fn browser_panel_close(app: tauri::AppHandle) -> Result<bool, String> {
-    if let Some(wv) = app.get_webview("browser-panel") { let _ = wv.close(); }
+    if let Some(wv) = panel_webview(&app) { let _ = wv.close(); }
     Ok(true)
 }
 pub(crate) struct ConfirmState(pub std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<bool>>>);
@@ -1316,6 +1384,7 @@ pub fn run() {
             browser_panel_hide,
             browser_panel_navigate,
             browser_panel_close,
+            browser_panel_state,
             agent_confirm_response,
             settings_get_providers,
             settings_save_key,
