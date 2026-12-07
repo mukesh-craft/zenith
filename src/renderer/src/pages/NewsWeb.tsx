@@ -301,21 +301,21 @@ export default function NewsWeb() {
             ? 'Stories about ' + company + ' from many sources. Click a glowing point to read one.'
             : 'Live news from many sources as points on a globe. Click a glowing point to read that story.'}
         </p>
-        <div className="flex items-center gap-2 flex-wrap mt-4">
-          <div className="flex items-center gap-2 bg-slate rounded-lg pl-3 pr-2 py-2 border border-hairline focus-within:border-brass transition-colors">
+        <div className="resp-text-safe flex items-center gap-2 flex-wrap mt-4">
+          <div className="flex min-w-0 max-w-full items-center gap-2 bg-slate rounded-lg pl-3 pr-2 py-2 border border-hairline focus-within:border-brass transition-colors">
             <span className="material-symbols-outlined text-[16px] text-fog">search</span>
             <input
               value={symbol}
               onChange={(e) => setSymbol(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter' && symbol.trim()) load({ symbol: symbol.trim() }) }}
               placeholder="Search a company or ticker"
-              className="naked-input w-[200px] border-none bg-transparent text-[12px] text-ivory shadow-none outline-none placeholder:text-ash/70 font-body"
+              className="naked-input w-[200px] min-w-0 flex-1 border-none bg-transparent text-[12px] text-ivory shadow-none outline-none placeholder:text-ash/70 font-body"
               style={{ border: 'none', boxShadow: 'none', background: 'transparent', outline: 'none', WebkitAppearance: 'none', appearance: 'none' }}
             />
             <button
               onClick={() => symbol.trim() && load({ symbol: symbol.trim() })}
               disabled={loading || !symbol.trim()}
-              className="text-[12px] font-body bg-accent text-white rounded-md px-3 py-1.5 font-semibold hover:brightness-110 disabled:opacity-50"
+              className="shrink-0 text-[12px] font-body bg-accent text-white rounded-md px-3 py-1.5 font-semibold hover:brightness-110 disabled:opacity-50"
             >
               Search
             </button>
@@ -345,7 +345,7 @@ export default function NewsWeb() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4">
+      <div className="resp-stack-12 grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4">
         <div
           ref={wrapRef}
           className="relative bg-ink border border-hairline rounded-xl overflow-hidden"

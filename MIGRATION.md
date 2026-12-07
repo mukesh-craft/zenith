@@ -888,3 +888,13 @@ back to id heuristics (:free / free/ prefixes) for stored lists.
   container the grid restacks to sym / price / change (bookmark
   spanning), and price/change ellipsize instead of painting over
   each other between 481-640px. Watchlist price gets the same class.
+
+## News page narrow reflow (2026-12-07)
+
+- Search button text spilled out of its pill at narrow widths (flex
+  shrink below text width) and the globe + how-to 320px side column
+  (window lg: breakpoint) never stacked, hard-clipping card text.
+- Fixes: search box is min-w-0/max-w-full with flex-1 input and a
+  shrink-0 Search button; globe layout stacks below 1080px container
+  via resp-stack-12; global safety nets cap media at container width
+  and wrap long words at <=760px containers.

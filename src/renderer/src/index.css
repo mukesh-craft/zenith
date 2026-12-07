@@ -492,3 +492,11 @@ body {
 @container (max-width: 480px) {
   .resp-market-grid { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "sym book" "price book" "change book"; row-gap: 1px; }
 }
+
+/* Narrow-container text safety: media never exceeds its box, long words
+   wrap instead of spilling at small widths. */
+.zenith-page img, .zenith-page svg, .zenith-page canvas, .zenith-page video { max-width: 100%; }
+
+@container (max-width: 760px) {
+  .resp-text-safe p, .resp-text-safe li, .resp-text-safe span { overflow-wrap: anywhere; }
+}
