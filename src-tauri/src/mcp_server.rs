@@ -24,10 +24,10 @@ struct ToolDef {
 fn tool_defs() -> Vec<ToolDef> {
     use crate::agent::extra_tools as x;
     use crate::agent::*;
-    use rig::tool::Tool;
+    use crate::agent::ZenithTool;
     fn def<T>(t: &T) -> ToolDef
     where
-        T: rig::tool::Tool,
+        T: crate::agent::ZenithTool,
     {
         ToolDef { name: T::NAME, description: t.description(), input_schema: t.parameters() }
     }
@@ -165,4 +165,55 @@ mod tests {
         assert!(is_err);
         assert!(text.contains("Local-Only"), "{}", text);
     }
+
+    #[test]
+    fn malformed_lines_do_not_kill_server() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Command, Stdio};
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let exe = std::env::current_exe().unwrap();
+        let mut bin: Option<std::path::PathBuf> = None;
+        for anc in exe.ancestors() {
+            let cand = anc.join("zenith-mcp");
+            if cand.is_file() { bin = Some(cand); break; }
+        }
+        let bin = bin.expect("zenith-mcp binary built by cargo test");
+        let mut child = Command::new(bin)
+            .env("ZENITH_HOST_SOCK", "/nonexistent-zenith-host.sock")
+            .env("ZENITH_HOST_TOKEN", "t")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+            .spawn().expect("spawn zenith-mcp");
+        let (tx, rx) = mpsc::channel::<String>();
+        let mut stdout = child.stdout.take().unwrap();
+        std::thread::spawn(move || {
+            let mut r = BufReader::new(&mut stdout);
+            loop {
+                let mut line = String::new();
+                match r.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => { if tx.send(line).is_err() { break; } }
+                }
+            }
+        });
+        let mut stdin = child.stdin.take().unwrap();
+        let mut send = |s: &str| { writeln!(stdin, "{}", s).ok(); stdin.flush().ok(); };
+        send("this is not json{{{");
+        send(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}).to_string());
+        send(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"no_such_tool","arguments":{}}}).to_string());
+        send(&json!({"jsonrpc":"2.0","id":3,"method":"ping","params":{}}).to_string());
+        let mut replies: Vec<Value> = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while replies.len() < 3 && std::time::Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(line) => { if let Ok(v) = serde_json::from_str::<Value>(&line) { replies.push(v); } }
+                Err(_) => break,
+            }
+        }
+        let _ = child.kill();
+        assert_eq!(replies.len(), 3, "expected init+error+ping replies, got {:?}", replies);
+        let unknown = replies.iter().find(|r| r.get("id").and_then(|i| i.as_i64()) == Some(2)).expect("unknown tool reply");
+        assert_eq!(unknown.get("result").and_then(|r| r.get("isError")).and_then(|b| b.as_bool()), Some(true), "{}", unknown);
+    }
+
 }

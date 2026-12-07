@@ -8,7 +8,7 @@
 // used by the TS orchestrator, not a model-callable tool. fetchBatchPrices
 // is an internal helper; its role is folded into get_portfolio.
 
-use rig::tool::{Tool, ToolContext};
+use super::{ZenithTool, ZenithToolContext};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -2030,7 +2030,7 @@ pub(crate) struct SymbolOnlyArgs {
 
 #[derive(Clone)]
 pub(crate) struct GetRatiosTool;
-impl Tool for GetRatiosTool {
+impl ZenithTool for GetRatiosTool {
     const NAME: &'static str = "get_ratios";
     type Error = AgentToolError;
     type Args = SymbolOnlyArgs;
@@ -2041,7 +2041,7 @@ impl Tool for GetRatiosTool {
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {"symbol": {"type": "string", "description": "Ticker, e.g. RELIANCE.NS, AAPL, TCS.NS"}}, "required": ["symbol"]})
     }
-    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+    async fn call(&self, _context: &mut ZenithToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
         Ok(tool_get_ratios(&args.symbol).await.to_string())
     }
 }
@@ -2057,7 +2057,7 @@ pub(crate) struct GetNewsArgs {
 pub(crate) struct GetNewsTool {
     pub(crate) sources: Sources,
 }
-impl Tool for GetNewsTool {
+impl ZenithTool for GetNewsTool {
     const NAME: &'static str = "get_news";
     type Error = AgentToolError;
     type Args = GetNewsArgs;
@@ -2071,7 +2071,7 @@ impl Tool for GetNewsTool {
             "live": {"type": "boolean", "description": "Optional. Default true."},
         }})
     }
-    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+    async fn call(&self, _context: &mut ZenithToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
         Ok(wrap_untrusted("news", tool_get_news(args.symbol.as_deref(), args.live.unwrap_or(true), &self.sources).await.to_string()))
     }
 }
@@ -2085,7 +2085,7 @@ pub(crate) struct QueryOnlyArgs {
 pub(crate) struct SocialSentimentTool {
     pub(crate) sources: Sources,
 }
-impl Tool for SocialSentimentTool {
+impl ZenithTool for SocialSentimentTool {
     const NAME: &'static str = "social_sentiment";
     type Error = AgentToolError;
     type Args = QueryOnlyArgs;
@@ -2096,7 +2096,7 @@ impl Tool for SocialSentimentTool {
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {"query": {"type": "string", "description": "Ticker or topic, e.g. RELIANCE, AAPL, bitcoin"}}, "required": ["query"]})
     }
-    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+    async fn call(&self, _context: &mut ZenithToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
         Ok(wrap_untrusted("social", tool_social_sentiment(&args.query, &self.sources).await.to_string()))
     }
 }
@@ -2109,7 +2109,7 @@ pub(crate) struct ExtractTableArgs {
 
 #[derive(Clone)]
 pub(crate) struct ExtractTableTool;
-impl Tool for ExtractTableTool {
+impl ZenithTool for ExtractTableTool {
     const NAME: &'static str = "extract_table";
     type Error = AgentToolError;
     type Args = ExtractTableArgs;
@@ -2123,7 +2123,7 @@ impl Tool for ExtractTableTool {
             "selector": {"type": "string", "description": "Optional hint matched against table class/id, e.g. rates or stock"},
         }, "required": ["url"]})
     }
-    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+    async fn call(&self, _context: &mut ZenithToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
         Ok(wrap_untrusted("web_page", tool_extract_table(&args.url, args.selector.as_deref()).await.to_string()))
     }
 }
@@ -2138,7 +2138,7 @@ pub(crate) struct CreateChartArgs {
 
 #[derive(Clone)]
 pub(crate) struct CreateChartTool;
-impl Tool for CreateChartTool {
+impl ZenithTool for CreateChartTool {
     const NAME: &'static str = "create_chart";
     type Error = AgentToolError;
     type Args = CreateChartArgs;
@@ -2154,7 +2154,7 @@ impl Tool for CreateChartTool {
             "values": {"type": "array", "items": {"type": "number"}},
         }, "required": ["chart_type", "title", "labels", "values"]})
     }
-    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+    async fn call(&self, _context: &mut ZenithToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
         Ok(tool_create_chart(
             args.chart_type.as_deref().unwrap_or("bar"),
             args.title.as_deref().unwrap_or("Chart"),
@@ -2183,7 +2183,7 @@ pub(crate) struct CalculateArgs {
 
 #[derive(Clone)]
 pub(crate) struct CalculateTool;
-impl Tool for CalculateTool {
+impl ZenithTool for CalculateTool {
     const NAME: &'static str = "calculate";
     type Error = AgentToolError;
     type Args = CalculateArgs;
@@ -2202,7 +2202,7 @@ impl Tool for CalculateTool {
             "a": {"type": "number"}, "b": {"type": "number"},
         }})
     }
-    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+    async fn call(&self, _context: &mut ZenithToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
         Ok(tool_calculate(&args).to_string())
     }
 }
@@ -2225,7 +2225,7 @@ pub(crate) struct SimulateArgs {
 
 #[derive(Clone)]
 pub(crate) struct SimulateStockTool;
-impl Tool for SimulateStockTool {
+impl ZenithTool for SimulateStockTool {
     const NAME: &'static str = "simulate_stock";
     type Error = AgentToolError;
     type Args = SimulateArgs;
@@ -2242,7 +2242,7 @@ impl Tool for SimulateStockTool {
             "currency": {"type": "string"},
         }, "required": ["ticker"]})
     }
-    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+    async fn call(&self, _context: &mut ZenithToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
         Ok(tool_simulate_stock(&args).await.to_string())
     }
 }
@@ -2257,7 +2257,7 @@ pub(crate) struct AnalyzeFileArgs {
 pub(crate) struct AnalyzeUploadedFileTool<R: tauri::Runtime = tauri::Wry> {
     pub(crate) app: Option<AppHandle<R>>,
 }
-impl<R: tauri::Runtime> Tool for AnalyzeUploadedFileTool<R> {
+impl<R: tauri::Runtime> ZenithTool for AnalyzeUploadedFileTool<R> {
     const NAME: &'static str = "analyze_uploaded_file";
     type Error = AgentToolError;
     type Args = AnalyzeFileArgs;
@@ -2271,7 +2271,7 @@ impl<R: tauri::Runtime> Tool for AnalyzeUploadedFileTool<R> {
             "query": {"type": "string", "description": "Optional specific aspect of the file the user is asking about"},
         }, "required": ["file_id"]})
     }
-    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+    async fn call(&self, _context: &mut ZenithToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
         Ok(tool_analyze_uploaded_file(&self.app, &args.file_id, args.query.as_deref().unwrap_or("")).to_string())
     }
 }
@@ -2283,7 +2283,7 @@ pub(crate) struct EmptyArgs {}
 pub(crate) struct GetSettingsTool<R: tauri::Runtime = tauri::Wry> {
     pub(crate) app: Option<AppHandle<R>>,
 }
-impl<R: tauri::Runtime> Tool for GetSettingsTool<R> {
+impl<R: tauri::Runtime> ZenithTool for GetSettingsTool<R> {
     const NAME: &'static str = "get_settings";
     type Error = AgentToolError;
     type Args = EmptyArgs;
@@ -2294,7 +2294,7 @@ impl<R: tauri::Runtime> Tool for GetSettingsTool<R> {
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {}})
     }
-    async fn call(&self, _context: &mut ToolContext, _args: Self::Args) -> Result<Self::Output, Self::Error> {
+    async fn call(&self, _context: &mut ZenithToolContext, _args: Self::Args) -> Result<Self::Output, Self::Error> {
         Ok(tool_get_settings(&self.app).to_string())
     }
 }
@@ -2309,7 +2309,7 @@ pub(crate) struct UpdateSettingsArgs {
 pub(crate) struct UpdateSettingsTool<R: tauri::Runtime = tauri::Wry> {
     pub(crate) app: Option<AppHandle<R>>,
 }
-impl<R: tauri::Runtime> Tool for UpdateSettingsTool<R> {
+impl<R: tauri::Runtime> ZenithTool for UpdateSettingsTool<R> {
     const NAME: &'static str = "update_settings";
     type Error = AgentToolError;
     type Args = UpdateSettingsArgs;
@@ -2323,7 +2323,7 @@ impl<R: tauri::Runtime> Tool for UpdateSettingsTool<R> {
             "setting_value": {"type": "string"},
         }, "required": ["setting_key", "setting_value"]})
     }
-    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+    async fn call(&self, _context: &mut ZenithToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
         let detail = format!("Change {} to {}", args.setting_key, args.setting_value);
         if !confirm_action(&self.app, "update_settings", &detail).await {
             return Ok(json!({"error": "The user declined this action in the confirmation dialog. Do not retry it without asking them first."}).to_string());
@@ -2344,7 +2344,7 @@ pub(crate) struct HistoryArgs {
 pub(crate) struct GetConversationHistoryTool<R: tauri::Runtime = tauri::Wry> {
     pub(crate) app: Option<AppHandle<R>>,
 }
-impl<R: tauri::Runtime> Tool for GetConversationHistoryTool<R> {
+impl<R: tauri::Runtime> ZenithTool for GetConversationHistoryTool<R> {
     const NAME: &'static str = "get_conversation_history";
     type Error = AgentToolError;
     type Args = HistoryArgs;
@@ -2360,7 +2360,7 @@ impl<R: tauri::Runtime> Tool for GetConversationHistoryTool<R> {
             "limit": {"type": "number"},
         }, "required": ["action"]})
     }
-    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+    async fn call(&self, _context: &mut ZenithToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
         Ok(tool_get_conversation_history(&self.app, &args).to_string())
     }
 }
@@ -2374,7 +2374,7 @@ pub(crate) struct GetPortfolioArgs {
 pub(crate) struct GetPortfolioTool<R: tauri::Runtime = tauri::Wry> {
     pub(crate) app: Option<AppHandle<R>>,
 }
-impl<R: tauri::Runtime> Tool for GetPortfolioTool<R> {
+impl<R: tauri::Runtime> ZenithTool for GetPortfolioTool<R> {
     const NAME: &'static str = "get_portfolio";
     type Error = AgentToolError;
     type Args = GetPortfolioArgs;
@@ -2388,7 +2388,7 @@ impl<R: tauri::Runtime> Tool for GetPortfolioTool<R> {
             "holding_id": {"type": "string"},
         }, "required": ["action"]})
     }
-    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+    async fn call(&self, _context: &mut ZenithToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
         Ok(tool_get_portfolio(&self.app, &args.action, args.holding_id.as_deref()).await.to_string())
     }
 }
@@ -2407,7 +2407,7 @@ pub(crate) struct ManageHoldingArgs {
 pub(crate) struct ManageHoldingTool<R: tauri::Runtime = tauri::Wry> {
     pub(crate) app: Option<AppHandle<R>>,
 }
-impl<R: tauri::Runtime> Tool for ManageHoldingTool<R> {
+impl<R: tauri::Runtime> ZenithTool for ManageHoldingTool<R> {
     const NAME: &'static str = "manage_holding";
     type Error = AgentToolError;
     type Args = ManageHoldingArgs;
@@ -2422,7 +2422,7 @@ impl<R: tauri::Runtime> Tool for ManageHoldingTool<R> {
             "quantity": {"type": "number"}, "price": {"type": "number"}, "holding_id": {"type": "string"},
         }, "required": ["action"]})
     }
-    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+    async fn call(&self, _context: &mut ZenithToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
         let detail = match args.action.as_str() {
             "add" => format!(
                 "Add {} {} at {}",
@@ -2455,7 +2455,7 @@ pub(crate) struct ManageAgentArgs {
 pub(crate) struct ManageAgentTool<R: tauri::Runtime = tauri::Wry> {
     pub(crate) app: Option<AppHandle<R>>,
 }
-impl<R: tauri::Runtime> Tool for ManageAgentTool<R> {
+impl<R: tauri::Runtime> ZenithTool for ManageAgentTool<R> {
     const NAME: &'static str = "manage_agent";
     type Error = AgentToolError;
     type Args = ManageAgentArgs;
@@ -2471,7 +2471,7 @@ impl<R: tauri::Runtime> Tool for ManageAgentTool<R> {
             "tools": {"type": "array", "items": {"type": "string"}},
         }, "required": ["action"]})
     }
-    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+    async fn call(&self, _context: &mut ZenithToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
         let mutating = matches!(args.action.as_str(), "create" | "update" | "delete" | "set_active");
         if mutating {
             let who = args.name.clone().or_else(|| args.id.clone()).unwrap_or_default();
@@ -2494,7 +2494,7 @@ pub(crate) struct RunBenchmarkArgs {
 pub(crate) struct RunBenchmarkTool<R: tauri::Runtime = tauri::Wry> {
     pub(crate) app: Option<AppHandle<R>>,
 }
-impl<R: tauri::Runtime> Tool for RunBenchmarkTool<R> {
+impl<R: tauri::Runtime> ZenithTool for RunBenchmarkTool<R> {
     const NAME: &'static str = "run_benchmark";
     type Error = AgentToolError;
     type Args = RunBenchmarkArgs;
@@ -2508,7 +2508,7 @@ impl<R: tauri::Runtime> Tool for RunBenchmarkTool<R> {
             "limit": {"type": "number", "description": "For run: max questions (default: the full current question set)"},
         }, "required": ["action"]})
     }
-    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+    async fn call(&self, _context: &mut ZenithToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
         Ok(tool_run_benchmark(&self.app, &args.action, args.limit).await.to_string())
     }
 }
@@ -2529,7 +2529,7 @@ pub(crate) struct BacktestArgs {
 pub(crate) struct RunBacktestTool<R: tauri::Runtime = tauri::Wry> {
     pub(crate) app: Option<AppHandle<R>>,
 }
-impl<R: tauri::Runtime> Tool for RunBacktestTool<R> {
+impl<R: tauri::Runtime> ZenithTool for RunBacktestTool<R> {
     const NAME: &'static str = "run_backtest";
     type Error = AgentToolError;
     type Args = BacktestArgs;
@@ -2547,7 +2547,7 @@ impl<R: tauri::Runtime> Tool for RunBacktestTool<R> {
             "config": {"type": "object"},
         }, "required": ["action"]})
     }
-    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+    async fn call(&self, _context: &mut ZenithToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
         Ok(tool_run_backtest(&self.app, &args).await.to_string())
     }
 }
@@ -2561,7 +2561,7 @@ pub(crate) struct AnalyzeBacktestArgs {
 
 #[derive(Clone)]
 pub(crate) struct AnalyzeBacktestTool;
-impl Tool for AnalyzeBacktestTool {
+impl ZenithTool for AnalyzeBacktestTool {
     const NAME: &'static str = "analyze_backtest";
     type Error = AgentToolError;
     type Args = AnalyzeBacktestArgs;
@@ -2574,7 +2574,7 @@ impl Tool for AnalyzeBacktestTool {
             "symbol": {"type": "string"}, "strategy": {"type": "string"}, "config": {"type": "object"},
         }, "required": ["symbol", "strategy"]})
     }
-    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+    async fn call(&self, _context: &mut ZenithToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
         Ok(tool_analyze_backtest(&args.symbol, &args.strategy, args.config).await.to_string())
     }
 }
@@ -2589,7 +2589,7 @@ pub(crate) struct StrategyLoopArgs {
 
 #[derive(Clone)]
 pub(crate) struct RunStrategyLoopTool;
-impl Tool for RunStrategyLoopTool {
+impl ZenithTool for RunStrategyLoopTool {
     const NAME: &'static str = "run_strategy_loop";
     type Error = AgentToolError;
     type Args = StrategyLoopArgs;
@@ -2604,7 +2604,7 @@ impl Tool for RunStrategyLoopTool {
             "iterations": {"type": "number"},
         }, "required": ["symbol"]})
     }
-    async fn call(&self, _context: &mut ToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+    async fn call(&self, _context: &mut ZenithToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
         let base = args.base_strategy.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "sma_crossover".into());
         let iters = args.iterations.map(|v| v as usize).unwrap_or(3);
         Ok(tool_run_strategy_loop(&args.symbol, &base, iters).await.to_string())

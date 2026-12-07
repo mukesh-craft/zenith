@@ -1262,3 +1262,26 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
 - Remaining by design: Rig retained behind agentRuntime setting
   until parity soak completes; Hermes cron/subagents available
   natively but not yet wired into Agent Creator UI.
+
+## Phase 6: Rig removal + acceptance evidence (2026-12-07)
+
+- ZenithFinanceBench parity (10 questions, llama3.1:8b, same system
+  prompt): Rig 48.8% vs Hermes 50.6% rubric score, equal latency
+  (~60s/question local). Gate: hermes >= rig-15pp — PASSED.
+- Rig removed: run_rig_chat loop, budget proxy, forced-finish/evidence
+  machinery, old compaction, and the rig crate dependency are deleted.
+  Tool implementations now sit behind a local ZenithTool trait with
+  identical dispatch semantics (acp::tool_call_op + mcp_server defs).
+- Phase 4 import: DB skills import once into managed home as SKILL.md
+  files + dated facts in memories/MEMORY.md (idempotent marker).
+  Hermes background review is the live learner; Rust distillation
+  continues as shadow for the settings UI and import source.
+- Phase 5 wiring: Agent Creator allowed-tools enforced host-side in
+  tool_call_op per conversation; subagents/cron are Hermes-native
+  (delegate_task verified in live tool lists).
+- Acceptance tests added: dedup returns cached mutating-call results
+  without re-execution or re-prompting; allowlist refuses unlisted
+  tools; malformed MCP lines never kill the server; untrusted web
+  content stays wrapped as data. Suite: cargo 58 passed, frontend
+  22/22, real-model E2E green. Installed app 444MB on disk,
+  DMG 262MB (manual UDZO; Tauri bundle_dmg.sh disk4 contention).

@@ -189,7 +189,7 @@ export default function Settings() {
         <label className="flex items-start gap-2.5 mb-4 cursor-pointer select-none">
           <span className="flex-1">
             <span className="text-[13px] text-ivory font-body font-medium block">Agent Runtime</span>
-            <span className="text-[11px] text-ash font-body block">Hermes is the primary agent runtime (learning loop, recovery, skills). Rig remains as fallback. Auto uses Hermes when available.</span>
+            <span className="text-[11px] text-ash font-body block">Hermes is the agent runtime (learning loop, recovery, skills, finance tools via MCP). Direct mode answers without tools.</span>
           </span>
           <select
             value={agentRuntime}
@@ -198,7 +198,7 @@ export default function Settings() {
           >
             <option value="auto">Auto (Hermes preferred)</option>
             <option value="hermes">Hermes</option>
-            <option value="rig">Rig (legacy)</option>
+            <option value="direct">Direct answers only</option>
           </select>
         </label>
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2">
