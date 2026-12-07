@@ -987,3 +987,11 @@ back to id heuristics (:free / free/ prefixes) for stored lists.
   model never to backtick figures/phrases.
 - Sidebar descenders (g in Agent Creator, p in Options Lab) clipped
   by leading-none at 14px; rows now use leading-snug.
+
+## No inline highlight pills in chat (2026-12-07)
+
+- Follow-up: ranges like $124.50 - $243.37 still matched the numeric-
+  expression math guard and rendered as mint pills in table cells.
+  Per user preference, inline code and inline/block math no longer
+  render with any pill/background/border/mint styling at all - just
+  mono text in the normal foreground color. Links keep their accent.

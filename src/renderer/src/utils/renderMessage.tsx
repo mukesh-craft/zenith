@@ -222,7 +222,7 @@ function renderMathBlock(expr: string, key: string): React.ReactNode {
           <span className="text-on-surface-variant/60 text-lg font-bold">=</span>
           <div className="text-left flex-1 min-w-0">
             <span 
-              className="text-lg font-bold text-primary font-mono"
+              className="text-lg font-bold text-ivory font-mono"
               dangerouslySetInnerHTML={{ __html: rightSide }}
             />
           </div>
@@ -235,7 +235,7 @@ function renderMathBlock(expr: string, key: string): React.ReactNode {
   return (
     <div key={key} className="my-3 px-4 py-3 bg-gradient-to-r from-surface-container/80 to-surface-container/60 rounded-xl border border-outline-variant/20 backdrop-blur-sm text-center">
       <span 
-        className="text-lg font-bold text-primary font-mono"
+        className="text-lg font-bold text-ivory font-mono"
         dangerouslySetInnerHTML={{ __html: cleanExpr }}
       />
     </div>
@@ -335,7 +335,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
         parts.push(
           <span 
             key={`${keyPrefix}-mi-${keyIdx++}`} 
-            className="inline-flex items-center px-2 py-0.5 mx-0.5 bg-primary/10 text-primary rounded font-mono text-[13px] border border-primary/20"
+            className="font-mono text-[13px]"
             dangerouslySetInnerHTML={{ __html: inlineExpr }}
           />
         )
@@ -352,7 +352,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
         break
       case 'code':
         parts.push(
-          <code key={`${keyPrefix}-c-${keyIdx++}`} className="px-1 py-0.5 rounded bg-white/[0.07] text-ivory/90 text-[13px] font-mono">
+          <code key={`${keyPrefix}-c-${keyIdx++}`} className="font-mono text-[13px]">
             {matchData[1]}
           </code>
         )
