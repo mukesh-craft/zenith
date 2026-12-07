@@ -330,7 +330,7 @@ export default function AgentCreator() {
           </div>
         )}
       </div>
-      <div className="grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-6">
+      <div className="resp-stack-12 grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-6">
         {/* Agent list */}
         <div className="bg-slateRaised border border-hairline rounded-lg p-3">
           <div className="flex items-center justify-between mb-3">
@@ -427,7 +427,7 @@ export default function AgentCreator() {
               <label className="block text-[12px] text-fog font-body mb-2">
                 Tools <span className="text-fog/60">(leave all unchecked to allow every tool)</span>
               </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="resp-stack-2 resp-text-safe grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {TOOL_OPTIONS.map((t) => {
                   const checked = form.tools.includes(t.name)
                   return (
@@ -441,9 +441,9 @@ export default function AgentCreator() {
                         type="checkbox"
                         checked={checked}
                         onChange={() => toggleTool(t.name)}
-                        className="mt-1 accent-brass"
+                        className="mt-1 accent-brass shrink-0"
                       />
-                      <span className="font-body">
+                      <span className="font-body min-w-0">
                         <span className="block text-[12px] text-ivory">{t.label}</span>
                         <span className="block text-[10px] text-fog">{t.desc}</span>
                       </span>

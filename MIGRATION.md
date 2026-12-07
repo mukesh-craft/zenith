@@ -931,3 +931,15 @@ back to id heuristics (:free / free/ prefixes) for stored lists.
   min(75% of window, window - 232px sidebar - 540px main minimum),
   and clamped again on window resize/open - the main UI always keeps
   >=540px and every page stays in its good responsive zone.
+
+## Agent Creator + Support narrow reflow (2026-12-07)
+
+- Agent Creator tool cards (sm: 2-col by WINDOW width) painted titles
+  and descriptions into neighboring cards at narrow container widths;
+  tools grid now stacks to one column below 760px container with
+  shrink-0 checkboxes and wrapping text. Outer form grid stacks
+  below 1080px too.
+- Support page lg: 3-col layout squeezed Resources/Status cards
+  until headings and Operational pills overflowed; it now stacks
+  below 1080px container, resource labels truncate, status labels
+  truncate with shrink-0 pills.
