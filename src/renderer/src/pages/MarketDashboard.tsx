@@ -470,7 +470,7 @@ export default function MarketDashboard() {
         )}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <div className="resp-stack-12 grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Left: Chart + Selected Asset */}
         <div className="lg:col-span-8">
           {selectedAsset && selectedQuote ? (

@@ -568,17 +568,17 @@ export default function Benchmark() {
               const medal = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `#${i + 1}`
               return (
                 <div key={i} onClick={() => viewRun(run)} className="flex items-center justify-between py-3 border-b border-hairline last:border-b-0 cursor-pointer hover:bg-ink/40 transition-colors rounded px-2 -mx-2">
-                  <div className="flex-1 flex items-center gap-2">
+                  <div className="flex-1 flex items-center gap-2 min-w-0">
                     <span className="text-[12px] font-mono text-ash w-8">{medal}</span>
-                    <span className="text-[13px] text-ivory font-mono font-medium">{run.model_name}</span>
-                    <span className="text-[12px] text-ash font-body ml-1">({run.provider})</span>
+                    <span className="text-[13px] text-ivory font-mono font-medium min-w-0 truncate">{run.model_name}</span>
+                    <span className="resp-hide-narrow text-[12px] text-ash font-body ml-1">({run.provider})</span>
                     {topCat && <span className="text-[11px] text-brass font-body ml-2">Best: {topCat[0]} ({Math.round(topCat[1].accuracy * 100)}%)</span>}
                   </div>
-                  <div className="flex items-center gap-6">
+                  <div className="resp-leader-stats flex items-center gap-6 shrink-0">
                     <span className="text-[14px] font-mono font-medium text-brass tabular-nums min-w-[3rem] text-right">{Math.round(run.accuracy * 100)}%</span>
                     <span className="text-[11px] text-ash font-mono tabular-nums whitespace-nowrap">{run.correct} pts · {run.total_questions} Q</span>
                     <span className="text-[11px] text-ash font-mono tabular-nums whitespace-nowrap">{run.avg_response_time_ms}ms</span>
-                    <span className="text-[11px] text-ash font-body">{new Date(run.created_at).toLocaleDateString()}</span>
+                    <span className="resp-hide-narrow text-[11px] text-ash font-body">{new Date(run.created_at).toLocaleDateString()}</span>
                   </div>
                 </div>
               )

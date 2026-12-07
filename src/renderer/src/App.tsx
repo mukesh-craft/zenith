@@ -265,7 +265,7 @@ function App() {
     }).catch(() => {})
   }
   const closePanelTab = (label: string) => {
-    if (panelTabs.length <= 1) { goHome(); return }
+    if (panelTabs.length <= 1) { setPanelOpen(false); return }
     window.api?.browserPanelCloseTab?.({ label }).catch(() => {})
   }
   const goHome = () => {
@@ -355,8 +355,8 @@ function App() {
       <Sidebar />
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar />
-        <main className="relative flex-1 overflow-y-auto" aria-label="Content">
-          <div className="px-4 pb-24 pt-4 md:px-6 md:pb-8 md:pt-5">
+        <main className="relative flex-1 overflow-y-auto overflow-x-hidden" aria-label="Content">
+          <div className="zenith-page min-w-0 px-4 pb-24 pt-4 md:px-6 md:pb-8 md:pt-5">
             <Suspense fallback={<LoadingSpinner />}>
               {Object.entries(pageElements)
                 .filter(([id]) => visitedPages.has(id))

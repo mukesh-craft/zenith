@@ -540,7 +540,7 @@ export default function Backtester() {
         </div>
       </div>
 
-      <div className="grid grid-cols-12 gap-5">
+      <div className="resp-stack-12 grid grid-cols-12 gap-5">
         {/* Left: Configuration */}
         <div className="col-span-4">
           {/* Symbol Search */}
@@ -935,7 +935,7 @@ export default function Backtester() {
               )}
 
               {/* Summary Cards */}
-              <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 mb-5">
+              <div className="resp-stats-4 grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 mb-5">
                 <div className="bg-obsidian border border-hairline rounded-[8px] p-3">
                   <span className="text-[11px] text-ash font-body uppercase">Total Return</span>
                   <div className={`text-[20px] font-display font-bold tabular-nums ${result.totalReturnPercent >= 0 ? 'text-gain' : 'text-loss'}`}>

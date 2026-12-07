@@ -160,7 +160,7 @@ export default function OptionsLab() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+      <div className="resp-stack-12 grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* Pricer */}
         <div className={card}>
           <h3 className="text-[14px] font-semibold text-ivory font-body mb-3">Option Pricer (Black-Scholes)</h3>
@@ -180,7 +180,7 @@ export default function OptionsLab() {
             <div className="mt-4 text-[12px] text-loss bg-loss/10 border border-loss/30 rounded-md px-3 py-2 font-body">{priced.error}</div>
           )}
           {priced && !priced.error && (
-            <div className="mt-4 grid grid-cols-3 gap-2 text-center">
+            <div className="resp-greeks mt-4 grid grid-cols-3 gap-2 text-center">
               <div className="rounded-lg bg-brass/10 p-2"><div className={label}>Price</div><div className="text-lg font-semibold text-brass tabular-nums">{priced.price?.toFixed(2)}</div></div>
               <div className="rounded-lg bg-ink/60 border border-hairline p-2"><div className={label}>Sigma (vol)</div><div className="text-lg text-ivory tabular-nums">{priced.impliedVol?.toFixed(3)}</div></div>
               <div className="rounded-lg bg-ink/60 border border-hairline p-2"><div className={label}>Delta</div><div className="text-lg text-ivory tabular-nums">{priced.greeks?.delta?.toFixed(3)}</div></div>

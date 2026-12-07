@@ -1582,9 +1582,13 @@ fn browser_panel_close_tab(app: tauri::AppHandle, payload: Option<Value>) -> Res
     let label = payload_str(&payload, "label").unwrap_or_default();
     let labels = panel_tab_labels();
     if labels.len() <= 1 {
-        if let Some(wv) = panel_webview(&app) { let _ = panel_navigate_to(&wv, "__home__"); }
+        // Closing the only tab closes the browser itself; the panel will
+        // recreate a fresh first tab next time it opens.
+        if let Some(wv) = panel_webview(&app) { let _ = wv.close(); }
+        if let Ok(mut g) = PANEL_TABS.lock() { g.clear(); }
+        if let Ok(mut g) = ACTIVE_PANEL_TAB.lock() { g.clear(); }
         emit_tabs_changed(&app);
-        return Ok(json!({"closed": false}));
+        return Ok(json!({"closed": true}));
     }
     let was_active = active_panel_label() == label;
     if let Some(wv) = app.get_webview(&label) { let _ = wv.close(); }

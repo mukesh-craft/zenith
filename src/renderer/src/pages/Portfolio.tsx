@@ -441,7 +441,7 @@ export default function Portfolio() {
         </button>
       </div>
 
-      <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div className="resp-stats-4 mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
         <div className="bg-obsidian border border-hairline rounded-[10px] p-4">
           <p className="text-[11px] text-fog font-body uppercase tracking-wider mb-1">Total Value</p>
           <p className="text-[15px] xl:text-[18px] whitespace-nowrap text-ivory font-display font-bold tabular-nums">{getCurrencySymbol(baseCurrency)}{fmt(totalValue)}</p>
