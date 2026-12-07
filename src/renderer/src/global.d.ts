@@ -66,6 +66,11 @@ interface Api {
   browserPanelClose: () => Promise<any>
   browserPanelState: () => Promise<any>
   browserPanelEval: (script: string) => Promise<any>
+  browserPanelNewTab: (payload: any) => Promise<any>
+  browserPanelSwitch: (payload: any) => Promise<any>
+  browserPanelCloseTab: (payload: any) => Promise<any>
+  onBrowserTabsChanged: (callback: (payload: any) => void) => void
+  onBrowserHistory: (callback: (payload: any) => void) => void
   onBrowserAgentOpen: (callback: (payload: { url?: string; action?: string }) => void) => void
   onBrowserAgentAction: (callback: (payload: { url?: string; action?: string }) => void) => void
 

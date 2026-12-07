@@ -64,6 +64,8 @@ function App() {
   const panelHistoryRef = useRef(panelHistory)
   const lastPanelUrlRef = useRef('')
   const lastInjectRef = useRef('')
+  const [panelTabs, setPanelTabs] = useState<{ label: string; url: string }[]>([])
+  const [activePanelTab, setActivePanelTab] = useState('')
   const panelBodyRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => { panelHistoryRef.current = panelHistory }, [panelHistory])
@@ -108,12 +110,34 @@ function App() {
     api.onBrowserAgentAction((p: any) => bump(p?.action))
   }, [])
 
+  // Tabs + instant history from the backend (page-load hook).
+  useEffect(() => {
+    const api: any = (window as any).api
+    if (!api?.onBrowserTabsChanged) return
+    api.onBrowserTabsChanged((p: any) => {
+      if (Array.isArray(p?.tabs)) setPanelTabs(p.tabs)
+      if (typeof p?.active === 'string') setActivePanelTab(p.active)
+    })
+    if (api.onBrowserHistory) api.onBrowserHistory((h: any) => {
+      if (!h?.url) return
+      const entry = { url: h.url, title: h.title || h.domain || h.url, domain: h.domain || '' }
+      const next = [entry, ...panelHistoryRef.current.filter((x: any) => x.url !== h.url)].slice(0, 12)
+      panelHistoryRef.current = next
+      setPanelHistory(next)
+      lastPanelUrlRef.current = h.url
+      try { localStorage.setItem('zenithPanelHistory', JSON.stringify(next)) } catch {}
+      const script = 'try{window.__zenithSetRecent&&window.__zenithSetRecent(' + JSON.stringify(next) + ')}catch(e){}'
+      ;(window as any).api?.browserPanelEval?.(script)?.catch?.(() => {})
+    })
+  }, [])
   // Keep the address bar showing the panel's real current URL.
   useEffect(() => {
     if (!panelOpen) return
     const id = window.setInterval(() => {
       ;(window as any).api?.browserPanelState?.().then((st: any) => {
         const u = typeof st?.url === 'string' ? st.url : ''
+        if (Array.isArray(st?.tabs) && st.tabs.length) setPanelTabs(st.tabs.map((t: any) => ({ label: t.label, url: t.label === st?.active ? u : '' })))
+        if (typeof st?.active === 'string') setActivePanelTab(st.active)
         if (!u) return
         if (u.includes('browser-start.html')) {
           const key = JSON.stringify(panelHistoryRef.current)
@@ -185,6 +209,30 @@ function App() {
     window.addEventListener('pointerup', up)
   }
 
+  const tabTitle = (url: string) => {
+    if (!url || url.includes('browser-start.html')) return 'New tab'
+    try { return new URL(url).hostname.replace(/^www\./, '') } catch { return 'New tab' }
+  }
+  const panelRectNow = () => {
+    const el = panelBodyRef.current
+    if (!el) return {}
+    const r = el.getBoundingClientRect()
+    return { x: r.x, y: r.y, width: r.width, height: r.height }
+  }
+  const newPanelTab = () => {
+    setPanelUrl('')
+    window.api?.browserPanelNewTab?.({ url: '', ...panelRectNow() }).catch(() => {})
+  }
+  const switchPanelTab = (label: string) => {
+    window.api?.browserPanelSwitch?.({ label, ...panelRectNow() }).then((res: any) => {
+      if (res?.url && res.url.startsWith('http')) setPanelUrl(res.url)
+      else if (res?.url && res.url.includes('browser-start')) setPanelUrl('')
+    }).catch(() => {})
+  }
+  const closePanelTab = (label: string) => {
+    if (panelTabs.length <= 1) { goHome(); return }
+    window.api?.browserPanelCloseTab?.({ label }).catch(() => {})
+  }
   const goHome = () => {
     setPanelUrl('')
     lastPanelUrlRef.current = ''
@@ -294,12 +342,20 @@ function App() {
             title="Drag to resize browser"
           />
           <div className="shrink-0 border-b border-hairline bg-[#0a0a0c]">
-            <div className="flex h-[38px] items-center gap-1.5 px-2.5 pt-1.5">
-              <span className="flex items-center gap-2 h-[26px] px-2.5 rounded-md bg-white/[0.08] text-[12px] text-ivory font-body shrink-0">
-                <span className="max-w-[140px] truncate">New tab</span>
-                <button onClick={() => goHome()} aria-label="Close tab" title="Close tab" className="text-ash hover:text-ivory text-[13px] leading-none">&times;</button>
-              </span>
-              <button onClick={() => goHome()} aria-label="New tab" title="New tab" className="flex h-[26px] w-[26px] items-center justify-center rounded-md text-ash hover:bg-white/[0.08] hover:text-ivory shrink-0">
+            <div className="flex h-[38px] items-center gap-1.5 px-2.5 pt-1.5 overflow-x-auto">
+              {panelTabs.map((t) => {
+                const active = t.label === activePanelTab
+                return (
+                  <span key={t.label} onClick={() => switchPanelTab(t.label)} title={tabTitle(t.url)} className={'flex items-center gap-2 h-[26px] px-2.5 rounded-md text-[12px] font-body shrink-0 cursor-pointer ' + (active ? 'bg-white/[0.08] text-ivory' : 'text-ash hover:bg-white/[0.05] hover:text-ivory')}>
+                    <span className="max-w-[140px] truncate">{tabTitle(t.url)}</span>
+                    <button onClick={(e) => { e.stopPropagation(); closePanelTab(t.label) }} aria-label="Close tab" title="Close tab" className="text-ash hover:text-ivory text-[13px] leading-none">&times;</button>
+                  </span>
+                )
+              })}
+              {panelTabs.length === 0 && (
+                <span className="flex items-center gap-2 h-[26px] px-2.5 rounded-md bg-white/[0.08] text-[12px] text-ivory font-body shrink-0"><span>New tab</span></span>
+              )}
+              <button onClick={() => newPanelTab()} aria-label="New tab" title="New tab" className="flex h-[26px] w-[26px] items-center justify-center rounded-md text-ash hover:bg-white/[0.08] hover:text-ivory shrink-0">
                 <span className="material-symbols-outlined text-[16px]" aria-hidden="true">add</span>
               </button>
               <div className="flex-1" />

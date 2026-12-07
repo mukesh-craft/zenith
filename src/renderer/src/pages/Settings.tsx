@@ -44,12 +44,18 @@ export default function Settings() {
   const [modelQueryText, setModelQueryText] = useState('')
   const [showModelList, setShowModelList] = useState(false)
   const [localOnly, setLocalOnly] = useState(false)
+  const [browserAdBlock, setBrowserAdBlock] = useState(true)
 
   const refreshBrokerStatus = async () => {
     try { setBrokerStatus(await window.api.brokerStatus()) } catch {}
   }
   useEffect(() => { refreshBrokerStatus() }, [])
   useEffect(() => { window.api?.getSetting?.('localOnlyMode').then((v: any) => setLocalOnly(v === 'true' || v === '1')).catch(() => {}) }, [])
+  useEffect(() => { window.api?.getSetting?.('browserAdBlock').then((v: any) => setBrowserAdBlock(v !== 'false' && v !== '0')).catch(() => {}) }, [])
+  const toggleBrowserAdBlock = async (on: boolean) => {
+    setBrowserAdBlock(on)
+    try { await window.api.setSetting('browserAdBlock', on ? 'true' : 'false') } catch {}
+  }
   const toggleLocalOnly = async (on: boolean) => {
     setLocalOnly(on)
     try {
@@ -169,6 +175,13 @@ export default function Settings() {
           <span>
             <span className="text-[13px] text-ivory font-body font-medium block">Local-Only Mode</span>
             <span className="text-[11px] text-ash font-body block">Only Ollama / LM Studio on this Mac. Cloud providers and Yahoo market data are disabled.</span>
+          </span>
+        </label>
+        <label className="flex items-center gap-2.5 mb-4 cursor-pointer select-none">
+          <input type="checkbox" checked={browserAdBlock} onChange={(e) => toggleBrowserAdBlock(e.target.checked)} className="accent-[#3CD1C6] h-4 w-4" />
+          <span>
+            <span className="text-[13px] text-ivory font-body font-medium block">Zenith Browser ad blocking</span>
+            <span className="text-[11px] text-ash font-body block">Blocks ad networks, ad slots and script popunders in the right-side browser. Applies to tabs opened after toggling.</span>
           </span>
         </label>
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2">

@@ -108,6 +108,15 @@ const api: Api = {
   browserPanelClose: () => call('browser_panel_close'),
   browserPanelState: () => call('browser_panel_state'),
   browserPanelEval: (script: string) => call('browser_panel_eval', { script }),
+  browserPanelNewTab: (payload: any) => call('browser_panel_new_tab', payload),
+  browserPanelSwitch: (payload: any) => call('browser_panel_switch', payload),
+  browserPanelCloseTab: (payload: any) => call('browser_panel_close_tab', payload),
+  onBrowserTabsChanged: (callback) => {
+    listen<any>('browser-tabs-changed', (e) => callback(e.payload)).then((u) => agentUnlisteners.push(u))
+  },
+  onBrowserHistory: (callback) => {
+    listen<any>('browser-history', (e) => callback(e.payload)).then((u) => agentUnlisteners.push(u))
+  },
   onBrowserAgentOpen: (callback) => {
     listen<any>('browser-agent-open', (e) => callback(e.payload)).then((u) => agentUnlisteners.push(u))
   },

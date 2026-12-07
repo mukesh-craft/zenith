@@ -1149,6 +1149,130 @@ pub(crate) fn last_panel_rect() -> Option<(f64, f64, f64, f64)> {
     LAST_PANEL_RECT.lock().ok().and_then(|g| *g)
 }
 
+/// Multi-tab registry: labels in strip order + the active tab. Tab 1 keeps
+/// the legacy "browser-panel" label; later tabs are "browser-panel-N".
+static PANEL_TABS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static ACTIVE_PANEL_TAB: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static PANEL_TAB_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(2);
+
+pub(crate) fn panel_tab_labels() -> Vec<String> {
+    PANEL_TABS.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+fn active_panel_label() -> String {
+    let a = ACTIVE_PANEL_TAB.lock().map(|g| g.clone()).unwrap_or_default();
+    if a.is_empty() { PANEL_LABEL.to_string() } else { a }
+}
+
+fn register_panel_tab(label: &str, make_active: bool) {
+    if let Ok(mut g) = PANEL_TABS.lock() {
+        if !g.iter().any(|l| l == label) { g.push(label.to_string()); }
+    }
+    if make_active {
+        if let Ok(mut g) = ACTIVE_PANEL_TAB.lock() { *g = label.to_string(); }
+    }
+}
+
+fn emit_tabs_changed(app: &tauri::AppHandle) {
+    use tauri::Emitter as _;
+    use tauri::Manager as _;
+    let tabs: Vec<Value> = panel_tab_labels().iter().map(|l| {
+        let url = app.get_webview(l).and_then(|w| w.url().ok()).map(|u| u.to_string()).unwrap_or_default();
+        json!({"label": l, "url": url})
+    }).collect();
+    let _ = app.emit("browser-tabs-changed", json!({"tabs": tabs, "active": active_panel_label()}));
+}
+
+/// Well-known ad-serving hosts blocked at navigation time (main frame).
+/// Document-start script handles subresource/element ads; this stops
+/// popunder/redirect navigations to ad networks.
+const AD_HOSTS: &[&str] = &[
+    "doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google.com",
+    "amazon-adsystem.com", "ads.yahoo.com", "pubmatic.com", "rubiconproject.com", "casalemedia.com",
+    "criteo.com", "taboola.com", "outbrain.com", "adnxs.com", "xandr.com", "smartadserver.com",
+    "adroll.com", "yieldmo.com", "mgid.com", "scorecardresearch.com", "adsrvr.org", "bidswitch.net",
+    "openx.net", "spotxchange.com", "adsafeprotected.com", "moatads.com", "tremorvideo.com",
+    "gumgum.com", "sharethrough.com", "triplelift.com", "33across.com", "seedtag.com",
+];
+
+pub(crate) fn is_ad_host(url: &str) -> bool {
+    let host = tauri::Url::parse(url).ok().and_then(|u| u.host_str().map(|s| s.to_lowercase())).unwrap_or_default();
+    if host.is_empty() { return false; }
+    AD_HOSTS.iter().any(|h| host == *h || host.ends_with(&format!(".{}", h)))
+}
+
+/// Document-start adblock-lite: removes known ad slots/iframes (observed
+/// continuously) and blocks script popunders while allowing genuine
+/// user-gesture popups (transient activation from real clicks).
+const ADBLOCK_JS: &str = r##"(()=>{try{
+const origOpen=window.open;
+window.open=function(u){try{if(navigator.userActivation&&navigator.userActivation.isActive){return origOpen.call(window,u);}}catch(e){}return null;};
+const SEL='ins.adsbygoogle,.ad-container,.ad-wrapper,.advertisement,[id^="google_ads_"],iframe[id^="google_ads"],div[data-ad-slot],div[data-google-query-id],.sponsored-ad,.ad-slot';
+const clean=()=>{try{document.querySelectorAll(SEL).forEach(e=>e.remove());
+document.querySelectorAll('iframe').forEach(f=>{const s=(f.src||'')+' '+(f.id||'');if(/doubleclick|googlesyndication|amazon-adsystem|pubmatic|rubiconproject|criteo|taboola|outbrain|adnxs|smartadserver|adsbygoogle/i.test(s))f.remove();});}catch(e){}};
+if(document.documentElement){clean();new MutationObserver(clean).observe(document.documentElement,{childList:true,subtree:true});}
+}catch(e){}})()"##;
+
+pub(crate) fn adblock_enabled_for(app: &tauri::AppHandle) -> bool {
+    use tauri::Manager as _;
+    let Some(state) = app.try_state::<DbState>() else { return true };
+    let Ok(conn) = state.0.lock() else { return true };
+    let key = match session_user_id(&conn) {
+        Some(u) => format!("user:{}:browserAdBlock", u),
+        None => "browserAdBlock".to_string(),
+    };
+    match db_setting(&conn, &key) {
+        Some(v) => !(v == "false" || v == "0"),
+        None => true,
+    }
+}
+
+fn panel_domain_of(url: &str) -> String {
+    tauri::Url::parse(url).ok().and_then(|u| u.host_str().map(|s| s.to_string())).map(|h| h.strip_prefix("www.").unwrap_or(&h).to_string()).unwrap_or_default()
+}
+
+/// On finished page load: read the real title and notify the renderer so
+/// Recent history updates instantly (no polling lag).
+fn spawn_history_emit(app: tauri::AppHandle, wv: tauri::Webview, url: String) {
+    std::thread::spawn(move || {
+        use tauri::Emitter as _;
+        let domain = panel_domain_of(&url);
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
+        let slot2 = slot.clone();
+        let _ = wv.eval_with_callback("document.title", move |s: String| {
+            if let Ok(mut g) = slot2.lock() { if let Some(tx) = g.take() { let _ = tx.send(s); } }
+        });
+        let title = rx.recv_timeout(std::time::Duration::from_millis(1200)).ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|v| v.as_str().map(|s| s.to_string()))
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| domain.clone());
+        let _ = app.emit("browser-history", json!({"url": url, "title": title, "domain": domain}));
+    });
+}
+
+/// The one panel builder: Safari UA, adblock (when enabled), history hook.
+fn build_panel_builder(app: &tauri::AppHandle, label: &str, url: tauri::WebviewUrl) -> tauri::webview::WebviewBuilder<tauri::Wry> {
+    let adblock = adblock_enabled_for(app);
+    let app2 = app.clone();
+    let mut b = tauri::webview::WebviewBuilder::new(label, url)
+        .user_agent(PANEL_UA)
+        .on_navigation(move |u| !adblock || !is_ad_host(u.as_str()))
+        .on_page_load(move |wv, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                let u = payload.url().to_string();
+                if u.starts_with("http") {
+                    spawn_history_emit(app2.clone(), wv, u);
+                }
+            }
+        });
+    if adblock {
+        b = b.initialization_script(ADBLOCK_JS);
+    }
+    b
+}
+
 /// Screen-space origin (points) of the panel webview's top-left corner:
 /// main window content origin + panel rect. Page element rects (CSS px in
 /// the panel) add onto this to give CGEvent screen coordinates.
@@ -1162,7 +1286,11 @@ pub(crate) fn panel_screen_origin(app: &tauri::AppHandle) -> Option<(f64, f64)> 
 }
 
 pub(crate) fn panel_webview(app: &tauri::AppHandle) -> Option<tauri::Webview> {
-    app.get_webview(PANEL_LABEL)
+    use tauri::Manager as _;
+    let active = active_panel_label();
+    app.get_webview(&active)
+        .or_else(|| app.get_webview(PANEL_LABEL))
+        .or_else(|| panel_tab_labels().first().and_then(|l| app.get_webview(l)))
 }
 
 /// Branded start page shipped in frontendDist (src/renderer/public).
@@ -1203,8 +1331,11 @@ fn create_panel_webview(app: &tauri::AppHandle, target: Option<&str>) -> Result<
     };
     let host_webview = std::convert::AsRef::<tauri::Webview>::as_ref(&window);
     set_last_panel_rect(x, y, w, h);
-    let builder = tauri::webview::WebviewBuilder::new(PANEL_LABEL, url).user_agent(PANEL_UA);
-    host_webview.window().add_child(builder, tauri::LogicalPosition::new(x, y), tauri::LogicalSize::new(w, h)).map_err(|e| e.to_string())
+    let builder = build_panel_builder(app, PANEL_LABEL, url);
+    let wv = host_webview.window().add_child(builder, tauri::LogicalPosition::new(x, y), tauri::LogicalSize::new(w, h)).map_err(|e| e.to_string())?;
+    register_panel_tab(PANEL_LABEL, true);
+    emit_tabs_changed(app);
+    Ok(wv)
 }
 
 pub(crate) fn panel_navigate_to(wv: &tauri::Webview, target: &str) -> Result<(), String> {
@@ -1280,25 +1411,36 @@ fn browser_panel_open(app: tauri::AppHandle, payload: Option<Value>) -> Result<b
     };
     set_last_panel_rect(x, y, w, h);
     let host_webview = std::convert::AsRef::<tauri::Webview>::as_ref(&window);
-    let builder = tauri::webview::WebviewBuilder::new(PANEL_LABEL, url).user_agent(PANEL_UA);
+    let builder = build_panel_builder(&app, PANEL_LABEL, url);
     host_webview.window().add_child(builder, tauri::LogicalPosition::new(x, y), tauri::LogicalSize::new(w, h)).map_err(|e| e.to_string())?;
+    register_panel_tab(PANEL_LABEL, true);
+    emit_tabs_changed(&app);
     Ok(true)
 }
 
 #[tauri::command]
 fn browser_panel_set_rect(app: tauri::AppHandle, payload: Option<Value>) -> Result<bool, String> {
-    if let Some(wv) = panel_webview(&app) {
-        let (x, y, w, h) = panel_rect(&payload);
-        set_last_panel_rect(x, y, w, h);
-        let _ = wv.set_position(tauri::LogicalPosition::new(x, y));
-        let _ = wv.set_size(tauri::LogicalSize::new(w, h));
-        let _ = wv.show();
+    use tauri::Manager as _;
+    let (x, y, w, h) = panel_rect(&payload);
+    set_last_panel_rect(x, y, w, h);
+    let active = active_panel_label();
+    for label in panel_tab_labels() {
+        if let Some(wv) = app.get_webview(&label) {
+            let _ = wv.set_position(tauri::LogicalPosition::new(x, y));
+            let _ = wv.set_size(tauri::LogicalSize::new(w, h));
+            if label == active { let _ = wv.show(); } else { let _ = wv.hide(); }
+        }
     }
+    if let Some(wv) = panel_webview(&app) { let _ = wv.show(); }
     Ok(true)
 }
 
 #[tauri::command]
 fn browser_panel_hide(app: tauri::AppHandle) -> Result<bool, String> {
+    use tauri::Manager as _;
+    for label in panel_tab_labels() {
+        if let Some(wv) = app.get_webview(&label) { let _ = wv.hide(); }
+    }
     if let Some(wv) = panel_webview(&app) { let _ = wv.hide(); }
     Ok(true)
 }
@@ -1320,7 +1462,7 @@ fn browser_panel_navigate(app: tauri::AppHandle, payload: Option<Value>) -> Resu
 #[tauri::command]
 fn browser_panel_state(app: tauri::AppHandle) -> Result<Value, String> {
     match panel_webview(&app) {
-        Some(wv) => Ok(json!({"open": true, "url": wv.url().map(|u| u.to_string()).unwrap_or_default()})),
+        Some(wv) => Ok(json!({"open": true, "url": wv.url().map(|u| u.to_string()).unwrap_or_default(), "active": active_panel_label(), "tabs": panel_tab_labels().iter().map(|l| json!({"label": l})).collect::<Vec<_>>()})),
         None => Ok(json!({"open": false, "url": ""})),
     }
 }
@@ -1332,6 +1474,80 @@ fn browser_panel_eval(app: tauri::AppHandle, payload: Option<Value>) -> Result<b
         if !script.is_empty() { let _ = wv.eval(&script); }
     }
     Ok(true)
+}
+
+#[tauri::command]
+fn browser_panel_new_tab(app: tauri::AppHandle, payload: Option<Value>) -> Result<Value, String> {
+    use tauri::Manager as _;
+    let url_text = payload_str(&payload, "url").unwrap_or_default();
+    let (x, y, w, h) = panel_rect(&payload);
+    set_last_panel_rect(x, y, w, h);
+    let n = PANEL_TAB_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let label = format!("browser-panel-{}", n);
+    let window = app.get_webview_window("main").or_else(|| app.webview_windows().into_values().next()).ok_or("main window not found")?;
+    let url = if panel_is_start_target(&url_text) {
+        tauri::WebviewUrl::App("browser-start.html".into())
+    } else {
+        tauri::WebviewUrl::External(tauri::Url::parse(&panel_normalize_target(&url_text)).map_err(|e| e.to_string())?)
+    };
+    let host_webview = std::convert::AsRef::<tauri::Webview>::as_ref(&window);
+    let builder = build_panel_builder(&app, &label, url);
+    let wv = host_webview.window().add_child(builder, tauri::LogicalPosition::new(x, y), tauri::LogicalSize::new(w, h)).map_err(|e| e.to_string())?;
+    let _ = wv.show();
+    register_panel_tab(&label, true);
+    for other in panel_tab_labels() {
+        if other != label {
+            if let Some(ow) = app.get_webview(&other) { let _ = ow.hide(); }
+        }
+    }
+    emit_tabs_changed(&app);
+    Ok(json!({"label": label, "url": wv.url().map(|u| u.to_string()).unwrap_or_default()}))
+}
+
+#[tauri::command]
+fn browser_panel_switch(app: tauri::AppHandle, payload: Option<Value>) -> Result<Value, String> {
+    use tauri::Manager as _;
+    let label = payload_str(&payload, "label").unwrap_or_default();
+    if label.is_empty() || !panel_tab_labels().contains(&label) {
+        return Ok(json!({"error": "unknown tab"}));
+    }
+    {
+        if let Ok(mut g) = ACTIVE_PANEL_TAB.lock() { *g = label.clone(); }
+    }
+    let (x, y, w, h) = panel_rect(&payload);
+    if payload.as_ref().and_then(|p| p.get("x")).is_some() { set_last_panel_rect(x, y, w, h); }
+    for l in panel_tab_labels() {
+        if let Some(wv) = app.get_webview(&l) {
+            let _ = wv.set_position(tauri::LogicalPosition::new(x, y));
+            let _ = wv.set_size(tauri::LogicalSize::new(w, h));
+            if l == label { let _ = wv.show(); } else { let _ = wv.hide(); }
+        }
+    }
+    emit_tabs_changed(&app);
+    let url = panel_webview(&app).and_then(|w| w.url().ok()).map(|u| u.to_string()).unwrap_or_default();
+    Ok(json!({"label": label, "url": url}))
+}
+
+#[tauri::command]
+fn browser_panel_close_tab(app: tauri::AppHandle, payload: Option<Value>) -> Result<Value, String> {
+    use tauri::Manager as _;
+    let label = payload_str(&payload, "label").unwrap_or_default();
+    let labels = panel_tab_labels();
+    if labels.len() <= 1 {
+        if let Some(wv) = panel_webview(&app) { let _ = panel_navigate_to(&wv, "__home__"); }
+        emit_tabs_changed(&app);
+        return Ok(json!({"closed": false}));
+    }
+    let was_active = active_panel_label() == label;
+    if let Some(wv) = app.get_webview(&label) { let _ = wv.close(); }
+    if let Ok(mut g) = PANEL_TABS.lock() { g.retain(|l| l != &label); }
+    if was_active {
+        let next = panel_tab_labels().last().cloned().unwrap_or_else(|| PANEL_LABEL.to_string());
+        if let Ok(mut g) = ACTIVE_PANEL_TAB.lock() { *g = next.clone(); }
+        if let Some(wv) = app.get_webview(&next) { let _ = wv.show(); }
+    }
+    emit_tabs_changed(&app);
+    Ok(json!({"closed": true}))
 }
 
 #[tauri::command]
@@ -1429,6 +1645,9 @@ pub fn run() {
             browser_panel_close,
             browser_panel_state,
             browser_panel_eval,
+            browser_panel_new_tab,
+            browser_panel_switch,
+            browser_panel_close_tab,
             agent_confirm_response,
             settings_get_providers,
             settings_save_key,
@@ -1583,5 +1802,28 @@ mod tests_free {
         assert!(!model_is_free("openrouter", &json!({"id": "openai/gpt-5", "pricing": {"prompt": "0.000005", "completion": "0.00001"}})));
         assert!(model_is_free("ollama", &json!({"id": "qwen2.5:0.5b"})));
         assert!(!model_is_free("openai", &json!({"id": "gpt-5"})));
+    }
+}
+
+#[cfg(test)]
+mod tests_adblock {
+    use super::*;
+
+    #[test]
+    fn ad_hosts_match_exact_and_subdomains_only() {
+        assert!(is_ad_host("https://doubleclick.net/ads.js"));
+        assert!(is_ad_host("https://ad.doubleclick.net/x"));
+        assert!(is_ad_host("https://static.criteo.com/lib.js"));
+        assert!(!is_ad_host("https://www.google.com/search?q=x"));
+        assert!(!is_ad_host("https://notdoubleclick.net/x"), "suffix lookalikes must not match");
+        assert!(!is_ad_host("https://finance.yahoo.com/quote/AAPL"));
+        assert!(!is_ad_host("not a url"));
+    }
+
+    #[test]
+    fn adblock_script_blocks_popunders_but_allows_gestures() {
+        assert!(ADBLOCK_JS.contains("userActivation"), "gesture-gated popup handling");
+        assert!(ADBLOCK_JS.contains("MutationObserver"), "dynamic ad removal");
+        assert!(ADBLOCK_JS.contains("doubleclick"), "known ad iframe hosts");
     }
 }

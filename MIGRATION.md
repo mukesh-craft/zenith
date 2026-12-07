@@ -794,3 +794,26 @@ back to id heuristics (:free / free/ prefixes) for stored lists.
   re-resolved per action; cursor node is id-templated and removed
   after each action; extracts return by value only). JS paths remain
   only as non-macOS fallbacks, flagged trustedInput=false in results.
+
+## Multi-tab panel, ad blocking, instant history, parallel chats (2026-12-07)
+
+- Tabs: the panel webview is now multi-tab (browser-panel registry in
+  lib.rs, active-tab routing for navigate/state/eval/agent tools).
+  Frontend tab strip mirrors backend labels/URLs via
+  browser-tabs-changed; + creates, click switches, x closes (last tab
+  goes home instead of closing).
+- Ad blocking (Settings -> browserAdBlock, default on, applied at tab
+  creation): on_navigation denies ~30 ad networks (doubleclick, criteo,
+  taboola, ...) and a document-start script strips ad slots/iframes
+  via MutationObserver and blocks script popunders while allowing
+  genuine user-gesture popups.
+- History latency fixed at the source: an on_page_load Finished hook
+  reads the real page title and emits browser-history instantly;
+  frontend recording/polling remains as SPA backstop. Start page
+  search form removed - the address bar is the one search bar.
+- Parallel chats: frontend generates conversation ids up front
+  (backend inserts the row idempotently), Rig/chat events carry
+  conversationId, and the store routes chunks/reasoning/tool activity/
+  end into streamingByConv. Switching or starting a new chat no longer
+  interrupts another stream; sidebar shows a mint dot per streaming
+  session; stop/regenerate act on the viewed conversation only.
