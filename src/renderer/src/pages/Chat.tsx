@@ -253,7 +253,6 @@ const MessageItem = React.memo(({ msg, isLastAssistant, onRegenerate }: { msg: a
               key={i}
               href={s.url}
               onClick={(e) => { e.preventDefault(); openUrlInZenithBrowser(s.url) }}
-              target="_blank"
               rel="noopener noreferrer"
               className="inline-flex max-w-[260px] items-center gap-1.5 truncate rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 text-[11px] text-fog transition-colors hover:border-accent/40 hover:text-ivory"
             >

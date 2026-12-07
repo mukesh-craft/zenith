@@ -371,7 +371,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
               key={`${keyPrefix}-l-${keyIdx++}`}
               href={matchData[2]}
               onClick={(e) => { e.preventDefault(); openUrlInZenithBrowser(matchData[2]) }}
-              target="_blank"
+              
               rel="noopener noreferrer"
               className="text-primary hover:text-primary/80 underline underline-offset-2 transition-colors"
             >
@@ -389,7 +389,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
             key={`${keyPrefix}-u-${keyIdx++}`}
             href={matchData[1]}
             onClick={(e) => { e.preventDefault(); openUrlInZenithBrowser(matchData[1]) }}
-            target="_blank"
+            
             rel="noopener noreferrer"
             className="text-primary hover:text-primary/80 underline underline-offset-2 break-all transition-colors"
           >

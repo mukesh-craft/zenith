@@ -1002,3 +1002,13 @@ back to id heuristics (:free / free/ prefixes) for stored lists.
   previously used target=_blank (dead in WKWebView). They now dispatch
   zenith:open-browser-url; App opens the panel if needed and navigates
   the active tab, so citations read right where the agent browses.
+
+## Links open only in Zenith Browser (no external dual-open) (2026-12-07)
+
+- Chat/source links opened in BOTH the Zenith panel and the macOS
+  default browser: our click handler navigated the panel, while
+  target=_blank separately triggered WKWebView new-window handling
+  routed to the system browser. Removed target=_blank from every
+  renderer link (chat answers, source pills, StockDetail news,
+  NewsWeb sources); clicks are preventDefaulted and dispatched to
+  the panel only.

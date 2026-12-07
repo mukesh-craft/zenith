@@ -589,7 +589,7 @@ export default function StockDetail() {
                 <a
                   key={i}
                   href={item.link}
-                  target="_blank"
+                  onClick={(e) => { e.preventDefault(); if (item.link?.startsWith('http')) window.dispatchEvent(new CustomEvent('zenith:open-browser-url', { detail: { url: item.link } })) }}
                   rel="noopener noreferrer"
                   className="block p-3 rounded-[6px] hover:bg-white/[0.03] transition-colors border border-transparent hover:border-hairline"
                 >

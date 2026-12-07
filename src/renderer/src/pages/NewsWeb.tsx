@@ -488,7 +488,7 @@ export default function NewsWeb() {
 
               <a
                 href={selected.url}
-                target="_blank"
+                onClick={(e) => { e.preventDefault(); if (selected.url?.startsWith('http')) window.dispatchEvent(new CustomEvent('zenith:open-browser-url', { detail: { url: selected.url } })) }}
                 rel="noreferrer"
                 className="inline-block mt-3 text-[12px] text-brass hover:underline font-body"
               >
