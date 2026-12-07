@@ -41,6 +41,12 @@ export default function Settings() {
   const [brokerMsg, setBrokerMsg] = useState('')
   const [brokerError, setBrokerError] = useState('')
   const [skills, setSkills] = useState<any[]>([])
+  const [cronJobs, setCronJobs] = useState<any[]>([])
+  const [cronName, setCronName] = useState('')
+  const [cronSchedule, setCronSchedule] = useState('0 9 * * *')
+  const [cronPrompt, setCronPrompt] = useState('')
+  const [cronMsg, setCronMsg] = useState('')
+  const loadCron = async () => { try { const r: any = await window.api.cronList(); setCronJobs(Array.isArray(r) ? r : (r?.jobs ?? [])) } catch {} }
   const [modelQueryText, setModelQueryText] = useState('')
   const [showModelList, setShowModelList] = useState(false)
   const [localOnly, setLocalOnly] = useState(false)
@@ -67,6 +73,7 @@ export default function Settings() {
     } catch {}
   }
   useEffect(() => { window.api?.memoryListSkills?.().then((s: any) => setSkills(Array.isArray(s) ? s : [])).catch(() => {}) }, [])
+  useEffect(() => { loadCron() }, [])
   useEffect(() => { setModelQueryText(currentProvider?.models?.includes(selectedModel) ? selectedModel : '') }, [selectedProviderId])
 
   const currentProvider = customProviders.find((p) => p.id === selectedProviderId)
@@ -348,6 +355,34 @@ export default function Settings() {
           )}
         </div>
       )}
+
+      {/* Scheduled Jobs — Hermes Cron */}
+      <div className="bg-slate border border-hairline rounded-lg p-5 mb-5">
+        <h3 className="text-[14px] font-semibold text-ivory font-body mb-1">Scheduled Jobs</h3>
+        <p className="text-[12px] text-ash font-body mb-4 leading-relaxed">Hermes cron runs prompts on a schedule while Zenith is open (e.g. <span className="font-mono">0 9 * * *</span> daily 9:00, <span className="font-mono">every 2h</span>, <span className="font-mono">30m</span>). Outputs land in your chat history.</p>
+        <div className="space-y-2 mb-4">
+          {cronJobs.length === 0 && <p className="text-[12px] text-ash font-body">No scheduled jobs yet.</p>}
+          {cronJobs.map((j: any) => (
+            <div key={j.id} className="flex items-center justify-between gap-3 p-3 bg-ink rounded-[6px] border border-hairline">
+              <div className="min-w-0">
+                <p className="text-[13px] text-ivory font-body truncate">{j.name || j.id}</p>
+                <p className="text-[11px] text-ash font-body truncate">{j.schedule || j.cron || ''}{j.enabled === false || j.paused ? ' · paused' : ''}{j.next_run_at || j.nextRun ? ' · next ' + (j.next_run_at || j.nextRun) : ''}</p>
+              </div>
+              <div className="flex gap-2 shrink-0">
+                <button onClick={async () => { try { await window.api.cronRunNow(j.id); setCronMsg('Queued for the next tick…') } catch (e: any) { setCronMsg(e?.message || 'Run failed') } }} className="px-3 py-1.5 rounded-[6px] text-[12px] font-body border border-[#3CD1C6]/40 text-[#3CD1C6] hover:bg-[#3CD1C6]/10">Run now</button>
+                <button onClick={async () => { try { await window.api.cronRemove(j.id); loadCron() } catch (e: any) { setCronMsg(e?.message || 'Delete failed') } }} className="px-3 py-1.5 rounded-[6px] text-loss/80 hover:text-loss text-[12px] font-body">Delete</button>
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2 mb-2">
+          <input value={cronName} onChange={(e) => setCronName(e.target.value)} placeholder="Job name (optional)" className="bg-ink border border-hairline rounded-[6px] px-3 py-2 text-[13px] text-ivory placeholder:text-ash font-body focus:border-[#3CD1C6] focus:outline-none" />
+          <input value={cronSchedule} onChange={(e) => setCronSchedule(e.target.value)} placeholder="Schedule: 0 9 * * * · every 2h · 30m" className="bg-ink border border-hairline rounded-[6px] px-3 py-2 text-[13px] text-ivory placeholder:text-ash font-mono focus:border-[#3CD1C6] focus:outline-none" />
+        </div>
+        <textarea value={cronPrompt} onChange={(e) => setCronPrompt(e.target.value)} placeholder="Prompt for the scheduled run…" rows={2} className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2 text-[13px] text-ivory placeholder:text-ash font-body focus:border-[#3CD1C6] focus:outline-none mb-2" />
+        <button onClick={async () => { setCronMsg(''); try { await window.api.cronCreate({ name: cronName, schedule: cronSchedule, prompt: cronPrompt }); setCronPrompt(''); loadCron(); setCronMsg('Scheduled ✓') } catch (e: any) { setCronMsg(e?.message || 'Failed to schedule') } }} className="px-3 py-1.5 rounded-[6px] text-[12px] font-body border border-[#3CD1C6]/40 text-[#3CD1C6] hover:bg-[#3CD1C6]/10">Add scheduled job</button>
+        {cronMsg && <p className="text-[11px] text-ash font-body mt-2">{cronMsg}</p>}
+      </div>
 
       {/* Data Management */}
       <div className="bg-slate border border-hairline rounded-lg p-5 mb-5">

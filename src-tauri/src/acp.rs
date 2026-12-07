@@ -1527,6 +1527,108 @@ async fn browser_op<R: Runtime>(app: &AppHandle<R>, op: &str, args: Value) -> St
 // Status command
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Hermes cron (scheduled jobs in the managed home; ticked in-process by
+// the Hermes host while Zenith runs, with jobs.json as the shared store)
+// ---------------------------------------------------------------------------
+
+fn read_cron_jobs(home: &Path) -> Value {
+    let path = home.join("cron/jobs.json");
+    let Ok(raw) = std::fs::read_to_string(&path) else { return json!([]); };
+    let Ok(v) = serde_json::from_str::<Value>(&raw) else { return json!([]); };
+    match v {
+        Value::Array(a) => json!(a),
+        Value::Object(mut o) => o.remove("jobs").unwrap_or_else(|| json!([])),
+        _ => json!([]),
+    }
+}
+
+fn hermes_cli_run<R: Runtime>(app: &AppHandle<R>, args: &[&str]) -> Result<String, String> {
+    let bin = resolve_hermes_bin(app).ok_or_else(|| "hermes runtime not found".to_string())?;
+    let home = managed_hermes_home(app);
+    let mut cmd = Command::new(&bin);
+    cmd.args(args)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HERMES_HOME", &home)
+        .env("UV_HTTP_TIMEOUT", "180");
+    if let Some(hd) = std::env::var_os("HOME") { cmd.env("HOME", hd); }
+    if let Ok(v) = std::env::var("UV_CACHE_DIR") { cmd.env("UV_CACHE_DIR", v); }
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().map_err(|e| format!("spawn hermes cron: {}", e))?;
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_status)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    return Err("hermes cron timed out after 120s".into());
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(e) => return Err(format!("hermes cron wait: {}", e)),
+        }
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).trim().to_string();
+    if out.status.success() { Ok(text) } else { Err(if text.is_empty() { format!("hermes cron exited with {}", out.status) } else { text }) }
+}
+
+fn valid_cron_id(id: &str) -> bool {
+    !id.is_empty() && !id.starts_with('-') && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+#[tauri::command]
+pub(crate) async fn cron_list(app: AppHandle) -> Result<Value, String> {
+    let home = managed_hermes_home(&app);
+    Ok(read_cron_jobs(&home))
+}
+
+#[tauri::command]
+pub(crate) async fn cron_create(app: AppHandle, payload: Option<Value>) -> Result<Value, String> {
+    let name = payload.as_ref().and_then(|p| p.get("name")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let schedule = payload.as_ref().and_then(|p| p.get("schedule")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let prompt = payload.as_ref().and_then(|p| p.get("prompt")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if schedule.is_empty() || prompt.is_empty() {
+        return Err("schedule and prompt are required".into());
+    }
+    if schedule.len() > 120 || prompt.len() > 4000 || name.len() > 80 {
+        return Err("schedule/prompt/name too long".into());
+    }
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut args: Vec<String> = vec!["cron".into(), "create".into(), schedule.clone(), prompt.clone(), "--deliver".into(), "local".into()];
+        if !name.is_empty() {
+            args.push("--name".into());
+            args.push(name.clone());
+        }
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        hermes_cli_run(&app2, &refs)
+    }).await.map_err(|e| e.to_string())??;
+    Ok(read_cron_jobs(&managed_hermes_home(&app)))
+}
+
+#[tauri::command]
+pub(crate) async fn cron_remove(app: AppHandle, payload: Option<Value>) -> Result<Value, String> {
+    let id = payload.as_ref().and_then(|p| p.get("id")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if !valid_cron_id(&id) { return Err("invalid job id".into()); }
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || hermes_cli_run(&app2, &["cron", "remove", &id]))
+        .await.map_err(|e| e.to_string())??;
+    Ok(read_cron_jobs(&managed_hermes_home(&app)))
+}
+
+#[tauri::command]
+pub(crate) async fn cron_run_now(app: AppHandle, payload: Option<Value>) -> Result<Value, String> {
+    let id = payload.as_ref().and_then(|p| p.get("id")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if !valid_cron_id(&id) { return Err("invalid job id".into()); }
+    let app2 = app.clone();
+    let out = tauri::async_runtime::spawn_blocking(move || hermes_cli_run(&app2, &["cron", "run", &id]))
+        .await.map_err(|e| e.to_string())??;
+    Ok(json!({"output": out}))
+}
+
 #[tauri::command]
 pub(crate) fn acp_status(app: AppHandle) -> Value {
     let bin = resolve_hermes_bin(&app);
@@ -1586,6 +1688,26 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600, "env file must be 0600");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cron_jobs_reader_handles_shapes() {
+        let home = std::env::temp_dir().join(format!("zenith-cron-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(read_cron_jobs(&home), json!([]));
+        std::fs::create_dir_all(home.join("cron")).unwrap();
+        std::fs::write(home.join("cron/jobs.json"), "{\"jobs\": [{\"id\": \"j1\", \"name\": \"Daily\"}]}").unwrap();
+        let v = read_cron_jobs(&home);
+        assert_eq!(v.as_array().map(|a| a.len()), Some(1));
+        std::fs::write(home.join("cron/jobs.json"), "[{\"id\": \"j2\"}]").unwrap();
+        let v2 = read_cron_jobs(&home);
+        assert_eq!(v2.as_array().map(|a| a.len()), Some(1));
+        std::fs::write(home.join("cron/jobs.json"), "not json").unwrap();
+        assert_eq!(read_cron_jobs(&home), json!([]));
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(valid_cron_id("job-1_a"));
+        assert!(!valid_cron_id("-rf"));
+        assert!(!valid_cron_id(""));
     }
 
     #[test]

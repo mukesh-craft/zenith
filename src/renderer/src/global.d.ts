@@ -111,6 +111,10 @@ interface Api {
   memoryListSkills: () => Promise<any>
   memoryDeleteSkill: (id: string) => Promise<any>
   memoryClearSkills: () => Promise<any>
+  cronList: () => Promise<any>
+  cronCreate: (payload: any) => Promise<any>
+  cronRemove: (id: string) => Promise<any>
+  cronRunNow: (id: string) => Promise<any>
   harnessOptimize: () => Promise<any>
   harnessRuns: () => Promise<any>
   harnessRevert: (id: string) => Promise<any>

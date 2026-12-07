@@ -173,6 +173,10 @@ const api: Api = {
 
   // Hermes memory + Harness^2 optimization + backtest self-evolution
   memoryListSkills: () => call('memory_list_skills'),
+  cronList: () => call('cron_list'),
+  cronCreate: (payload: any) => call('cron_create', payload),
+  cronRemove: (id: string) => call('cron_remove', { id }),
+  cronRunNow: (id: string) => call('cron_run_now', { id }),
   memoryDeleteSkill: (id) => call('memory_delete_skill', { id }),
   memoryClearSkills: () => call('memory_clear_skills'),
   harnessOptimize: () => call('harness_optimize'),
