@@ -434,3 +434,19 @@ body {
   white-space: nowrap;
   font-size: clamp(13px, 2.4cqw, 18px);
 }
+
+/* Grid/flex blowout guard: items may shrink below content size instead
+   of forcing tracks wide and clipping at narrow container widths. */
+.zenith-page .grid > *, .zenith-page .flex > * { min-width: 0; }
+
+.resp-stat-value {
+  font-size: clamp(13px, 3.2cqw, 18px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container (max-width: 760px) {
+  .resp-stack-2 { grid-template-columns: minmax(0, 1fr) !important; }
+  .resp-asset-row { flex-direction: column; align-items: flex-start !important; gap: 2px; }
+}

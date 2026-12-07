@@ -444,21 +444,21 @@ export default function Portfolio() {
       <div className="resp-stats-4 mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
         <div className="bg-obsidian border border-hairline rounded-[10px] p-4">
           <p className="text-[11px] text-fog font-body uppercase tracking-wider mb-1">Total Value</p>
-          <p className="text-[15px] xl:text-[18px] whitespace-nowrap text-ivory font-display font-bold tabular-nums">{getCurrencySymbol(baseCurrency)}{fmt(totalValue)}</p>
+          <p className="text-[15px] resp-stat-value text-ivory font-display font-bold tabular-nums">{getCurrencySymbol(baseCurrency)}{fmt(totalValue)}</p>
         </div>
         <div className="bg-obsidian border border-hairline rounded-[10px] p-4">
           <p className="text-[11px] text-fog font-body uppercase tracking-wider mb-1">Total Cost</p>
-          <p className="text-[15px] xl:text-[18px] whitespace-nowrap text-ivory font-display font-bold tabular-nums">{getCurrencySymbol(baseCurrency)}{fmt(totalCost)}</p>
+          <p className="text-[15px] resp-stat-value text-ivory font-display font-bold tabular-nums">{getCurrencySymbol(baseCurrency)}{fmt(totalCost)}</p>
         </div>
         <div className="bg-obsidian border border-hairline rounded-[10px] p-4">
           <p className="text-[11px] text-fog font-body uppercase tracking-wider mb-1">Unrealized P&L</p>
-          <p className={`text-[15px] xl:text-[18px] whitespace-nowrap font-display font-bold tabular-nums ${totalPnl >= 0 ? 'text-gain' : 'text-loss'}`}>
+          <p className={`text-[15px] resp-stat-value font-display font-bold tabular-nums ${totalPnl >= 0 ? 'text-gain' : 'text-loss'}`}>
             {totalPnl >= 0 ? '+' : ''}{getCurrencySymbol(baseCurrency)}{fmt(totalPnl)}
           </p>
         </div>
         <div className="bg-obsidian border border-hairline rounded-[10px] p-4">
           <p className="text-[11px] text-fog font-body uppercase tracking-wider mb-1">Return</p>
-          <p className={`text-[15px] xl:text-[18px] whitespace-nowrap font-display font-bold tabular-nums ${totalPnl >= 0 ? 'text-gain' : 'text-loss'}`}>
+          <p className={`text-[15px] resp-stat-value font-display font-bold tabular-nums ${totalPnl >= 0 ? 'text-gain' : 'text-loss'}`}>
             {totalCost > 0 ? `${totalPnl >= 0 ? '+' : ''}${((totalPnl / totalCost) * 100).toFixed(2)}%` : '—'}
           </p>
         </div>
@@ -466,7 +466,7 @@ export default function Portfolio() {
 
       {/* Charts */}
       {holdings.length > 0 && (
-        <div className="grid grid-cols-2 gap-4 mb-5">
+        <div className="resp-stack-2 grid grid-cols-2 gap-4 mb-5">
           {/* Allocation Pie */}
           <div className="bg-obsidian border border-hairline rounded-[10px] p-5">
             <h3 className="text-[13px] text-ash font-body uppercase tracking-wider mb-3">Allocation</h3>
@@ -520,9 +520,9 @@ export default function Portfolio() {
               {Object.entries(typeBreakdown).sort((a, b) => b[1] - a[1]).map(([type, value]) => {
                 return (
                   <div key={type}>
-                    <div className="flex justify-between items-center mb-1">
+                    <div className="resp-asset-row flex justify-between items-center gap-2 mb-1">
                       <span className="text-[12px] text-ivory font-body capitalize">{type.replace('_', ' ')}</span>
-                      <span className="text-[12px] text-ash font-mono">{getCurrencySymbol(baseCurrency)}{fmt(value)} ({totalValue > 0 ? ((value / totalValue) * 100).toFixed(1) : 0}%)</span>
+                      <span className="text-[12px] text-ash font-mono min-w-0 truncate text-right">{getCurrencySymbol(baseCurrency)}{fmt(value)} ({totalValue > 0 ? ((value / totalValue) * 100).toFixed(1) : 0}%)</span>
                     </div>
                   <div className="w-full bg-slate rounded-full h-1.5">
                     <div
@@ -561,7 +561,7 @@ export default function Portfolio() {
         </div>
       ) : (
         <div className="overflow-x-auto rounded-[10px] border border-hairline bg-obsidian">
-          <table className="w-full">
+          <table className="w-full min-w-[560px]">
             <thead>
               <tr className="border-b border-hairline">
                 <th className="text-left px-4 py-3 text-[11px] text-ash font-body uppercase tracking-wider">Ticker</th>

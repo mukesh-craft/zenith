@@ -840,3 +840,17 @@ back to id heuristics (:free / free/ prefixes) for stored lists.
   the news 3D globe pauses its render loop off-screen, Portfolio
   stops its 60s quote poll while off-page, and all panel tabs share
   the default WebKit content process.
+
+## Narrow-container reflow everywhere (2026-12-07)
+
+- Root cause of overlap/clipping at every page when the browser panel
+  is extended: grid/flex items default to min-width:auto (min-content),
+  so tracks blew out past the squeezed container and text spilled or
+  clipped (Portfolio stat numbers, allocation donut, asset-type rows,
+  holdings table, Market rows).
+- Systemic guard: .zenith-page .grid>*, .flex>* { min-width: 0 } so
+  items can always shrink/truncate instead of forcing overflow, on
+  every page. Portfolio: stat values scale by container width
+  (clamp + ellipsis), charts stack to one column below 760px, asset
+  rows stack label-over-amount, holdings table scrolls inside its
+  card (min-w 560px) instead of spilling the page.
