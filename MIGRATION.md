@@ -774,3 +774,23 @@ back to id heuristics (:free / free/ prefixes) for stored lists.
   scoring with identical golden values; spec_variants are typed
   mutations (risk50/70, targetvol15/30, slipload15/20). Bundle resource
   removed; unit tests pin the Rust invariants.
+
+## Screenshot-style browser chrome + undetectable trusted-input agent (2026-12-07)
+
+- Panel header now matches the reference browser: tab strip row
+  (New tab pill + plus, agent pill at right) over an address row
+  (back/forward/reload, globe address pill, close). Start page follows
+  the same layout - search bar, finance shortcut cards (Markets /
+  Business news / Indices, replacing coding-tool cards), and a Recent
+  list with favicons fed by real panel history (recorded from panel
+  URL polling, persisted in localStorage, injected via panel eval).
+- Anti-bot posture (browser-native technique, no fingerprint spoofing):
+  panel webview sends a real Safari 18 macOS user-agent; agent actions
+  use trusted CoreGraphics OS input posted to our own pid - jittered
+  human mouse paths, clicks, chunked wheel scrolls, per-keystroke
+  unicode typing - so pages see isTrusted events from the real cursor
+  instead of JS .click()/value-setters. All injected scripts are
+  stateless (no window globals: snapshot refs are selector indexes
+  re-resolved per action; cursor node is id-templated and removed
+  after each action; extracts return by value only). JS paths remain
+  only as non-macOS fallbacks, flagged trustedInput=false in results.

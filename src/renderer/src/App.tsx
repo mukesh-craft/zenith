@@ -54,8 +54,19 @@ function App() {
   const [panelOpen, setPanelOpen] = useState(false)
   const [panelWidth, setPanelWidth] = useState(560)
   const [panelUrl, setPanelUrl] = useState('')
+  const [panelHistory, setPanelHistory] = useState<{ url: string; title: string; domain: string }[]>(() => {
+    try {
+      const raw = localStorage.getItem('zenithPanelHistory')
+      const arr = raw ? JSON.parse(raw) : []
+      return Array.isArray(arr) ? arr : []
+    } catch { return [] }
+  })
+  const panelHistoryRef = useRef(panelHistory)
+  const lastPanelUrlRef = useRef('')
+  const lastInjectRef = useRef('')
   const panelBodyRef = useRef<HTMLDivElement>(null)
 
+  useEffect(() => { panelHistoryRef.current = panelHistory }, [panelHistory])
   const [agentAction, setAgentAction] = useState('')
   const agentTimerRef = useRef<number | undefined>(undefined)
   const addressFocusedRef = useRef(false)
@@ -103,7 +114,27 @@ function App() {
     const id = window.setInterval(() => {
       ;(window as any).api?.browserPanelState?.().then((st: any) => {
         const u = typeof st?.url === 'string' ? st.url : ''
-        if (u && !u.includes('browser-start.html') && !addressFocusedRef.current) {
+        if (!u) return
+        if (u.includes('browser-start.html')) {
+          const key = JSON.stringify(panelHistoryRef.current)
+          if (key !== lastInjectRef.current) {
+            lastInjectRef.current = key
+            const script = 'try{window.__zenithSetRecent&&window.__zenithSetRecent(' + key + ')}catch(e){}'
+            ;(window as any).api?.browserPanelEval?.(script)?.catch?.(() => {})
+          }
+          return
+        }
+        if (u.startsWith('http') && u !== lastPanelUrlRef.current) {
+          lastPanelUrlRef.current = u
+          let domain = u
+          try { domain = new URL(u).hostname.replace(/^www\./, '') } catch {}
+          setPanelHistory((prev) => {
+            const next = [{ url: u, title: domain, domain }, ...prev.filter((h) => h.url !== u)].slice(0, 12)
+            try { localStorage.setItem('zenithPanelHistory', JSON.stringify(next)) } catch {}
+            return next
+          })
+        }
+        if (!addressFocusedRef.current) {
           setPanelUrl((prev: string) => (prev === u ? prev : u))
         }
       }).catch(() => {})
@@ -152,6 +183,12 @@ function App() {
     }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
+  }
+
+  const goHome = () => {
+    setPanelUrl('')
+    lastPanelUrlRef.current = ''
+    window.api?.browserPanelNavigate?.('__home__').catch(() => {})
   }
 
   const navigatePanel = () => {
@@ -256,32 +293,41 @@ function App() {
             onPointerDown={onPanelDragStart}
             title="Drag to resize browser"
           />
-          <div className="mac-toolbar flex h-[52px] shrink-0 items-center gap-1.5 px-2.5">
-            <button onClick={() => window.api?.browserPanelNavigate?.('__back__').catch(() => {})} aria-label="Back" title="Back" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-fog hover:bg-white/[0.08] hover:text-ivory shrink-0">
+          <div className="shrink-0 border-b border-hairline bg-[#0a0a0c]">
+            <div className="flex h-[38px] items-center gap-1.5 px-2.5 pt-1.5">
+              <span className="flex items-center gap-2 h-[26px] px-2.5 rounded-md bg-white/[0.08] text-[12px] text-ivory font-body shrink-0">
+                <span className="max-w-[140px] truncate">New tab</span>
+                <button onClick={() => goHome()} aria-label="Close tab" title="Close tab" className="text-ash hover:text-ivory text-[13px] leading-none">&times;</button>
+              </span>
+              <button onClick={() => goHome()} aria-label="New tab" title="New tab" className="flex h-[26px] w-[26px] items-center justify-center rounded-md text-ash hover:bg-white/[0.08] hover:text-ivory shrink-0">
+                <span className="material-symbols-outlined text-[16px]" aria-hidden="true">add</span>
+              </button>
+              <div className="flex-1" />
+              {agentAction && (
+                <span className="flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[#3CD1C6]/10 border border-[#3CD1C6]/30 text-[11px] text-[#3CD1C6] shrink-0 max-w-[170px]" title={agentAction}>
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#3CD1C6] animate-pulse shrink-0" />
+                  <span className="truncate">{agentAction}</span>
+                </span>
+              )}
+            </div>
+            <div className="flex h-[46px] items-center gap-1 px-2.5 pb-2.5">
+            <button onClick={() => window.api?.browserPanelNavigate?.('__back__').catch(() => {})} aria-label="Back" title="Back" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-ash hover:bg-white/[0.08] hover:text-ivory shrink-0">
               <span className="material-symbols-outlined text-[16px]" aria-hidden="true">arrow_back</span>
             </button>
-            <button onClick={() => window.api?.browserPanelNavigate?.('__forward__').catch(() => {})} aria-label="Forward" title="Forward" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-fog hover:bg-white/[0.08] hover:text-ivory shrink-0">
+            <button onClick={() => window.api?.browserPanelNavigate?.('__forward__').catch(() => {})} aria-label="Forward" title="Forward" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-ash hover:bg-white/[0.08] hover:text-ivory shrink-0">
               <span className="material-symbols-outlined text-[16px]" aria-hidden="true">arrow_forward</span>
             </button>
-            <button onClick={() => window.api?.browserPanelNavigate?.('__home__').catch(() => {})} aria-label="Home" title="Home" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-fog hover:bg-white/[0.08] hover:text-ivory shrink-0">
-              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">home</span>
-            </button>
-            <button onClick={() => window.api?.browserPanelNavigate?.('__reload__').catch(() => {})} aria-label="Reload" title="Reload" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-fog hover:bg-white/[0.08] hover:text-ivory shrink-0">
+            <button onClick={() => window.api?.browserPanelNavigate?.('__reload__').catch(() => {})} aria-label="Reload" title="Reload" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-ash hover:bg-white/[0.08] hover:text-ivory shrink-0">
               <span className="material-symbols-outlined text-[16px]" aria-hidden="true">refresh</span>
             </button>
-            <div className="relative flex-1 min-w-0">
-              <span className="material-symbols-outlined absolute left-2.5 top-1/2 -translate-y-1/2 text-[15px] text-ash" aria-hidden="true">search</span>
-              <input value={panelUrl} onChange={(e) => setPanelUrl(e.target.value)} onFocus={() => { addressFocusedRef.current = true }} onBlur={() => { addressFocusedRef.current = false }} onKeyDown={(e) => { if (e.key === 'Enter') navigatePanel() }} placeholder="Search or enter address" className="h-[28px] w-full rounded-full border border-hairline bg-white/[0.06] pl-8 pr-3 text-[12px] text-ivory font-body outline-none focus:border-brass/60" />
+              <div className="relative flex flex-1 min-w-0 items-center h-[32px] rounded-[8px] border border-hairline bg-white/[0.04] focus-within:border-[#3CD1C6]/60 px-2.5 gap-2 ml-1">
+                <span className="material-symbols-outlined text-[15px] text-ash shrink-0" aria-hidden="true">language</span>
+                <input value={panelUrl} onChange={(e) => setPanelUrl(e.target.value)} onFocus={() => { addressFocusedRef.current = true }} onBlur={() => { addressFocusedRef.current = false }} onKeyDown={(e) => { if (e.key === 'Enter') navigatePanel() }} placeholder="Search or enter address" className="flex-1 min-w-0 bg-transparent text-[13px] text-ivory font-body outline-none" />
+              </div>
+              <button onClick={() => setPanelOpen(false)} aria-label="Close browser panel" title="Close panel" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-ash hover:bg-white/[0.08] hover:text-ivory shrink-0">
+                <span className="material-symbols-outlined text-[16px]" aria-hidden="true">close</span>
+              </button>
             </div>
-            {agentAction && (
-              <span className="flex items-center gap-1.5 h-[28px] px-2.5 rounded-full bg-[#3CD1C6]/10 border border-[#3CD1C6]/30 text-[11px] text-[#3CD1C6] shrink-0 max-w-[132px]" title={agentAction}>
-                <span className="w-1.5 h-1.5 rounded-full bg-[#3CD1C6] animate-pulse shrink-0" />
-                <span className="truncate">{agentAction}</span>
-              </span>
-            )}
-            <button onClick={() => setPanelOpen(false)} aria-label="Close browser panel" title="Close panel" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-fog hover:bg-white/[0.08] hover:text-ivory shrink-0">
-              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">close</span>
-            </button>
           </div>
           <div ref={panelBodyRef} className="relative flex-1 min-h-0">
             <div className="absolute inset-0 flex items-center justify-center text-[12px] text-ash font-body pointer-events-none">Loading browser…</div>

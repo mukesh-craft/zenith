@@ -705,74 +705,231 @@ async fn wait_for_navigation(wv: &tauri::Webview) {
     browser_wait(500).await;
 }
 
+// ---------------------------------------------------------------------------
+// Trusted macOS input (the computer-use technique): mouse moves, clicks,
+// scrolls and keystrokes are posted to our own pid via CoreGraphics, so
+// the page receives REAL trusted events (isTrusted=true) produced by an
+// OS-level cursor following a jittered human path - indistinguishable
+// from a person using Safari. No JS dispatch, no synthetic .click(), no
+// value-setter typing on the primary path (JS remains only as a
+// non-macOS fallback).
+// ---------------------------------------------------------------------------
+#[cfg(target_os = "macos")]
+mod macos_input {
+    use std::ffi::c_void;
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGPoint { x: f64, y: f64 }
+    type CGEventRef = *mut c_void;
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventCreateMouseEvent(source: *mut c_void, mouse_type: u32, point: CGPoint, button: u32) -> CGEventRef;
+        fn CGEventCreateScrollWheelEvent(source: *mut c_void, unit: u32, wheel_count: u32, wheel1: i32, wheel2: i32, wheel3: i32) -> CGEventRef;
+        fn CGEventCreateKeyboardEvent(source: *mut c_void, keycode: u16, key_down: bool) -> CGEventRef;
+        fn CGEventKeyboardSetUnicodeString(event: CGEventRef, length: usize, chars: *const u16);
+        fn CGEventSetLocation(event: CGEventRef, point: CGPoint);
+        fn CGEventPostToPid(pid: i32, event: CGEventRef);
+        fn CFRelease(cf: *mut c_void);
+    }
+    const EV_DOWN: u32 = 1;
+    const EV_UP: u32 = 2;
+    const EV_MOVED: u32 = 5;
+    fn post(event: CGEventRef) {
+        if !event.is_null() {
+            unsafe { CGEventPostToPid(std::process::id() as i32, event); CFRelease(event); }
+        }
+    }
+    fn rand_below(max: u64) -> u64 {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0x9E3779B9);
+        let mut x = n ^ (n << 13); x ^= x >> 7; x ^= x << 17; x % max.max(1)
+    }
+    pub(super) fn mouse_moved(x: f64, y: f64) {
+        post(unsafe { CGEventCreateMouseEvent(std::ptr::null_mut(), EV_MOVED, CGPoint { x, y }, 0) });
+    }
+    pub(super) fn mouse_click(x: f64, y: f64) {
+        post(unsafe { CGEventCreateMouseEvent(std::ptr::null_mut(), EV_DOWN, CGPoint { x, y }, 0) });
+        std::thread::sleep(std::time::Duration::from_millis(55 + rand_below(70)));
+        post(unsafe { CGEventCreateMouseEvent(std::ptr::null_mut(), EV_UP, CGPoint { x, y }, 0) });
+    }
+    pub(super) fn scroll_at(x: f64, y: f64, dy: i32) {
+        // unit 0 = pixels, wheelCount 1
+        let ev = unsafe { CGEventCreateScrollWheelEvent(std::ptr::null_mut(), 0, 1, dy, 0, 0) };
+        if !ev.is_null() { unsafe { CGEventSetLocation(ev, CGPoint { x, y }); } post(ev); }
+    }
+    pub(super) fn type_text(text: &str) {
+        for ch in text.chars() {
+            let mut buf = [0u16; 2];
+            let units: &[u16] = ch.encode_utf16(&mut buf);
+            let n = units.len();
+            let ptr = units.as_ptr();
+            for down in [true, false] {
+                let ev = unsafe { CGEventCreateKeyboardEvent(std::ptr::null_mut(), 0, down) };
+                if !ev.is_null() { unsafe { CGEventKeyboardSetUnicodeString(ev, n, ptr); } post(ev); }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(28 + rand_below(85)));
+        }
+    }
+    pub(super) fn key_enter() {
+        for down in [true, false] {
+            post(unsafe { CGEventCreateKeyboardEvent(std::ptr::null_mut(), 36, down) });
+            std::thread::sleep(std::time::Duration::from_millis(45));
+        }
+    }
+}
+
+fn rand_unit() -> f64 {
+    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0x2545F491);
+    let mut x = n ^ (n << 13); x ^= x >> 7; x ^= x << 17;
+    (x % 10000) as f64 / 10000.0
+}
+
+async fn jitter_wait_ms(min: u64, max: u64) {
+    let span = max.saturating_sub(min);
+    let ms = min + ((rand_unit() * span as f64) as u64);
+    browser_wait(ms).await;
+}
+
+/// Eased, jittered cursor path from `from` to `to` (points, screen coords).
+fn human_path(from: (f64, f64), to: (f64, f64)) -> Vec<(f64, f64)> {
+    let dist = ((to.0 - from.0).powi(2) + (to.1 - from.1).powi(2)).sqrt();
+    let steps = (dist / 16.0).clamp(8.0, 26.0) as usize;
+    let (nx, ny) = (-(to.1 - from.1), to.0 - from.0);
+    let nl = (nx * nx + ny * ny).sqrt().max(1.0);
+    (0..=steps).map(|i| {
+        let t = i as f64 / steps as f64;
+        let e = t * t * (3.0 - 2.0 * t);
+        let j = (rand_unit() - 0.5) * 5.0 * (1.0 - t) * t * 4.0;
+        (from.0 + (to.0 - from.0) * e + nx / nl * j, from.1 + (to.1 - from.1) * e + ny / nl * j)
+    }).collect()
+}
+
+static LAST_MOUSE: std::sync::Mutex<(f64, f64)> = std::sync::Mutex::new((0.0, 0.0));
+
+/// Move the REAL OS cursor along a human path to a page point. Returns
+/// the screen coords when trusted input was delivered (macOS), else None.
+async fn human_move_to(app: &AppHandle, page_x: f64, page_y: f64) -> Option<(f64, f64)> {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some((ox, oy)) = crate::panel_screen_origin(app) {
+            let to = (ox + page_x, oy + page_y);
+            let from = {
+                let mut g = LAST_MOUSE.lock().unwrap_or_else(|e| e.into_inner());
+                let cur = *g;
+                if cur == (0.0, 0.0) { *g = (to.0 - 140.0, to.1 - 36.0); *g } else { cur }
+            };
+            for (x, y) in human_path(from, to) {
+                macos_input::mouse_moved(x, y);
+                browser_wait(14).await;
+            }
+            if let Ok(mut g) = LAST_MOUSE.lock() { *g = to; }
+            return Some(to);
+        }
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+fn new_cursor_id() -> String {
+    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
+    format!("zenith-cursor-{}", n % 100_000_000)
+}
+
+async fn cursor_show(wv: &tauri::Webview, id: &str, x: f64, y: f64) {
+    let _ = wv.eval(BROWSER_CURSOR_JS.replace("__CID__", id));
+    let mv = "(()=>{const c=document.getElementById('__CID__');if(c){c.style.opacity='1';c.style.transform='translate(__X__px,__Y__px)';}return 'ok';})()"
+        .replace("__CID__", id).replace("__X__", &format!("{}", x as i64)).replace("__Y__", &format!("{}", y as i64));
+    let _ = wv.eval(mv);
+}
+
+async fn cursor_remove(wv: &tauri::Webview, id: &str) {
+    let _ = wv.eval(format!("(()=>{{const c=document.getElementById('{}');if(c)c.remove();return 'ok';}})()", id));
+}
+
 // DOM extraction: readable text + links from the LIVE panel page.
+// Self-contained: leaves nothing on window (no persistent globals).
 const BROWSER_EXTRACT_JS: &str = r#"(()=>{try{
 const clean=s=>(s||'').replace(/\s+/g,' ').trim();
 const root=document.querySelector('main,article')||document.body;
 let text=clean(root?root.innerText:'');
 if(text.length<300&&document.body)text=clean(document.body.innerText);
 const links=[...document.querySelectorAll('a[href]')].slice(0,40).map(a=>({text:clean(a.innerText||a.textContent).slice(0,80),href:a.href})).filter(l=>l.text&&l.href.indexOf('http')===0);
-window.__zenithOut={url:location.href,title:document.title,text:text.slice(0,12000),links:links};
-}catch(e){window.__zenithOut={url:location.href,title:document.title,text:'',links:[],error:String(e)};}
-return JSON.stringify(window.__zenithOut);})()"#;
+const out={url:location.href,title:document.title,text:text.slice(0,12000),links:links};
+return JSON.stringify(out);
+}catch(e){return JSON.stringify({url:location.href,title:document.title,text:'',links:[],error:String(e)});}})()"#;
 
 // Visible agent cursor injected into the page (mint arrow + label).
-const BROWSER_CURSOR_JS: &str = r##"(()=>{if(document.getElementById('zenith-agent-cursor'))return 'ok';
-const c=document.createElement('div');c.id='zenith-agent-cursor';
+// Stateless: found/removed by id per action; no window globals.
+const BROWSER_CURSOR_JS: &str = r##"(()=>{if(document.getElementById('__CID__'))return 'ok';
+const c=document.createElement('div');c.id='__CID__';
 const svg='<svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M4 2 L20 12 L12 13.5 L15.5 21 L12.5 22.5 L9 14.5 L4 19 Z" fill="#3CD1C6" stroke="#0a0a0c" stroke-width="1.6"/></svg>';
 const tag=document.createElement('span');tag.textContent='Zenith';tag.style.cssText='margin-left:2px;background:#3CD1C6;color:#06231f;font:600 10px -apple-system,sans-serif;padding:1px 6px;border-radius:999px;vertical-align:top';
 c.appendChild(tag);c.insertAdjacentHTML('afterbegin',svg);
 c.style.cssText='position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;opacity:0;transform:translate(12px,12px);transition:transform .55s cubic-bezier(.22,1,.36,1),opacity .25s ease;filter:drop-shadow(0 3px 10px rgba(0,0,0,.55))';
 document.documentElement.appendChild(c);
-window.__zenithCursor={move:function(x,y){c.style.opacity='1';c.style.transform='translate('+Math.round(x)+'px,'+Math.round(y)+'px)';},hide:function(){c.style.opacity='0';}};
 return 'ok';})()"##;
 
-// Snapshot: visible interactive elements with stable refs for this page.
+// Snapshot: visible interactive elements with refs (index in the fixed
+// selector list - re-resolvable statelessly at action time).
 const BROWSER_SNAPSHOT_JS: &str = r#"(()=>{const clean=s=>(s||'').replace(/\s+/g,' ').trim();
 const els=[...document.querySelectorAll('a[href],button,input,textarea,select,[role=button],[role=link],[role=tab]')].filter(e=>{const r=e.getBoundingClientRect();const cs=getComputedStyle(e);return r.width>1&&r.height>1&&cs.visibility!=='hidden'&&cs.display!=='none';}).slice(0,150);
-window.__zenithRefs=els;
-const out=els.map((e,i)=>{const r=e.getBoundingClientRect();return{ref:'e'+(i+1),tag:e.tagName.toLowerCase(),text:clean(e.innerText||e.value||e.getAttribute('aria-label')||e.placeholder||'').slice(0,80),href:e.href||'',type:e.getAttribute('type')||'',x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};});
+const out=els.map((e,i)=>{const r=e.getBoundingClientRect();return{ref:'e'+(i+1),idx:i,tag:e.tagName.toLowerCase(),text:clean(e.innerText||e.value||e.getAttribute('aria-label')||e.placeholder||'').slice(0,80),href:e.href||'',type:e.getAttribute('type')||'',x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};});
 return JSON.stringify({url:location.href,title:document.title,elements:out});})()"#;
 
-fn browser_find_js(text: Option<&str>, selector: Option<&str>, ref_id: Option<&str>) -> String {
-    let js_tpl = "(()=>{let el=null;const ref=__REF__;const sel=__SEL__;const txt=__TXT__;".to_string()
-        + "if(ref){const i=parseInt(String(ref).replace(/\\D/g,''),10);if(window.__zenithRefs&&window.__zenithRefs[i-1])el=window.__zenithRefs[i-1];}"
+/// Stateless finder. act: "scroll" (smooth-scroll into view), "measure"
+/// (centre coords now), "click" (JS fallback click). Leaves no globals.
+fn browser_find_js(text: Option<&str>, selector: Option<&str>, ref_idx: Option<usize>, act: &str) -> String {
+    let tpl = "(()=>{const idx=__IDX__;const txt=__TXT__;const sel=__SEL__;const act=__ACT__;".to_string()
+        + "const LIST='a[href],button,input,textarea,select,[role=button],[role=link],[role=tab]';let el=null;"
+        + "if(idx>=0){el=document.querySelectorAll(LIST)[idx]||null;}"
         + "if(!el&&sel){try{el=document.querySelector(sel);}catch(e){}}"
         + "if(!el&&txt){const t=txt.toLowerCase();const c=[...document.querySelectorAll('a,button,[role=button],[role=link],input,textarea,select')];el=c.find(e=>((e.innerText||e.value||e.getAttribute('aria-label')||e.placeholder||'')+'').toLowerCase().includes(t));}"
         + "if(!el)return JSON.stringify({found:false});"
-        + "el.scrollIntoView({behavior:'smooth',block:'center',inline:'center'});window.__zenithTarget=el;"
-        + "const r=el.getBoundingClientRect();"
-        + "return JSON.stringify({found:true,cx:r.left+r.width/2,cy:r.top+r.height/2,desc:((el.innerText||el.value||el.getAttribute('aria-label')||el.placeholder||el.tagName)+'').replace(/\\s+/g,' ').trim().slice(0,80)});})()";
-    let mut out = js_tpl.to_string();
-    out = out.replace("__REF__", &serde_json::to_string(ref_id.unwrap_or("")).unwrap_or_else(|_| "\"\"".to_string()));
-    out = out.replace("__SEL__", &serde_json::to_string(selector.unwrap_or("")).unwrap_or_else(|_| "\"\"".to_string()));
+        + "const desc=((el.innerText||el.value||el.getAttribute('aria-label')||el.placeholder||el.tagName)+'').replace(/\\s+/g,' ').trim().slice(0,80);"
+        + "if(act==='click'){el.scrollIntoView({block:'center'});el.click();return JSON.stringify({found:true,clicked:true,desc:desc});}"
+        + "el.scrollIntoView({behavior:act==='scroll'?'smooth':'auto',block:'center',inline:'center'});"
+        + "const r=el.getBoundingClientRect();return JSON.stringify({found:true,cx:r.left+r.width/2,cy:r.top+r.height/2,desc:desc});})()";
+    let mut out = tpl.to_string();
+    out = out.replace("__IDX__", &ref_idx.map(|i| i.to_string()).unwrap_or_else(|| "-1".to_string()));
     out = out.replace("__TXT__", &serde_json::to_string(text.unwrap_or("")).unwrap_or_else(|_| "\"\"".to_string()));
+    out = out.replace("__SEL__", &serde_json::to_string(selector.unwrap_or("")).unwrap_or_else(|_| "\"\"".to_string()));
+    out = out.replace("__ACT__", &serde_json::to_string(act).unwrap_or_else(|_| "\"scroll\"".to_string()));
     out
 }
 
-const BROWSER_CLICK_JS: &str = r#"(()=>{const el=window.__zenithTarget;if(!el)return JSON.stringify({ok:false});
-const prev=el.style.boxShadow;el.style.boxShadow='0 0 0 3px #3CD1C6';
-setTimeout(()=>{el.style.boxShadow=prev;},1100);
-el.click();return JSON.stringify({ok:true});})()"#;
+fn parse_ref_idx(ref_id: Option<&str>) -> Option<usize> {
+    let r = ref_id?.trim();
+    let digits: String = r.chars().skip_while(|c| !c.is_ascii_digit()).collect();
+    let n: usize = digits.parse().ok()?;
+    if n == 0 { None } else { Some(n - 1) }
+}
 
-fn browser_type_js(text: &str, submit: bool) -> String {
+/// Fallback (non-macOS only): find + set value in one stateless eval.
+fn browser_type_js(text: &str, submit: bool, label: Option<&str>, selector: Option<&str>, ref_idx: Option<usize>) -> String {
     let submit_js = if submit {
         "el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true}));el.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',bubbles:true}));const f=el.form;if(f&&f.requestSubmit)f.requestSubmit();"
     } else { "" };
-    let tpl = "(()=>{const el=window.__zenithTarget;if(!el)return JSON.stringify({ok:false,error:'target lost; run browser_snapshot again'});".to_string()
-        + "el.focus();const value=__TEXT__;"
+    let mut out = "(()=>{const idx=__IDX__;const txt=__TXT__;const sel=__SEL__;".to_string()
+        + "const LIST='a[href],button,input,textarea,select,[role=button],[role=link],[role=tab]';let el=null;"
+        + "if(idx>=0){el=document.querySelectorAll(LIST)[idx]||null;}"
+        + "if(!el&&sel){try{el=document.querySelector(sel);}catch(e){}}"
+        + "if(!el&&txt){const t=txt.toLowerCase();const c=[...document.querySelectorAll('input,textarea,select')];el=c.find(e=>((e.getAttribute('aria-label')||e.placeholder||e.name||'')+'').toLowerCase().includes(t));}"
+        + "if(!el)return JSON.stringify({ok:false,error:'field not found; run browser_snapshot again'});"
+        + "el.scrollIntoView({block:'center'});el.focus();const value=__TEXT__;"
         + "let setter=null;let p=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;"
         + "while(p){const d=Object.getOwnPropertyDescriptor(p,'value');if(d&&d.set){setter=d.set;break;}p=Object.getPrototypeOf(p);}"
         + "if(setter)setter.call(el,value);else el.value=value;"
         + "el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));"
         + submit_js
         + "return JSON.stringify({ok:true});})()";
-    tpl.replace("__TEXT__", &serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string()))
+    out = out.replace("__IDX__", &ref_idx.map(|i| i.to_string()).unwrap_or_else(|| "-1".to_string()));
+    out = out.replace("__TXT__", &serde_json::to_string(label.unwrap_or("")).unwrap_or_else(|_| "\"\"".to_string()));
+    out = out.replace("__SEL__", &serde_json::to_string(selector.unwrap_or("")).unwrap_or_else(|_| "\"\"".to_string()));
+    out = out.replace("__TEXT__", &serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string()));
+    out
 }
 
-async fn cursor_move(wv: &tauri::Webview, x: f64, y: f64) {
-    let _ = wv.eval(BROWSER_CURSOR_JS);
-    let _ = wv.eval(format!("window.__zenithCursor&&window.__zenithCursor.move({},{});", x as i64, y as i64));
+async fn cursor_move(wv: &tauri::Webview, id: &str, x: f64, y: f64) {
+    cursor_show(wv, id, x, y).await;
 }
 
 fn window_around_query(text: &str, query: Option<&str>) -> String {
@@ -808,6 +965,28 @@ async fn browser_dom_extract(wv: &tauri::Webview, sources: &Sources, query: Opti
     json!({"url": url, "title": title, "content": content_out, "links": links, "source": "browser_dom"})
 }
 
+/// Stateless aim: smooth-scroll to the target, settle, measure centre.
+/// Returns (cx, cy, desc) in page viewport coords.
+async fn browser_aim(wv: &tauri::Webview, text: Option<&str>, selector: Option<&str>, ref_idx: Option<usize>) -> Result<(f64, f64, String), Value> {
+    let wanted = selector.or(text).map(|s| s.to_string()).unwrap_or_else(|| ref_idx.map(|i| format!("e{}", i + 1)).unwrap_or_default());
+    let first = eval_json(wv, browser_find_js(text, selector, ref_idx, "scroll")).await;
+    if first.as_ref().and_then(|v| v.get("found")).and_then(|b| b.as_bool()) != Some(true) {
+        return Err(json!({"error": format!("no element matched '{}' on the current panel page; run browser_snapshot to see elements with refs", wanted)}));
+    }
+    let desc = first.unwrap().get("desc").and_then(|s| s.as_str()).unwrap_or("").to_string();
+    jitter_wait_ms(520, 860).await;
+    let m = eval_json(wv, browser_find_js(text, selector, ref_idx, "measure")).await;
+    match m.as_ref().and_then(|v| v.get("found")).and_then(|b| b.as_bool()) {
+        Some(true) => {
+            let v = m.unwrap();
+            let cx = v.get("cx").and_then(|n| n.as_f64()).unwrap_or(0.0);
+            let cy = v.get("cy").and_then(|n| n.as_f64()).unwrap_or(0.0);
+            Ok((cx, cy, desc))
+        }
+        _ => Err(json!({"error": format!("element '{}' was found but could not be located after scrolling; run browser_snapshot again", wanted)})),
+    }
+}
+
 async fn tool_browser_navigate(app: &AppHandle, url: &str, sources: &Sources) -> Value {
     let target = if url.starts_with("https://") || url.starts_with("http://") { url.to_string() } else { format!("https://{}", url) };
     if let Err(e) = guard_public_url(&target).await {
@@ -822,9 +1001,11 @@ async fn tool_browser_navigate(app: &AppHandle, url: &str, sources: &Sources) ->
         Err(e) => return json!({"error": format!("could not open the Zenith Browser panel: {}", e), "url": target}),
     };
     wait_for_navigation(&wv).await;
-    let _ = wv.eval(BROWSER_CURSOR_JS);
+    let cid = new_cursor_id();
+    cursor_show(&wv, &cid, 16.0, 16.0).await;
     crate::emit_browser_agent(app, "browser-agent-action", &panel_url_string(&wv), "Reading page");
     let page = browser_dom_extract(&wv, sources, None).await;
+    cursor_remove(&wv, &cid).await;
     json!({"action": "navigate", "url": panel_url_string(&wv), "page": page, "hint": "Next: browser_snapshot to list elements with refs, browser_click/browser_type to act, browser_read to re-read the same panel page."})
 }
 
@@ -842,7 +1023,6 @@ async fn tool_browser_snapshot(app: &AppHandle) -> Value {
         Ok(w) => w,
         Err(e) => return json!({"error": e}),
     };
-    let _ = wv.eval(BROWSER_CURSOR_JS);
     let Some(v) = eval_json(&wv, BROWSER_SNAPSHOT_JS.to_string()).await else {
         return json!({"error": "could not snapshot the panel page (it may still be loading); try browser_read again", "url": panel_url_string(&wv)});
     };
@@ -850,39 +1030,13 @@ async fn tool_browser_snapshot(app: &AppHandle) -> Value {
     if let Some(first) = elements.as_array().and_then(|a| a.first()) {
         let x = first.get("x").and_then(|n| n.as_f64()).unwrap_or(24.0);
         let y = first.get("y").and_then(|n| n.as_f64()).unwrap_or(24.0);
-        cursor_move(&wv, x, y).await;
+        let cid = new_cursor_id();
+        cursor_show(&wv, &cid, x, y).await;
+        jitter_wait_ms(500, 800).await;
+        cursor_remove(&wv, &cid).await;
     }
     crate::emit_browser_agent(app, "browser-agent-action", &panel_url_string(&wv), "Inspecting page elements");
     json!({"action": "snapshot", "url": v.get("url").cloned().unwrap_or(json!(panel_url_string(&wv))), "title": v.get("title").cloned().unwrap_or(json!("")), "elements": elements, "hint": "Act by ref, e.g. browser_click with ref e3, or browser_type with ref and text. Refs reset on navigation - snapshot again after navigating."})
-}
-
-/// Shared find -> smooth-scroll -> cursor-move sequence for click/type.
-/// Returns (desc) on success; the found element stays in
-/// window.__zenithTarget for the follow-up action script.
-async fn browser_find_and_aim(app: &AppHandle, wv: &tauri::Webview, text: Option<&str>, selector: Option<&str>, ref_id: Option<&str>) -> Result<String, Value> {
-    let found = eval_json(wv, browser_find_js(text, selector, ref_id)).await;
-    let (cx, cy, desc) = match found.as_ref().and_then(|v| v.get("found")).and_then(|b| b.as_bool()) {
-        Some(true) => {
-            let v = found.unwrap();
-            (v.get("cx").and_then(|n| n.as_f64()).unwrap_or(0.0), v.get("cy").and_then(|n| n.as_f64()).unwrap_or(0.0), v.get("desc").and_then(|s| s.as_str()).unwrap_or("").to_string())
-        }
-        _ => {
-            let wanted = ref_id.or(selector).or(text).unwrap_or("");
-            return Err(json!({"error": format!("no element matched '{}' on the current panel page; run browser_snapshot to see clickable elements with refs", wanted)}));
-        }
-    };
-    browser_wait(650).await; // smooth scroll settles; rects were pre-scroll, re-aim below
-    let _ = wv.eval(BROWSER_CURSOR_JS);
-    // Recompute the target centre after scrolling before moving the cursor.
-    let reaim = eval_json(wv, "(()=>{const el=window.__zenithTarget;if(!el)return JSON.stringify({found:false});el.scrollIntoView({block:'center',inline:'center'});const r=el.getBoundingClientRect();return JSON.stringify({found:true,cx:r.left+r.width/2,cy:r.top+r.height/2});})()".to_string()).await;
-    let (fx, fy) = match reaim.as_ref().and_then(|v| v.get("found")).and_then(|b| b.as_bool()) {
-        Some(true) => { let v = reaim.unwrap(); (v.get("cx").and_then(|n| n.as_f64()).unwrap_or(cx), v.get("cy").and_then(|n| n.as_f64()).unwrap_or(cy)) }
-        _ => (cx, cy),
-    };
-    cursor_move(wv, fx, fy).await;
-    let _ = app;
-    browser_wait(560).await; // cursor travel is visible to the user
-    Ok(desc)
 }
 
 async fn tool_browser_click(app: &AppHandle, text: Option<&str>, selector: Option<&str>, ref_id: Option<&str>, sources: &Sources) -> Value {
@@ -890,33 +1044,93 @@ async fn tool_browser_click(app: &AppHandle, text: Option<&str>, selector: Optio
         return json!({"error": "provide ref (from browser_snapshot), text (visible label), or selector (CSS) to click"});
     }
     let wv = match panel_existing(app).await { Ok(w) => w, Err(e) => return json!({"error": e}) };
-    let desc = match browser_find_and_aim(app, &wv, text, selector, ref_id).await { Ok(d) => d, Err(e) => return e };
+    let (cx, cy, desc) = match browser_aim(&wv, text, selector, parse_ref_idx(ref_id)).await { Ok(v) => v, Err(e) => return e };
     crate::emit_browser_agent(app, "browser-agent-action", &panel_url_string(&wv), &format!("Clicking {}", desc));
-    let _ = eval_json(&wv, BROWSER_CLICK_JS.to_string()).await;
-    browser_wait(1400).await;
+    let cid = new_cursor_id();
+    cursor_show(&wv, &cid, cx, cy).await;
+    let trusted = human_move_to(app, cx, cy).await;
+    let mut used_js_fallback = false;
+    match trusted {
+        Some((sx, sy)) => {
+            jitter_wait_ms(130, 300).await;
+            #[cfg(target_os = "macos")]
+            macos_input::mouse_click(sx, sy);
+        }
+        None => {
+            used_js_fallback = true;
+            let _ = eval_json(&wv, browser_find_js(text, selector, parse_ref_idx(ref_id), "click")).await;
+        }
+    }
+    jitter_wait_ms(1100, 1700).await;
+    cursor_remove(&wv, &cid).await;
     let page = browser_dom_extract(&wv, sources, None).await;
-    json!({"action": "click", "target": desc, "url": panel_url_string(&wv), "page": page})
+    json!({"action": "click", "target": desc, "url": panel_url_string(&wv), "trustedInput": !used_js_fallback, "page": page})
 }
 
 async fn tool_browser_type(app: &AppHandle, text: &str, label: Option<&str>, selector: Option<&str>, ref_id: Option<&str>, submit: bool, sources: &Sources) -> Value {
     let wv = match panel_existing(app).await { Ok(w) => w, Err(e) => return json!({"error": e}) };
-    let desc = match browser_find_and_aim(app, &wv, label, selector, ref_id).await { Ok(d) => d, Err(e) => return e };
+    let (cx, cy, desc) = match browser_aim(&wv, label, selector, parse_ref_idx(ref_id)).await { Ok(v) => v, Err(e) => return e };
     crate::emit_browser_agent(app, "browser-agent-action", &panel_url_string(&wv), &format!("Typing into {}", desc));
-    let out = eval_json(&wv, browser_type_js(text, submit)).await;
-    let ok = out.as_ref().and_then(|v| v.get("ok")).and_then(|b| b.as_bool()).unwrap_or(false);
-    browser_wait(if submit { 1300 } else { 450 }).await;
-    json!({"action": "type", "target": desc, "ok": ok, "url": panel_url_string(&wv), "page": if submit { browser_dom_extract(&wv, sources, None).await } else { json!({"skipped": "read the field with browser_read after typing"}) }})
+    let cid = new_cursor_id();
+    cursor_show(&wv, &cid, cx, cy).await;
+    let trusted = human_move_to(app, cx, cy).await;
+    let mut ok = false;
+    let mut used_js_fallback = false;
+    match trusted {
+        Some((sx, sy)) => {
+            jitter_wait_ms(120, 280).await;
+            #[cfg(target_os = "macos")]
+            {
+                macos_input::mouse_click(sx, sy);
+                jitter_wait_ms(180, 340).await;
+                let owned = text.to_string();
+                let _ = tokio::task::spawn_blocking(move || macos_input::type_text(&owned)).await;
+                if submit { jitter_wait_ms(220, 420).await; macos_input::key_enter(); }
+                ok = true;
+            }
+        }
+        None => {
+            used_js_fallback = true;
+            let out = eval_json(&wv, browser_type_js(text, submit, label, selector, parse_ref_idx(ref_id))).await;
+            ok = out.as_ref().and_then(|v| v.get("ok")).and_then(|b| b.as_bool()).unwrap_or(false);
+        }
+    }
+    jitter_wait_ms(if submit { 1200 } else { 450 }, if submit { 1800 } else { 750 }).await;
+    cursor_remove(&wv, &cid).await;
+    json!({"action": "type", "target": desc, "ok": ok, "trustedInput": !used_js_fallback, "url": panel_url_string(&wv), "page": if submit { browser_dom_extract(&wv, sources, None).await } else { json!({"skipped": "read the field with browser_read after typing"}) }})
 }
 
 async fn tool_browser_scroll(app: &AppHandle, direction: &str, amount: f64) -> Value {
     let wv = match panel_existing(app).await { Ok(w) => w, Err(e) => return json!({"error": e}) };
-    let dy = if direction.eq_ignore_ascii_case("up") { -amount } else { amount };
-    let _ = wv.eval(format!("window.scrollBy(0, {});", dy as i64));
-    let _ = wv.eval(BROWSER_CURSOR_JS);
-    let _ = wv.eval("window.__zenithCursor&&window.__zenithCursor.move(Math.round(innerWidth/2),Math.round(innerHeight/2));");
+    let down = !direction.eq_ignore_ascii_case("up");
+    let dy = if down { amount } else { -amount };
+    let cid = new_cursor_id();
+    let mut used_trusted = false;
+    #[cfg(target_os = "macos")]
+    {
+        if let Some((ox, oy)) = crate::panel_screen_origin(app) {
+            if let Some(rect) = crate::last_panel_rect() {
+                let cx = ox + rect.2 / 2.0;
+                let cy = oy + rect.3 / 2.0;
+                cursor_show(&wv, &cid, rect.2 / 2.0, rect.3 / 2.0).await;
+                let _ = human_move_to(app, rect.2 / 2.0, rect.3 / 2.0).await;
+                // Scroll in human chunks with pauses, like trackpad flicks.
+                let chunks = 3.max((amount.abs() / 220.0) as i32).min(8);
+                let per = (dy / chunks as f64) as i32;
+                for _ in 0..chunks { macos_input::scroll_at(cx, cy, per); jitter_wait_ms(120, 260).await; }
+                used_trusted = true;
+            }
+        }
+    }
+    if !used_trusted {
+        let _ = wv.eval(format!("window.scrollBy(0, {});", dy as i64));
+        cursor_show(&wv, &cid, 200.0, 200.0).await;
+        jitter_wait_ms(400, 700).await;
+    }
     crate::emit_browser_agent(app, "browser-agent-action", &panel_url_string(&wv), "Scrolling page");
-    browser_wait(650).await;
-    json!({"action": "scroll", "direction": direction, "amount": amount, "url": panel_url_string(&wv), "hint": "browser_read returns the page text at the new scroll position context."})
+    jitter_wait_ms(350, 650).await;
+    cursor_remove(&wv, &cid).await;
+    json!({"action": "scroll", "direction": direction, "amount": amount, "trustedInput": used_trusted, "url": panel_url_string(&wv), "hint": "browser_read returns the page text at the new scroll position context."})
 }
 async fn tool_stock_news(symbol: &str, sources: &Sources) -> Value {
     let items = crate::yahoo::get_stock_news(symbol).await;
@@ -1296,7 +1510,7 @@ impl Tool for BrowserClickTool {
     type Args = BrowserClickArgs;
     type Output = String;
     fn description(&self) -> String {
-        "Click an element in the Zenith Browser panel by snapshot ref (e3), visible text, or CSS selector. The visible cursor travels to the element and it pulses before the click, like computer-use agents; the resulting page is read back from the panel.".into()
+        "Click an element in the Zenith Browser panel by snapshot ref (e3), visible text, or CSS selector. The real OS cursor travels a human path to the element and a trusted system click lands there (the page sees a genuine user click); the resulting page is read back from the panel.".into()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {
@@ -1324,7 +1538,7 @@ impl Tool for BrowserTypeTool {
     type Args = BrowserTypeArgs;
     type Output = String;
     fn description(&self) -> String {
-        "Type text into a form field in the Zenith Browser panel (by snapshot ref, CSS selector, or field label), moving the visible cursor there first. Set submit=true to press Enter afterwards.".into()
+        "Type text into a form field in the Zenith Browser panel (by snapshot ref, CSS selector, or field label): the real cursor clicks the field and text is typed as genuine keystrokes with human timing. Set submit=true to press Enter afterwards.".into()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {
@@ -1353,7 +1567,7 @@ impl Tool for BrowserScrollTool {
     type Args = BrowserScrollArgs;
     type Output = String;
     fn description(&self) -> String {
-        "Scroll the Zenith Browser panel up or down by a pixel amount; the visible cursor follows to mid-page so the user can track your movement through a long page.".into()
+        "Scroll the Zenith Browser panel up or down by a pixel amount with trusted wheel events in human chunks; the cursor follows to mid-page so the user can track your movement.".into()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {
@@ -2117,14 +2331,22 @@ mod tests_browser_panel {
 
     #[test]
     fn browser_scripts_carry_cursor_and_dom_read() {
-        assert!(BROWSER_CURSOR_JS.contains("zenith-agent-cursor"), "cursor element id");
+        assert!(BROWSER_CURSOR_JS.contains("__CID__"), "cursor id is host-templated, leaving no fixed marker");
         assert!(BROWSER_CURSOR_JS.contains("#3CD1C6"), "mint cursor");
         assert!(BROWSER_EXTRACT_JS.contains("innerText"), "DOM extraction uses live page text");
-        assert!(BROWSER_SNAPSHOT_JS.contains("__zenithRefs"), "snapshot stores refs");
-        let find = browser_find_js(Some("Read more"), None, Some("e3"));
-        assert!(!find.contains("__REF__") && !find.contains("__SEL__") && !find.contains("__TXT__"), "find tokens replaced: {}", find);
-        assert!(find.contains("scrollIntoView") && find.contains("__zenithRefs"), "find scrolls and resolves refs");
-        let ty = browser_type_js("hello", true);
+        assert!(!BROWSER_SNAPSHOT_JS.contains("__zenithRefs"), "snapshot leaves no page globals");
+        assert!(!BROWSER_EXTRACT_JS.contains("__zenithOut"), "extract leaves no page globals");
+        assert!(!BROWSER_CURSOR_JS.contains("__zenithCursor"), "cursor leaves no page globals");
+        let find = browser_find_js(Some("Read more"), None, parse_ref_idx(Some("e3")), "measure");
+        assert!(!find.contains("__IDX__") && !find.contains("__SEL__") && !find.contains("__TXT__") && !find.contains("__ACT__"), "find tokens replaced: {}", find);
+        assert!(find.contains("scrollIntoView") && find.contains("querySelectorAll"), "find scrolls and resolves by index statelessly");
+        assert_eq!(parse_ref_idx(Some("e3")), Some(2));
+        assert_eq!(parse_ref_idx(Some("x")), None);
+        let ty = browser_type_js("hello", true, Some("Search"), None, None);
         assert!(ty.contains("getOwnPropertyDescriptor") && ty.contains("requestSubmit"), "type uses native setter + submit: {}", ty);
+        let path = human_path((0.0, 0.0), (300.0, 120.0));
+        assert!(path.len() >= 9, "human path has intermediate points");
+        let last = path.last().copied().unwrap();
+        assert!((last.0 - 300.0).abs() < 6.0 && (last.1 - 120.0).abs() < 6.0, "human path ends at target: {:?}", last);
     }
 }

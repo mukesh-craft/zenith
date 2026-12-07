@@ -1131,6 +1131,36 @@ async fn settings_fetch_remote_models(payload: Option<Value>) -> Result<Value, S
 
 pub(crate) const PANEL_LABEL: &str = "browser-panel";
 
+/// Real Safari user-agent for the panel webview: the browsing must look
+/// exactly like a person in Safari on this Mac (the wry default UA lacks
+/// the Version/Safari tokens and is a known bot tell).
+pub(crate) const PANEL_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15";
+
+/// Last panel rect in main-window logical coords (set by open/set-rect).
+/// Lets the agent map page element coords to screen coords for trusted
+/// OS-level input events.
+static LAST_PANEL_RECT: std::sync::Mutex<Option<(f64, f64, f64, f64)>> = std::sync::Mutex::new(None);
+
+pub(crate) fn set_last_panel_rect(x: f64, y: f64, w: f64, h: f64) {
+    if let Ok(mut g) = LAST_PANEL_RECT.lock() { *g = Some((x, y, w, h)); }
+}
+
+pub(crate) fn last_panel_rect() -> Option<(f64, f64, f64, f64)> {
+    LAST_PANEL_RECT.lock().ok().and_then(|g| *g)
+}
+
+/// Screen-space origin (points) of the panel webview's top-left corner:
+/// main window content origin + panel rect. Page element rects (CSS px in
+/// the panel) add onto this to give CGEvent screen coordinates.
+pub(crate) fn panel_screen_origin(app: &tauri::AppHandle) -> Option<(f64, f64)> {
+    use tauri::Manager as _;
+    let (rx, ry, _, _) = last_panel_rect()?;
+    let win = app.get_webview_window("main")?;
+    let pos = win.inner_position().ok()?;
+    let scale = win.scale_factor().unwrap_or(1.0);
+    Some((pos.x as f64 / scale + rx, pos.y as f64 / scale + ry))
+}
+
 pub(crate) fn panel_webview(app: &tauri::AppHandle) -> Option<tauri::Webview> {
     app.get_webview(PANEL_LABEL)
 }
@@ -1172,7 +1202,8 @@ fn create_panel_webview(app: &tauri::AppHandle, target: Option<&str>) -> Result<
         _ => tauri::WebviewUrl::App("browser-start.html".into()),
     };
     let host_webview = std::convert::AsRef::<tauri::Webview>::as_ref(&window);
-    let builder = tauri::webview::WebviewBuilder::new(PANEL_LABEL, url);
+    set_last_panel_rect(x, y, w, h);
+    let builder = tauri::webview::WebviewBuilder::new(PANEL_LABEL, url).user_agent(PANEL_UA);
     host_webview.window().add_child(builder, tauri::LogicalPosition::new(x, y), tauri::LogicalSize::new(w, h)).map_err(|e| e.to_string())
 }
 
@@ -1221,7 +1252,7 @@ fn browser_close(app: tauri::AppHandle) -> Result<bool, String> {
 
 fn panel_rect(payload: &Option<Value>) -> (f64, f64, f64, f64) {
     let get = |k: &str, d: f64| payload.as_ref().and_then(|p| p.get(k)).and_then(|v| v.as_f64()).unwrap_or(d);
-    (get("x", 640.0), get("y", 52.0), get("width", 560.0), get("height", 700.0))
+    (get("x", 640.0), get("y", 96.0), get("width", 560.0), get("height", 700.0))
 }
 
 #[tauri::command]
@@ -1229,6 +1260,7 @@ fn browser_panel_open(app: tauri::AppHandle, payload: Option<Value>) -> Result<b
     let url_text = payload_str(&payload, "url").unwrap_or_default();
     let navigate = payload.as_ref().and_then(|p| p.get("navigate")).and_then(|v| v.as_bool()).unwrap_or(false);
     let (x, y, w, h) = panel_rect(&payload);
+    set_last_panel_rect(x, y, w, h);
     if let Some(wv) = panel_webview(&app) {
         let _ = wv.set_position(tauri::LogicalPosition::new(x, y));
         let _ = wv.set_size(tauri::LogicalSize::new(w, h));
@@ -1246,8 +1278,9 @@ fn browser_panel_open(app: tauri::AppHandle, payload: Option<Value>) -> Result<b
     } else {
         tauri::WebviewUrl::External(tauri::Url::parse(&panel_normalize_target(&url_text)).map_err(|e| e.to_string())?)
     };
+    set_last_panel_rect(x, y, w, h);
     let host_webview = std::convert::AsRef::<tauri::Webview>::as_ref(&window);
-    let builder = tauri::webview::WebviewBuilder::new(PANEL_LABEL, url);
+    let builder = tauri::webview::WebviewBuilder::new(PANEL_LABEL, url).user_agent(PANEL_UA);
     host_webview.window().add_child(builder, tauri::LogicalPosition::new(x, y), tauri::LogicalSize::new(w, h)).map_err(|e| e.to_string())?;
     Ok(true)
 }
@@ -1256,6 +1289,7 @@ fn browser_panel_open(app: tauri::AppHandle, payload: Option<Value>) -> Result<b
 fn browser_panel_set_rect(app: tauri::AppHandle, payload: Option<Value>) -> Result<bool, String> {
     if let Some(wv) = panel_webview(&app) {
         let (x, y, w, h) = panel_rect(&payload);
+        set_last_panel_rect(x, y, w, h);
         let _ = wv.set_position(tauri::LogicalPosition::new(x, y));
         let _ = wv.set_size(tauri::LogicalSize::new(w, h));
         let _ = wv.show();
@@ -1289,6 +1323,15 @@ fn browser_panel_state(app: tauri::AppHandle) -> Result<Value, String> {
         Some(wv) => Ok(json!({"open": true, "url": wv.url().map(|u| u.to_string()).unwrap_or_default()})),
         None => Ok(json!({"open": false, "url": ""})),
     }
+}
+
+#[tauri::command]
+fn browser_panel_eval(app: tauri::AppHandle, payload: Option<Value>) -> Result<bool, String> {
+    let script = payload_str(&payload, "script").unwrap_or_default();
+    if let Some(wv) = panel_webview(&app) {
+        if !script.is_empty() { let _ = wv.eval(&script); }
+    }
+    Ok(true)
 }
 
 #[tauri::command]
@@ -1385,6 +1428,7 @@ pub fn run() {
             browser_panel_navigate,
             browser_panel_close,
             browser_panel_state,
+            browser_panel_eval,
             agent_confirm_response,
             settings_get_providers,
             settings_save_key,
