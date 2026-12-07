@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { useChatStore } from '@/state/useChatStore'
 import { isFreeModel, modelMatches } from '@/utils/modelSearch'
-import { RenderMessage } from '@/utils/renderMessage'
+import { RenderMessage, openUrlInZenithBrowser } from '@/utils/renderMessage'
 
 const PHASE_LABELS: Record<string, { text: string; icon: string; color: string }> = {
   init: { text: 'Initializing…', icon: 'rocket_launch', color: 'text-accent' },
@@ -252,6 +252,7 @@ const MessageItem = React.memo(({ msg, isLastAssistant, onRegenerate }: { msg: a
             <a
               key={i}
               href={s.url}
+              onClick={(e) => { e.preventDefault(); openUrlInZenithBrowser(s.url) }}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex max-w-[260px] items-center gap-1.5 truncate rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 text-[11px] text-fog transition-colors hover:border-accent/40 hover:text-ivory"

@@ -995,3 +995,10 @@ back to id heuristics (:free / free/ prefixes) for stored lists.
   Per user preference, inline code and inline/block math no longer
   render with any pill/background/border/mint styling at all - just
   mono text in the normal foreground color. Links keep their accent.
+
+## Chat links open in the Zenith Browser panel (2026-12-07)
+
+- Inline source links, bare URLs and source pills in chat answers
+  previously used target=_blank (dead in WKWebView). They now dispatch
+  zenith:open-browser-url; App opens the panel if needed and navigates
+  the active tab, so citations read right where the agent browses.

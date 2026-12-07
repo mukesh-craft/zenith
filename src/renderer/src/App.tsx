@@ -134,6 +134,25 @@ function App() {
       ;(window as any).api?.browserPanelEval?.(script)?.catch?.(() => {})
     })
   }, [])
+  // Chat links open in the Zenith Browser panel (active tab).
+  useEffect(() => {
+    const onOpenUrl = (e: any) => {
+      const url = e?.detail?.url
+      if (!url || typeof url !== 'string') return
+      setPanelUrl(url)
+      const el = panelBodyRef.current
+      if (el) {
+        const r = el.getBoundingClientRect()
+        if (r.width > 10 && r.height > 10) {
+          window.api?.browserPanelOpen?.({ url, navigate: true, x: r.x, y: r.y, width: r.width, height: r.height }).catch(() => {})
+        }
+      }
+      setPanelOpen(true)
+    }
+    window.addEventListener('zenith:open-browser-url', onOpenUrl as EventListener)
+    return () => window.removeEventListener('zenith:open-browser-url', onOpenUrl as EventListener)
+  }, [])
+
   // AI-generated conversation titles (backend, after first exchange).
   useEffect(() => {
     const api: any = (window as any).api

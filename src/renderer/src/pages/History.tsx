@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useChatStore } from '@/state/useChatStore'
 
 export default function History() {
-  const { conversations, loadConversations, deleteConversationAction, currentPage, streamingByConv } = useChatStore() as any
+  const { conversations, loadConversations, deleteConversationAction, currentPage, streamingByConv } = useChatStore()
   const [searchQuery, setSearchQuery] = useState('')
   const [isSearching, setIsSearching] = useState(false)
   const [isInputFocused, setIsInputFocused] = useState(false)

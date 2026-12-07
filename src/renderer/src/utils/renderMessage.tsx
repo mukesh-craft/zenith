@@ -1,6 +1,12 @@
 import React, { lazy, Suspense } from 'react'
 import { escapeHtml, isSafeHttpUrl } from './safeHtml'
 
+// Links open in the Zenith Browser panel (active tab), never dead target=_blank.
+export function openUrlInZenithBrowser(url: string) {
+  if (!/^https?:\/\//i.test(url)) return
+  window.dispatchEvent(new CustomEvent('zenith:open-browser-url', { detail: { url } }))
+}
+
 // Loaded on demand: chart.js only ships when an answer actually contains a chart.
 const InteractiveChart = lazy(() =>
   import('@/components/InteractiveChart').then((m) => ({ default: m.InteractiveChart }))
@@ -364,6 +370,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
             <a
               key={`${keyPrefix}-l-${keyIdx++}`}
               href={matchData[2]}
+              onClick={(e) => { e.preventDefault(); openUrlInZenithBrowser(matchData[2]) }}
               target="_blank"
               rel="noopener noreferrer"
               className="text-primary hover:text-primary/80 underline underline-offset-2 transition-colors"
@@ -381,6 +388,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
           <a
             key={`${keyPrefix}-u-${keyIdx++}`}
             href={matchData[1]}
+            onClick={(e) => { e.preventDefault(); openUrlInZenithBrowser(matchData[1]) }}
             target="_blank"
             rel="noopener noreferrer"
             className="text-primary hover:text-primary/80 underline underline-offset-2 break-all transition-colors"
