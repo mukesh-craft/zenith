@@ -1201,3 +1201,16 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   handful of one-liners. Propose failure context widened 5 -> 20
   episodes. Probes run in bounded-concurrency chunks of 5 so a full
   50-probe evaluation (100 calls) stays practical on slow endpoints.
+
+## Harness² probes: uncapped, fair-ordered, failure-transparent (2026-12-07)
+
+- Diagnosis of repeated candidate=0 verdicts: probe completions were
+  capped at 1024 tokens (propose 512) — reasoning models spend that on
+  hidden thinking and return EMPTY content; candidate also always ran
+  second into rate limits. Current side averaged 1.6/50 (most calls
+  empty), so verdicts carried no signal.
+- Probe/propose calls now use the uncapped chat ceiling (full provider
+  window). Run order alternates per probe, one backoff retry absorbs
+  transients, concurrency gentled to chunks of 3, both-empty probes are
+  excluded from averages, and results report
+  probeFailures {current, candidate, excluded} for transparency.

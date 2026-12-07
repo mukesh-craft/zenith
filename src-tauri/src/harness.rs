@@ -170,6 +170,20 @@ pub(crate) async fn harness_optimize(state: State<'_, crate::DbState>) -> Result
     harness_cycle(&state, user_id.as_deref(), &pid, &base, &key, &mdl, &cands, &agent_id, &system_prompt, &failures, &probes).await
 }
 
+/// One uncapped probe completion (system + message tail) with a single
+/// backoff retry on error/empty, so transient rate limits do not zero a
+/// probe. Returns the answer text ("" when the provider gave nothing).
+async fn probe_call(pid: &str, base: &str, key: &str, mdl: &str, cands: &[String], sys: &str, tail: &[Value]) -> String {
+    let mut messages = vec![json!({"role": "system", "content": sys})];
+    messages.extend(tail.iter().cloned());
+    match crate::llm::chat_complete_cascade_with(pid, base, key, mdl, cands, messages.clone(), 0.3, crate::llm::CHAT_MAX_TOKENS).await {
+        Ok((a, _, _)) if !a.trim().is_empty() => a,
+        _ => {
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            crate::llm::chat_complete_cascade_with(pid, base, key, mdl, cands, messages, 0.3, crate::llm::CHAT_MAX_TOKENS).await.map(|(a, _, _)| a).unwrap_or_default()
+        }
+    }
+}
 /// Core Propose -> Probe -> Compose cycle with the base model frozen.
 /// Provider params + probe prompts are injected so tests can drive the
 /// cycle against a local mock OpenAI-compatible server on a temp DB.
@@ -184,7 +198,7 @@ pub(crate) async fn harness_cycle(state: &crate::DbState, user_id: Option<&str>,
         json!({"role": "system", "content": "You optimize the system prompt of a finance AI agent. Propose exactly ONE short imperative guardrail line (max 280 characters) that would prevent the failures below. Output only that line, no preamble, no quotes, no markdown."}),
         json!({"role": "user", "content": format!("Recent failures:\n{}\n\nCurrent system prompt (truncated):\n{}", failure_text, system_prompt.chars().take(3500).collect::<String>())}),
     ];
-    let proposed_raw = crate::llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, propose_messages, 0.4, 512).await;
+    let proposed_raw = crate::llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, propose_messages, 0.4, crate::llm::CHAT_MAX_TOKENS).await;
     let candidate = match proposed_raw {
         Ok((text, _, _)) => {
             let line = text.lines().map(|l| l.trim()).find(|l| !l.is_empty()).unwrap_or("").trim_matches('"').trim_matches('\'').trim_start_matches("- ").trim();
@@ -196,15 +210,23 @@ pub(crate) async fn harness_cycle(state: &crate::DbState, user_id: Option<&str>,
 
     // ---- Probe ----
     // Each probe is a full message list (recent conversation context +
-    // the user prompt). Probes run in bounded-concurrency chunks so a
-    // 50-probe evaluation (100 model calls) finishes in reasonable time
-    // even on slow/free endpoints.
+    // the user prompt), called UNCAPPED (full provider window, like
+    // chat): a fixed small max_tokens starves reasoning models — hidden
+    // thinking eats the budget and content comes back empty. Run order
+    // alternates per probe so rate limiting cannot systematically
+    // disadvantage the side that happens to run second, and probes where
+    // BOTH sides came back empty are excluded from the averages (the
+    // provider simply gave no signal). Chunks keep concurrency gentle.
     let cand_sys_full = format!("{}\n\n{}", system_prompt, candidate);
     let mut cur_total = 0.0f64;
     let mut cand_total = 0.0f64;
-    for chunk in probes.chunks(5) {
+    let mut valid_probes = 0usize;
+    let (mut cur_empty, mut cand_empty, mut excluded) = (0usize, 0usize, 0usize);
+    let mut probe_start = 0usize;
+    for chunk in probes.chunks(3) {
         let mut futs = Vec::new();
-        for msgs in chunk {
+        for (off, msgs) in chunk.iter().enumerate() {
+            let idx = probe_start + off;
             let q = msgs.last().and_then(|m| m.get("content")).and_then(|v| v.as_str()).unwrap_or("").to_string();
             let sys_cur = system_prompt.to_string();
             let sys_cand = cand_sys_full.clone();
@@ -212,23 +234,33 @@ pub(crate) async fn harness_cycle(state: &crate::DbState, user_id: Option<&str>,
             let msgs_cand = msgs.clone();
             let (pid_s, base_s, key_s, mdl_s) = (pid.to_string(), base.to_string(), key.to_string(), mdl.to_string());
             let cands_s: Vec<String> = cands.to_vec();
+            let cand_first = idx % 2 == 1;
             futs.push(async move {
-                let with_sys = |sys: &str, tail: &[Value]| {
-                    let mut v = vec![json!({"role": "system", "content": sys})];
-                    v.extend(tail.iter().cloned());
-                    v
+                let (cur_ans, cand_ans) = if cand_first {
+                    let c = probe_call(&pid_s, &base_s, &key_s, &mdl_s, &cands_s, &sys_cand, &msgs_cand).await;
+                    let u = probe_call(&pid_s, &base_s, &key_s, &mdl_s, &cands_s, &sys_cur, &msgs_cur).await;
+                    (u, c)
+                } else {
+                    let u = probe_call(&pid_s, &base_s, &key_s, &mdl_s, &cands_s, &sys_cur, &msgs_cur).await;
+                    let c = probe_call(&pid_s, &base_s, &key_s, &mdl_s, &cands_s, &sys_cand, &msgs_cand).await;
+                    (u, c)
                 };
-                let cur_ans = crate::llm::chat_complete_cascade_with(&pid_s, &base_s, &key_s, &mdl_s, &cands_s, with_sys(&sys_cur, &msgs_cur), 0.3, 1024).await.map(|(a, _, _)| a).unwrap_or_default();
-                let cand_ans = crate::llm::chat_complete_cascade_with(&pid_s, &base_s, &key_s, &mdl_s, &cands_s, with_sys(&sys_cand, &msgs_cand), 0.3, 1024).await.map(|(a, _, _)| a).unwrap_or_default();
-                (score_probe_answer(&q, &cur_ans), score_probe_answer(&q, &cand_ans))
+                (q, cur_ans, cand_ans)
             });
         }
-        for (c, k) in futures::future::join_all(futs).await {
-            cur_total += c;
-            cand_total += k;
+        probe_start += chunk.len();
+        for (q, cur_ans, cand_ans) in futures::future::join_all(futs).await {
+            let ce = cur_ans.trim().is_empty();
+            let ke = cand_ans.trim().is_empty();
+            if ce { cur_empty += 1; }
+            if ke { cand_empty += 1; }
+            if ce && ke { excluded += 1; continue; }
+            valid_probes += 1;
+            cur_total += score_probe_answer(&q, &cur_ans);
+            cand_total += score_probe_answer(&q, &cand_ans);
         }
     }
-    let n = probes.len().max(1) as f64;
+    let n = valid_probes.max(1) as f64;
     let current_score = cur_total / n;
     let candidate_score = cand_total / n;
 
@@ -243,6 +275,7 @@ pub(crate) async fn harness_cycle(state: &crate::DbState, user_id: Option<&str>,
         "currentScore": (current_score * 10.0).round() / 10.0,
         "candidateScore": (candidate_score * 10.0).round() / 10.0,
         "probes": probes.len(),
+        "probeFailures": {"current": cur_empty, "candidate": cand_empty, "excluded": excluded},
         "composed": composed,
     }))
 
@@ -391,5 +424,40 @@ mod tests_e2e {
         assert!(revert_run(&conn, &run_id).unwrap());
         let prompt2: String = conn.query_row("SELECT system_prompt FROM agents WHERE id = 'a1'", [], |r| r.get(0)).unwrap();
         assert_eq!(prompt2, "BASE PROMPT");
+    }
+
+    #[test]
+    fn harness_cycle_reports_probe_failures_and_excludes_both_empty() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::init_db(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO agents (id, name, description, system_prompt, tools, is_default) VALUES ('a1', 'A', '', 'BASE PROMPT', '[]', 1)",
+            [],
+        ).unwrap();
+        let state = crate::DbState(std::sync::Mutex::new(conn));
+        let (port, _bodies) = crate::llm::test_support::start_mock(|_path, body| {
+            let content = if body.contains("Propose exactly ONE") {
+                "Always verify every figure with the calculate tool before answering."
+            } else if body.contains("Always verify every figure") {
+                "" // candidate-system calls always come back empty
+            } else {
+                "## Result\n\nThe future value is **232,339**.\n\n- Monthly investment: 10,000"
+            };
+            json!({"choices": [{"message": {"content": content}}]}).to_string()
+        });
+        let base = format!("http://127.0.0.1:{}/v1", port);
+        let probes = vec![
+            vec![json!({"role": "user", "content": "Compute SIP of 10000 monthly at 12%"})],
+            vec![json!({"role": "user", "content": "What is the RELIANCE P/E ratio?"})],
+        ];
+        let result = run_async(harness_cycle(
+            &state, Some("u1"), "openai", &base, "", "mock-model", &["mock-model".to_string()],
+            "a1", "BASE PROMPT", &[], &probes,
+        )).unwrap();
+        assert_eq!(result.get("composed").and_then(|v| v.as_bool()), Some(false), "result: {}", result);
+        let pf = result.get("probeFailures").expect("failure counts reported");
+        assert_eq!(pf.get("candidate").and_then(|v| v.as_u64()), Some(2), "both candidate calls empty: {}", pf);
+        assert_eq!(pf.get("current").and_then(|v| v.as_u64()), Some(0), "current calls succeeded: {}", pf);
+        assert_eq!(pf.get("excluded").and_then(|v| v.as_u64()), Some(0));
     }
 }
