@@ -53,6 +53,9 @@ function App() {
   // window events; the panel rect is synced to the native child webview.
   const [panelOpen, setPanelOpen] = useState(false)
   const [panelWidth, setPanelWidth] = useState(560)
+  // The panel may never squeeze the main area below a usable width:
+  // sidebar (232) + main (>=540) stay intact no matter how far it drags.
+  const maxPanelWidth = () => Math.max(300, Math.min(Math.floor(window.innerWidth * 0.75), window.innerWidth - 232 - 540))
   const [panelUrl, setPanelUrl] = useState('')
   const [panelHistory, setPanelHistory] = useState<{ url: string; title: string; domain: string }[]>(() => {
     try {
@@ -217,12 +220,19 @@ function App() {
     return () => window.removeEventListener('resize', onResize)
   }, [panelOpen, panelWidth])
 
+  // Keep the panel within its cap when the window itself shrinks.
+  useEffect(() => {
+    if (!panelOpen) return
+    const maxW = maxPanelWidth()
+    if (panelWidth > maxW) setPanelWidth(maxW)
+  }, [panelOpen, panelWidth])
+
   const onPanelDragStart = (e: { preventDefault: () => void; clientX: number }) => {
     e.preventDefault()
     const startX = e.clientX
     const startW = panelWidth
     const move = (ev: PointerEvent) => {
-      const maxW = Math.floor(window.innerWidth * 0.75)
+      const maxW = maxPanelWidth()
       setPanelWidth(Math.min(maxW, Math.max(320, startW + (startX - ev.clientX))))
     }
     const up = () => {

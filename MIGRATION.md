@@ -923,3 +923,11 @@ back to id heuristics (:free / free/ prefixes) for stored lists.
 - Benchmark leaderboard rows collapsed the model name out entirely
   at extreme widths (stats shrink-0 took all space); rows now stack
   (model line, stats line) below 640px container width.
+
+## Browser panel width cap (2026-12-07)
+
+- The panel drag previously allowed 75% of the window, squeezing the
+  main area to unusable widths. Panel width is now capped at
+  min(75% of window, window - 232px sidebar - 540px main minimum),
+  and clamped again on window resize/open - the main UI always keeps
+  >=540px and every page stays in its good responsive zone.
