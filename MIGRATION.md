@@ -1049,3 +1049,22 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   longer re-runs when stuck (it doubled loop time for small models).
 - Prompt discipline: batch independent calls in one turn, never
   repeat a call - change approach or answer with what you have.
+
+## Harness recovery: stream-death salvage + tool-side symbol resolution (2026-12-07)
+
+- Regression fix: forced-finish/retry completions now run only after
+  the Rig stream is dropped and under hard timeouts (45s/60s) - a
+  live stream held the provider connection and follow-up calls hung
+  forever (tools spinning, no answer).
+- Stream-error recovery: when a stream dies (decode/stall) after
+  tools already returned evidence, the forced no-tools completion
+  answers from the evidence digest instead of discarding the turn
+  with a generic provider error.
+- Market tools resolve symbol variants internally (as-is, strip
+  .NS/.BO suffix, +.NS, +.BO; first real price wins, resolvedSymbol
+  reported) so models never guess suffixes in a retry loop; prompts
+  tell them to answer from other evidence on empty/null data.
+- Researched opencode/Hermes/Cline/OpenHands/Goose harnesses via
+  GitHub source (web search quota unavailable): Hermes compressor
+  (prune-first, cheap aux summarizer, error classification +
+  fallback chains) and OpenHands stuck patterns informed this pass.

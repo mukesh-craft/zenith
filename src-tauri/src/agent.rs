@@ -122,25 +122,44 @@ fn collapse_ws(s: &str) -> String {
 // Tool implementations (shared logic; Rig Tool adapters below call these)
 // ---------------------------------------------------------------------------
 
-async fn tool_market_quote(symbol: &str) -> Value {
+/// Symbol variants tried inside market tools so the model never has to
+/// guess suffixes (TATAMOTORS vs TATAMOTORS.NS vs .BO) in a retry loop.
+fn symbol_variants(symbol: &str) -> Vec<String> {
     let aliased = resolve_index_alias(symbol);
-    let symbol = aliased.as_str();
-    match crate::yahoo::get_quote(symbol).await {
-        Some(mut q) => {
-            if q.get("previousClose").is_none() {
-                if let (Some(price), Some(change)) = (
-                    q.get("price").and_then(|v| v.as_f64()),
-                    q.get("change").and_then(|v| v.as_f64()),
-                ) {
-                    q["previousClose"] = json!(((price - change) * 100.0).round() / 100.0);
-                }
-            }
-            q
-        }
-        None => json!({"error": format!("no quote available for {}", symbol)}),
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |v: &str, out: &mut Vec<String>| {
+        if !v.is_empty() && !out.iter().any(|x| x == v) { out.push(v.to_string()); }
+    };
+    push(&aliased, &mut out);
+    let base = aliased.trim_start_matches('^');
+    if let Some(stripped) = base.strip_suffix(".NS").or_else(|| base.strip_suffix(".BO")) { push(stripped, &mut out); }
+    if !aliased.contains('.') && !aliased.starts_with('^') {
+        push(&format!("{}.NS", aliased), &mut out);
+        push(&format!("{}.BO", aliased), &mut out);
     }
+    out
 }
 
+async fn tool_market_quote(symbol: &str) -> Value {
+    let variants = symbol_variants(symbol);
+    for cand in &variants {
+        if let Some(mut q) = crate::yahoo::get_quote(cand).await {
+            if q.get("price").and_then(|v| v.as_f64()).map(|p| p > 0.0).unwrap_or(false) {
+                if q.get("previousClose").is_none() {
+                    if let (Some(price), Some(change)) = (
+                        q.get("price").and_then(|v| v.as_f64()),
+                        q.get("change").and_then(|v| v.as_f64()),
+                    ) {
+                        q["previousClose"] = json!(((price - change) * 100.0).round() / 100.0);
+                    }
+                }
+                q["resolvedSymbol"] = json!(cand);
+                return q;
+            }
+        }
+    }
+    json!({"error": format!("no quote available for {} (tried: {})", symbol, variants.join(", "))})
+}
 fn r2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
@@ -1149,7 +1168,20 @@ async fn tool_stock_news(symbol: &str, sources: &Sources) -> Value {
 }
 
 async fn tool_research_symbol(symbol: &str, sources: &Sources) -> Value {
-    let quote = crate::yahoo::get_quote(symbol).await;
+    // Resolve variants inside the tool: first symbol with a real price wins,
+    // so the model never has to guess suffixes in a retry loop.
+    let mut quote = None;
+    let mut resolved_owned = symbol.to_string();
+    for cand in symbol_variants(symbol) {
+        if let Some(q) = crate::yahoo::get_quote(&cand).await {
+            if q.get("price").and_then(|v| v.as_f64()).map(|p| p > 0.0).unwrap_or(false) {
+                quote = Some(q);
+                resolved_owned = cand;
+                break;
+            }
+        }
+    }
+    let symbol = resolved_owned.as_str();
     let detail = crate::yahoo::get_stock_detail(symbol).await;
     let points = crate::yahoo::get_chart(symbol, "1y", "1d").await;
     let closes: Vec<f64> = points.iter().filter_map(|p| p.get("close").and_then(|v| v.as_f64())).collect();
@@ -1205,8 +1237,11 @@ async fn tool_research_symbol(symbol: &str, sources: &Sources) -> Value {
     } else {
         (None, None, None)
     };
+    let has_quote = quote.is_some();
     json!({
         "symbol": symbol,
+        "resolvedSymbol": resolved_owned,
+        "dataWarning": if has_quote { Value::Null } else { json!("no quote data resolved for any symbol variant; answer from other tools and note the gap in one line") },
         "name": quote.as_ref().and_then(|q| q.get("name")).cloned().unwrap_or(json!(name_for_news)),
         "currency": quote.as_ref().and_then(|q| q.get("currency")).cloned().unwrap_or(json!("USD")),
         "quote": quote.map(|q| json!({
@@ -1852,7 +1887,10 @@ async fn forced_final_answer(provider_id: &str, model: &str, base_url: &str, api
         json!({"role": "system", "content": "You are a finance research assistant. Answer the user's question NOW, completely and directly, using only your knowledge plus the evidence below. Do not call tools. Keep the answer structured (headings/bullets) and say in one line what could not be verified from the evidence. Never mention tools, loops, failures or internal steps."}),
         json!({"role": "user", "content": format!("Question:\n{}\n\nEvidence gathered so far:\n{}", question, evidence_block)}),
     ];
-    crate::llm::chat_complete_with(provider_id, model, base_url, api_key, msgs, 0.3, 3072).await.ok().filter(|s| !s.trim().is_empty())
+    match tokio::time::timeout(std::time::Duration::from_secs(45), crate::llm::chat_complete_with(provider_id, model, base_url, api_key, msgs, 0.3, 3072)).await {
+        Ok(Ok(s)) if !s.trim().is_empty() => Some(s),
+        _ => None,
+    }
 }
 
 pub(crate) async fn run_rig_chat(
@@ -1957,6 +1995,7 @@ pub(crate) async fn run_rig_chat(
         let mut tools_since_text: usize = 0;
         let no_progress_limit: usize = if model_is_small(model_name) { 6 } else { 12 };
         let mut stuck_reason: Option<String> = None;
+        let mut completed_tools: usize = 0;
         loop {
             if run_start.elapsed().as_secs() >= wall_budget_secs {
                 stuck_reason = Some(format!("time budget ({}s) reached", wall_budget_secs));
@@ -2072,6 +2111,7 @@ pub(crate) async fn run_rig_chat(
                             stuck_reason = Some(format!("repeated tool error from {}", name));
                         }
                     }
+                    if !tool_result.is_error { completed_tools += 1; }
                     emit_activity(&app, &key, &name, &json!({}), status, duration_ms, conv_tag.as_deref());
                     emit_status(&app, "tool", &format!("{} {}", if status == "error" { "Failed" } else { "Ran" }, name), conv_tag.as_deref());
                     if stuck_reason.is_some() { break; }
@@ -2086,7 +2126,14 @@ pub(crate) async fn run_rig_chat(
                 }
             }
         }
-        if stuck_reason.is_some() {
+        // Release the provider connection BEFORE any follow-up completion:
+        // a still-live stream makes local/free endpoints serialize and the
+        // follow-up hang (tools spinning forever, no answer).
+        drop(stream);
+        let should_finish = stuck_reason.is_some()
+            || (stream_err.is_some() && completed_tools > 0)
+            || (final_text.trim().is_empty() && !activities.is_empty());
+        if should_finish {
             let collected_now = sources.lock().map(|g| g.clone()).unwrap_or_default();
             let evidence = evidence_digest(&activities, &collected_now);
             if let Some(text) = forced_final_answer(provider_id, model_name, effective_base, api_key, prompt, &evidence).await {
@@ -2133,7 +2180,7 @@ pub(crate) async fn run_rig_chat(
         // Retry once non-streaming on the same agent before giving up on
         // this candidate; emit the text as one chunk so the UI shows it.
         if final_text.trim().is_empty() {
-            if stuck_reason.is_none() { if let Ok(resp) = agent.prompt(prompt).history(&history).max_turns(turn_budget).await {
+            if stuck_reason.is_none() { if let Ok(Ok(resp)) = tokio::time::timeout(std::time::Duration::from_secs(60), agent.prompt(prompt).history(&history).max_turns(turn_budget)).await {
                 let text = resp.output().to_string();
                 if !text.trim().is_empty() {
                     emit_chat_text(&app, conv_tag.as_deref(), &text);
@@ -2508,6 +2555,9 @@ mod tests_harness_budget {
         assert!(model_is_small("claude-haiku-4-5"));
         assert!(!model_is_small("gpt-5"));
         assert!(!model_is_small("gemini-2.5-pro"));
+        assert_eq!(symbol_variants("TATAMOTORS.NS"), vec!["TATAMOTORS.NS".to_string(), "TATAMOTORS".to_string()]);
+        assert!(symbol_variants("RELIANCE").contains(&"RELIANCE.NS".to_string()));
+        assert_eq!(symbol_variants("NIFTY"), vec!["^NSEI".to_string()]);
     }
 
     #[test]
