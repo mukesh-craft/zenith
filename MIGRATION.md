@@ -1214,3 +1214,26 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   transients, concurrency gentled to chunks of 3, both-empty probes are
   excluded from averages, and results report
   probeFailures {current, candidate, excluded} for transparency.
+
+## Hermes as primary agent runtime (ACP + Rust MCP bridge) (2026-12-07)
+
+- Architecture: Tauri host spawns bundled Hermes (hermes acp, ACP over
+  stdio); Rust supervisor (acp.rs) translates ACP notifications onto
+  the existing frontend events; sessions map 1:1 to conversations
+  (conversations.hermes_session_id), SQLite stays UI source of truth.
+- Tools: config-registered Rust MCP server (zenith-mcp sidecar)
+  delegating every call to the host over an authenticated Unix socket
+  — authorization (mutating tools), 120s idempotency dedup, Local-Only
+  refusal, source capture. Browser tools execute host-side (WKWebView
+  + trusted input). Hermes defers MCP tools behind tool_search
+  (verified live end-to-end against a mock model).
+- Runtime selection: agentRuntime setting (Auto/Hermes/Rig) in
+  Settings; Rig remains fallback behind the same call shape until the
+  parity soak completes (Phase 6 decommission intentionally deferred).
+- Bundling: scripts/stage_hermes.sh stages a slim Hermes runtime
+  (371MB staged) + zenith-mcp sidecar; resolver prefers bundled, then
+  an installed hermes. Installed app is 451MB (was 37MB Rig-only):
+  the size cost of embedding the Python agent runtime.
+- Verified: ACP spike end-to-end (mock model -> tool_search -> MCP ->
+  host tool.call -> completed), cargo 55/55, bundled acp --check OK,
+  app installed and running from /Applications.

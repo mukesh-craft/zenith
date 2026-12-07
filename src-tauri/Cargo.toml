@@ -1,5 +1,6 @@
 [package]
 name = "zenith-finance"
+default-run = "zenith-finance"
 version = "0.1.0"
 description = "Zenith Finance - Tauri desktop AI agent for finance research"
 authors = ["Zenith Finance"]

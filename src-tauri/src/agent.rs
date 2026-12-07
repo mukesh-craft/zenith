@@ -31,7 +31,7 @@ pub(crate) fn new_sources() -> Sources { Arc::new(Mutex::new(Vec::new())) }
 
 type Attempts = Arc<Mutex<std::collections::HashSet<String>>>;
 
-fn new_attempts() -> Attempts {
+pub(crate) fn new_attempts() -> Attempts {
     Arc::new(Mutex::new(std::collections::HashSet::new()))
 }
 
@@ -1315,7 +1315,7 @@ pub(crate) struct QueryArgs { query: String }
 pub(crate) struct UrlArgs { url: String, query: Option<String> }
 
 #[derive(Clone)]
-pub(crate) struct MarketQuoteTool { sources: Sources }
+pub(crate) struct MarketQuoteTool { pub(crate) sources: Sources }
 impl Tool for MarketQuoteTool {
     const NAME: &'static str = "market_quote";
     type Error = AgentToolError;
@@ -1336,7 +1336,7 @@ impl Tool for MarketQuoteTool {
 }
 
 #[derive(Clone)]
-pub(crate) struct MarketChartTool { sources: Sources }
+pub(crate) struct MarketChartTool { pub(crate) sources: Sources }
 impl Tool for MarketChartTool {
     const NAME: &'static str = "market_chart";
     type Error = AgentToolError;
@@ -1388,7 +1388,7 @@ fn register_search(attempts: &Attempts, toks: &[String]) -> SearchGate {
         Err(_) => SearchGate::Allowed,
     }
 }
-pub(crate) struct WebSearchTool { sources: Sources, attempts: Attempts }
+pub(crate) struct WebSearchTool { pub(crate) sources: Sources, pub(crate) attempts: Attempts }
 impl Tool for WebSearchTool {
     const NAME: &'static str = "web_search";
     type Error = AgentToolError;
@@ -1430,7 +1430,7 @@ impl Tool for WebSearchTool {
 }
 
 #[derive(Clone)]
-pub(crate) struct FetchPageTool { sources: Sources, attempts: Attempts }
+pub(crate) struct FetchPageTool { pub(crate) sources: Sources, pub(crate) attempts: Attempts }
 impl Tool for FetchPageTool {
     const NAME: &'static str = "fetch_page";
     type Error = AgentToolError;
@@ -1479,9 +1479,9 @@ pub(crate) struct BrowserTypeArgs {
 
 #[derive(Clone)]
 pub(crate) struct BrowserNavigateTool {
-    sources: Sources,
-    app: Option<AppHandle>,
-    attempts: Attempts,
+    pub(crate) sources: Sources,
+    pub(crate) app: Option<AppHandle>,
+    pub(crate) attempts: Attempts,
 }
 impl Tool for BrowserNavigateTool {
     const NAME: &'static str = "browser_navigate";
@@ -1513,8 +1513,8 @@ impl Tool for BrowserNavigateTool {
 
 #[derive(Clone)]
 pub(crate) struct BrowserReadTool {
-    sources: Sources,
-    app: Option<AppHandle>,
+    pub(crate) sources: Sources,
+    pub(crate) app: Option<AppHandle>,
 }
 impl Tool for BrowserReadTool {
     const NAME: &'static str = "browser_read";
@@ -1537,7 +1537,7 @@ impl Tool for BrowserReadTool {
 
 #[derive(Clone)]
 pub(crate) struct BrowserSnapshotTool {
-    app: Option<AppHandle>,
+    pub(crate) app: Option<AppHandle>,
 }
 impl Tool for BrowserSnapshotTool {
     const NAME: &'static str = "browser_snapshot";
@@ -1560,8 +1560,8 @@ impl Tool for BrowserSnapshotTool {
 
 #[derive(Clone)]
 pub(crate) struct BrowserClickTool {
-    sources: Sources,
-    app: Option<AppHandle>,
+    pub(crate) sources: Sources,
+    pub(crate) app: Option<AppHandle>,
 }
 impl Tool for BrowserClickTool {
     const NAME: &'static str = "browser_click";
@@ -1588,8 +1588,8 @@ impl Tool for BrowserClickTool {
 
 #[derive(Clone)]
 pub(crate) struct BrowserTypeTool {
-    sources: Sources,
-    app: Option<AppHandle>,
+    pub(crate) sources: Sources,
+    pub(crate) app: Option<AppHandle>,
 }
 impl Tool for BrowserTypeTool {
     const NAME: &'static str = "browser_type";
@@ -1618,7 +1618,7 @@ impl Tool for BrowserTypeTool {
 
 #[derive(Clone)]
 pub(crate) struct BrowserScrollTool {
-    app: Option<AppHandle>,
+    pub(crate) app: Option<AppHandle>,
 }
 impl Tool for BrowserScrollTool {
     const NAME: &'static str = "browser_scroll";
@@ -1642,7 +1642,7 @@ impl Tool for BrowserScrollTool {
     }
 }
 #[derive(Clone)]
-pub(crate) struct ResearchSymbolTool { sources: Sources }
+pub(crate) struct ResearchSymbolTool { pub(crate) sources: Sources }
 impl Tool for ResearchSymbolTool {
     const NAME: &'static str = "research_symbol";
     type Error = AgentToolError;

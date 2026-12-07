@@ -45,6 +45,7 @@ export default function Settings() {
   const [showModelList, setShowModelList] = useState(false)
   const [localOnly, setLocalOnly] = useState(false)
   const [browserAdBlock, setBrowserAdBlock] = useState(true)
+  const [agentRuntime, setAgentRuntime] = useState('auto')
 
   const refreshBrokerStatus = async () => {
     try { setBrokerStatus(await window.api.brokerStatus()) } catch {}
@@ -52,6 +53,7 @@ export default function Settings() {
   useEffect(() => { refreshBrokerStatus() }, [])
   useEffect(() => { window.api?.getSetting?.('localOnlyMode').then((v: any) => setLocalOnly(v === 'true' || v === '1')).catch(() => {}) }, [])
   useEffect(() => { window.api?.getSetting?.('browserAdBlock').then((v: any) => setBrowserAdBlock(v !== 'false' && v !== '0')).catch(() => {}) }, [])
+  useEffect(() => { window.api?.getSetting?.('agentRuntime').then((v: any) => setAgentRuntime(typeof v === 'string' && v ? v : 'auto')).catch(() => {}) }, [])
   const toggleBrowserAdBlock = async (on: boolean) => {
     setBrowserAdBlock(on)
     try { await window.api.setSetting('browserAdBlock', on ? 'true' : 'false') } catch {}
@@ -183,6 +185,21 @@ export default function Settings() {
             <span className="text-[13px] text-ivory font-body font-medium block">Zenith Browser ad &amp; tracker blocking</span>
             <span className="text-[11px] text-ash font-body block">Blocks ad networks, analytics/trackers, ad slots and popups in the right-side browser. Applies to tabs opened after toggling.</span>
           </span>
+        </label>
+        <label className="flex items-start gap-2.5 mb-4 cursor-pointer select-none">
+          <span className="flex-1">
+            <span className="text-[13px] text-ivory font-body font-medium block">Agent Runtime</span>
+            <span className="text-[11px] text-ash font-body block">Hermes is the primary agent runtime (learning loop, recovery, skills). Rig remains as fallback. Auto uses Hermes when available.</span>
+          </span>
+          <select
+            value={agentRuntime}
+            onChange={async (e) => { setAgentRuntime(e.target.value); try { await window.api.setSetting('agentRuntime', e.target.value) } catch {} }}
+            className="text-[12px] font-body bg-ink border border-hairline rounded-[6px] px-2 py-1.5 text-ivory shrink-0"
+          >
+            <option value="auto">Auto (Hermes preferred)</option>
+            <option value="hermes">Hermes</option>
+            <option value="rig">Rig (legacy)</option>
+          </select>
         </label>
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2">
           {customProviders.map((p) => (

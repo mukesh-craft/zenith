@@ -13,6 +13,8 @@ use std::sync::Mutex;
 use tauri::Manager;
 
 pub(crate) mod agent;
+pub(crate) mod acp;
+pub mod mcp_server;
 pub(crate) mod backtest;
 pub(crate) mod harness;
 pub(crate) mod memory;
@@ -686,6 +688,15 @@ fn init_db(conn: &Connection) -> Result<(), String> {
             }
         }
     }
+    // Hermes migration: ACP session id per conversation (SQLite stays UI truth).
+    {
+        let has_col = (|| -> bool {
+            let mut stmt = match conn.prepare("SELECT COUNT(*) FROM pragma_table_info('conversations') WHERE name = 'hermes_session_id'") { Ok(s) => s, Err(_) => return false };
+            stmt.query_row([], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(false)
+        })();
+        if !has_col { let _ = conn.execute("ALTER TABLE conversations ADD COLUMN hermes_session_id TEXT", []); }
+    }
+
     Ok(())
 }
 
@@ -1807,6 +1818,11 @@ pub fn run() {
                 });
             }
             {
+                // Hermes ACP supervisor + MCP host-callback socket.
+                app.manage(crate::acp::AcpSupervisor::new());
+                crate::acp::start_host_socket(app.handle().clone());
+            }
+            {
                 // Hydrate the provider-context cache from persisted
                 // settings, then prefetch every provider's model
                 // metadata (incl. context windows) in the background so
@@ -1932,6 +1948,7 @@ pub fn run() {
             memory::memory_delete_skill,
             memory::memory_clear_skills,
             harness::harness_optimize,
+            acp::acp_status,
             harness::harness_runs,
             harness::harness_revert,
             llm::local_autodetect,

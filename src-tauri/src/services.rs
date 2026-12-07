@@ -696,7 +696,11 @@ pub(crate) async fn agent_run(app: AppHandle, state: State<'_, crate::DbState>, 
     let mut rig_reasoning = String::new();
     let mut rig_thinking_ms: i64 = 0;
     let conv_tag = ps(&payload, "conversationId");
-    let rig_result = crate::agent::run_rig_chat(app.clone(), &pid, &base, &key, &mdl, &cands, &system_prompt, Vec::new(), &command_text, allowed_tools.as_deref(), (!conv_tag.trim().is_empty()).then_some(conv_tag.clone()), effort).await;
+    let rig_result = if crate::acp::hermes_enabled(&app, &state) {
+        crate::acp::run_acp_chat(app.clone(), &state, &pid, &mdl, &base, &key, &system_prompt, &[], &command_text, (!conv_tag.trim().is_empty()).then_some(conv_tag.clone()), effort).await
+    } else {
+        crate::agent::run_rig_chat(app.clone(), &pid, &base, &key, &mdl, &cands, &system_prompt, Vec::new(), &command_text, allowed_tools.as_deref(), (!conv_tag.trim().is_empty()).then_some(conv_tag.clone()), effort).await
+    };
     let result = match rig_result {
         Ok((content, _sources, used_model, reasoning, activities, thinking_ms)) if !content.trim().is_empty() => { rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; Ok((content, pid.clone(), used_model)) }
         Err(e) if mdl.is_empty() && cands.is_empty() => Err("No model selected, and no models are loaded for this provider yet. Add your API key in Settings and pick a model.".to_string()),
@@ -1305,7 +1309,12 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
     }).collect();
     let (mut rig_reasoning, mut rig_activities, mut rig_thinking_ms): (String, Vec<Value>, i64) = (String::new(), Vec::new(), 0);
     let mut rig_streamed = false;
-    let agent_result = crate::agent::run_rig_chat(app.clone(), &pid, &base, &key, &mdl, &cands, &preamble, rig_history, &prompt_text, None, Some(conversation_id.clone()), effort).await;
+    let agent_result = if crate::acp::hermes_enabled(&app, &state) {
+        let hist_msgs: Vec<Value> = convo[..convo.len().saturating_sub(1)].to_vec();
+        crate::acp::run_acp_chat(app.clone(), &state, &pid, &mdl, &base, &key, &preamble, &hist_msgs, &prompt_text, Some(conversation_id.clone()), effort).await
+    } else {
+        crate::agent::run_rig_chat(app.clone(), &pid, &base, &key, &mdl, &cands, &preamble, rig_history, &prompt_text, None, Some(conversation_id.clone()), effort).await
+    };
     let agent_result: Result<(String, String, String), String> = match agent_result {
         Ok((content, sources, used_model, reasoning, activities, thinking_ms)) if !content.trim().is_empty() => { tool_sources = sources; rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; rig_streamed = true; Ok((content, pid.clone(), used_model)) }
         Ok(_) => Err("empty agent response".to_string()),
