@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useChatStore } from '@/state/useChatStore'
 
 export default function History() {
-  const { conversations, loadConversations, deleteConversationAction } = useChatStore()
+  const { conversations, loadConversations, deleteConversationAction, currentPage } = useChatStore() as any
   const [searchQuery, setSearchQuery] = useState('')
   const [isSearching, setIsSearching] = useState(false)
   const [isInputFocused, setIsInputFocused] = useState(false)
@@ -12,6 +12,12 @@ export default function History() {
   useEffect(() => {
     loadConversations()
   }, [])
+
+  // Keep-alive pages don't remount: refresh when returning to History
+  // so chats created since the last visit show up immediately.
+  useEffect(() => {
+    if (currentPage === 'history' && !searchQuery.trim()) loadConversations()
+  }, [currentPage])
 
   useEffect(() => {
     const onFocusSearch = () => searchInputRef.current?.focus()

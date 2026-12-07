@@ -29,11 +29,11 @@ export default function Sidebar() {
   if (!sidebarOpen) return null
 
   const rowClass = (active: boolean) =>
-    'flex h-[34px] w-full items-center gap-2.5 rounded-lg px-2 text-left text-[15px] leading-none transition-colors ' +
+    'flex h-[32px] w-full items-center gap-2.5 rounded-lg px-2 text-left text-[14px] leading-none transition-colors ' +
     (active ? 'bg-white/[0.09] text-ivory font-medium' : 'text-ivory/75 hover:bg-white/[0.05] hover:text-ivory')
 
   const iconClass = (active: boolean) =>
-    'material-symbols-outlined text-[19px] leading-none shrink-0 ' + (active ? 'text-ivory' : 'text-fog')
+    'material-symbols-outlined text-[18px] leading-none shrink-0 ' + (active ? 'text-ivory' : 'text-fog')
 
   const goHome = () => setCurrentPage('chat')
   const newSession = () => {
@@ -58,8 +58,8 @@ export default function Sidebar() {
       <div className="h-[52px] shrink-0" aria-hidden="true" />
 
       <div className="flex items-center gap-2 px-4 pb-4">
-        <img src="/logo.png" alt="Zenith Finance" className="h-7 w-7 shrink-0 aspect-square" />
-        <span className="font-display text-[17px] font-bold leading-none tracking-[-0.02em] text-ivory">Zenith Finance</span>
+        <img src="/logo.png" alt="Zenith Finance" className="h-[26px] w-[26px] shrink-0 aspect-square" />
+        <span className="font-display text-[16px] font-bold leading-none tracking-[-0.02em] text-ivory">Zenith Finance</span>
       </div>
 
       <nav className="flex-1 overflow-y-auto px-2 pb-2" aria-label="Primary">
@@ -87,7 +87,7 @@ export default function Sidebar() {
                   key={conv.id}
                   onClick={() => { loadConversation(conv.id); setCurrentPage('chat') }}
                   aria-current={active ? 'page' : undefined}
-                  className={'group flex h-[34px] w-full items-center gap-2.5 rounded-lg px-2 text-left text-[15px] leading-none transition-colors ' + (active ? 'bg-white/[0.09] text-ivory font-medium' : 'text-ivory/75 hover:bg-white/[0.05] hover:text-ivory')}
+                  className={'group flex h-[32px] w-full items-center gap-2.5 rounded-lg px-2 text-left text-[14px] leading-none transition-colors ' + (active ? 'bg-white/[0.09] text-ivory font-medium' : 'text-ivory/75 hover:bg-white/[0.05] hover:text-ivory')}
                 >
                   <span className={iconClass(active)} aria-hidden="true">edit</span>
                   {(streamingByConv as any)?.[conv.id] && <span className="w-1.5 h-1.5 rounded-full bg-[#3CD1C6] animate-pulse shrink-0" aria-label="Streaming" title="Streaming" />}

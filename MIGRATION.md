@@ -953,3 +953,14 @@ back to id heuristics (:free / free/ prefixes) for stored lists.
   search field; Cmd+N starts a new chat (clears conversation + input,
   focuses composer) from any page. Both ride the existing App keydown
   handler alongside Cmd+Shift+B browser toggle.
+
+## Sidebar middle size + History refresh (2026-12-07)
+
+- Sidebar type settled between sizes: rows 14px/32px with 18px icons,
+  title 16px with 26px logo (labels/footer stay 12px).
+- History/sidebar staleness: backend storage was always correct
+  (verified in zenith.db); the session list in the store was only
+  loaded at startup and keep-alive pages never remount, so chats
+  created during a session never appeared. sendMessage now registers
+  the conversation in the sessions list immediately (newest first),
+  and the History page reloads whenever it becomes active.

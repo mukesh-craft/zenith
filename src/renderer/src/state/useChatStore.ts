@@ -383,6 +383,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
 
     const targetConvId = conv.id
+    // Keep the sessions list current immediately (sidebar + History read
+    // from it): new chats appear at once, continued chats move to front.
+    set((s: any) => {
+      const existing = (s.conversations || []).find((c: any) => c.id === targetConvId)
+      const summary = { id: targetConvId, title: existing?.title || conv.title || content.slice(0, 80), messages: existing?.messages || [], createdAt: existing?.createdAt || conv.createdAt || new Date(), updatedAt: new Date() }
+      return { conversations: [summary, ...(s.conversations || []).filter((c: any) => c.id !== targetConvId)] }
+    })
     get().startStreaming(targetConvId)
     ensureStreamListeners(get, set)
     const sendStartedAt = Date.now()
