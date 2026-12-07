@@ -331,7 +331,7 @@ export default function Benchmark() {
       )}
       {/* Controls */}
       <div className="bg-slate border border-hairline rounded-lg p-5 mb-6">
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-4">
+        <div className="resp-stats-4 grid grid-cols-1 md:grid-cols-4 gap-4 mb-4">
           <div>
             <label className="text-[12px] text-ash font-body block mb-1">Provider</label>
             <select value={selectedProvider} onChange={e => { const pid = e.target.value; setSelectedProvider(pid); const p = providers.find((x: any) => x.id === pid); if (p?.models?.length) setSelectedModel(p.models[0]) }} className="w-full bg-ink border border-hairline rounded px-3 pr-9 py-2 text-[13px] text-ivory font-body">
@@ -369,7 +369,7 @@ export default function Benchmark() {
             </select>
           </div>
           <div className="flex items-end">
-            <button onClick={runBenchmark} disabled={state.running || !selectedProvider || !effectiveModel} className="btn-brass px-5 py-2 text-[13px] w-full disabled:opacity-40 disabled:cursor-not-allowed">
+            <button onClick={runBenchmark} disabled={state.running || !selectedProvider || !effectiveModel} className="resp-run-btn btn-brass px-5 py-2 text-[13px] w-full disabled:opacity-40 disabled:cursor-not-allowed">
               {state.running ? `Running ${state.currentIndex + 1}/${filteredQuestions.length}...` : `Run Benchmark (${filteredQuestions.length} Q)`}
             </button>
           </div>
@@ -405,7 +405,7 @@ export default function Benchmark() {
             {runs.length > 0 ? 'Back to past runs' : 'Back'}
           </button>
           {/* Summary Cards */}
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+          <div className="resp-stats-4 grid grid-cols-2 md:grid-cols-5 gap-3">
             <div className="bg-slate border border-hairline rounded-lg p-4 text-center">
               <p className="text-[11px] text-ash font-body mb-1">Score</p>
               <p className="text-[24px] font-mono font-medium text-brass">{earnedPoints}/{totalPoints}</p>
@@ -433,7 +433,7 @@ export default function Benchmark() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="resp-stack-12 grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Radar Chart */}
             <div className="bg-slate border border-hairline rounded-lg p-5">
               <h3 className="text-[14px] font-semibold text-ivory font-body mb-4">Category Radar</h3>
@@ -471,7 +471,7 @@ export default function Benchmark() {
           {difficultyData.length > 0 && (
             <div className="bg-slate border border-hairline rounded-lg p-5">
               <h3 className="text-[14px] font-semibold text-ivory font-body mb-4">Difficulty Breakdown</h3>
-              <div className="grid grid-cols-3 gap-4">
+              <div className="resp-stats-4 grid grid-cols-3 gap-4">
                 {difficultyData.map(d => (
                   <div key={d.level} className="text-center">
                     <div className="relative w-20 h-20 mx-auto mb-2">
@@ -509,7 +509,7 @@ export default function Benchmark() {
                 const pct = r.maxScore > 0 ? (r.score / r.maxScore) * 100 : 0
                 return (
                   <div key={i} className={`p-4 rounded-lg border ${pct >= 70 ? 'border-gain/30 bg-gain/[0.03]' : pct >= 40 ? 'border-brass/30 bg-brass/[0.03]' : 'border-loss/30 bg-loss/[0.03]'}`}>
-                    <div className="flex items-center justify-between mb-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                       <div className="flex items-center gap-2">
                         <span className={`text-[11px] font-mono font-medium px-2 py-0.5 rounded ${r.difficulty === 'L4' ? 'bg-brass/20 text-brass' : r.difficulty === 'L3' ? 'bg-gain/20 text-gain' : r.difficulty === 'L2' ? 'bg-fog/20 text-fog' : 'bg-ash/20 text-ash'}`}>{r.difficulty}</span>
                         <span className="text-[11px] text-ash font-body">{q?.category} → {q?.subcategory}</span>
@@ -572,7 +572,7 @@ export default function Benchmark() {
                     <span className="text-[12px] font-mono text-ash w-8">{medal}</span>
                     <span className="text-[13px] text-ivory font-mono font-medium min-w-0 truncate">{run.model_name}</span>
                     <span className="resp-hide-narrow text-[12px] text-ash font-body ml-1">({run.provider})</span>
-                    {topCat && <span className="text-[11px] text-brass font-body ml-2">Best: {topCat[0]} ({Math.round(topCat[1].accuracy * 100)}%)</span>}
+                    {topCat && <span className="resp-hide-narrow text-[11px] text-brass font-body ml-2">Best: {topCat[0]} ({Math.round(topCat[1].accuracy * 100)}%)</span>}
                   </div>
                   <div className="resp-leader-stats flex items-center gap-6 shrink-0">
                     <span className="text-[14px] font-mono font-medium text-brass tabular-nums min-w-[3rem] text-right">{Math.round(run.accuracy * 100)}%</span>

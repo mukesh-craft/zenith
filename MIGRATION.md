@@ -898,3 +898,13 @@ back to id heuristics (:free / free/ prefixes) for stored lists.
   shrink-0 Search button; globe layout stacks below 1080px container
   via resp-stack-12; global safety nets cap media at container width
   and wrap long words at <=760px containers.
+
+## Benchmark page narrow reflow (2026-12-07)
+
+- Controls used a window-width md: 4-col grid, crushing selects to
+  initials and spilling the Run button label at narrow container
+  widths; leaderboard Best: text wrapped over the score.
+- Controls and summary/difficulty grids now go 2-col below 900px
+  container (resp-stats-4), charts stack below 1080px, the Run button
+  clips/wraps safely, leaderboard hides provider + Best at <=760px,
+  and question-detail headers wrap.

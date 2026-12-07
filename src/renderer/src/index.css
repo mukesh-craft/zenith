@@ -500,3 +500,7 @@ body {
 @container (max-width: 760px) {
   .resp-text-safe p, .resp-text-safe li, .resp-text-safe span { overflow-wrap: anywhere; }
 }
+
+@container (max-width: 900px) {
+  .resp-run-btn { overflow: hidden; overflow-wrap: anywhere; font-size: 12px; }
+}
