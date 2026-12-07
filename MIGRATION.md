@@ -1310,3 +1310,16 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   present alongside the installed app. Rebuild via
   scripts/stage_hermes.sh && npm run build:tauri on a quiet machine
   for the styled installer.
+
+## Cleanup + slimming (2026-12-07)
+
+- Electron removed from repo (src/main, configs, deps/scripts) and
+  pruned from node_modules; Ollama uninstalled with its models
+  (~5GB). Tauri target cache swept (~14GB).
+- Bundle slimming: staged Hermes runtime excludes contributors,
+  plugin-catalog, optional-skills, ui-tui, assets and readme/docs
+  noise; venv prunes nemo-relay + pillow-heif extras; Cargo release
+  strips symbols. Installed app 444MB -> 323MB, DMG 269MB -> 200MB.
+  Idle RSS at launch: main process ~111MB (+ WebKit helpers).
+- Stage script self-heals the sidecar placeholder so tauri-build
+  validation passes on clean trees.

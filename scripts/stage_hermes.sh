@@ -19,7 +19,9 @@ mkdir -p "$DEST"
 rsync -a \
   --exclude=.git --exclude=node_modules --exclude=apps --exclude=website \
   --exclude=tests --exclude=__pycache__ --exclude=.venv --exclude=.hermes \
-  --exclude='*.egg-info' \
+  --exclude=contributors --exclude=plugin-catalog --exclude=optional-skills \
+  --exclude=ui-tui --exclude=assets --exclude='README*.md' --exclude='CONTRIBUTING*.md' \
+  --exclude='SECURITY*.md' --exclude='*.egg-info' \
   "$SRC"/ "$DEST"/
 rsync -a "$SRC/.venv/" "$DEST/.venv/"
 find "$DEST/.venv/lib" -name '__editable__*hermes*' -delete 2>/dev/null || true
@@ -29,6 +31,8 @@ UV_BIN="${HERMES_UV:-}"
 if [ -z "$UV_BIN" ]; then UV_BIN="$(ls "$HOME"/.hermes/tools/uv-*/uv 2>/dev/null | head -n 1)"; fi
 if [ -n "$UV_BIN" ]; then
   "$UV_BIN" pip install --python "$DEST/.venv/bin/python3.14" "agent-client-protocol==0.9.0" "mcp==2.3.0"
+  # Drop heavy optional provider extras Zenith never uses (image/relay stacks).
+  "$UV_BIN" pip uninstall --python "$DEST/.venv/bin/python3.14" -y nemo-relay pillow-heif || true
 else
   echo "WARN: uv not found; staged hermes acp will fail (set HERMES_UV)"
 fi
@@ -42,6 +46,9 @@ exec "$DIR/python/bin/python3.14" -m hermes_cli.main "$@"
 EOS
 chmod +x "$DEST/bin/hermes"
 
+TARGET_TRIPLE_PRE="$(rustc -vV | sed -n 's/host: //p')"
+mkdir -p src-tauri/binaries
+touch "src-tauri/binaries/zenith-mcp-\${TARGET_TRIPLE_PRE}"
 cargo build --release --manifest-path src-tauri/Cargo.toml --bin zenith-mcp
 TARGET_TRIPLE="$(rustc -vV | sed -n 's/host: //p')"
 mkdir -p src-tauri/binaries
