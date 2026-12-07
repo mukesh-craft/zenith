@@ -463,3 +463,15 @@ body {
   .resp-tabs { flex-wrap: wrap; }
   .resp-hint-row { flex-wrap: wrap; }
 }
+
+/* Market rows as grid areas: cells can never overlap at any width. */
+.resp-market-grid { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; align-items: center; column-gap: 12px; }
+
+@container (max-width: 640px) {
+  .resp-market-grid { grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "sym name book" "price change book"; row-gap: 2px; }
+  .resp-market-grid .mkt-sym { grid-area: sym; }
+  .resp-market-grid .mkt-name { grid-area: name; }
+  .resp-market-grid .mkt-price { grid-area: price; }
+  .resp-market-grid .mkt-change { grid-area: change; width: auto !important; }
+  .resp-market-grid .mkt-book { grid-area: book; }
+}

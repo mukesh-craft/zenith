@@ -869,3 +869,14 @@ back to id heuristics (:free / free/ prefixes) for stored lists.
   the left hint hidden narrow. The blowout guard now exempts Material
   icons/svg/images so glyphs keep their natural width instead of
   shrinking under following text.
+
+## Market rows as grid areas (medium-width overlap fix) (2026-12-07)
+
+- At medium container widths (~500px) Market index/crypto/currency
+  rows overlapped: flex items with fixed-width symbol/change columns
+  painted over each other when min-content exceeded the line.
+- Rows are now CSS grid with named areas (sym/name/price/change/book):
+  cells can never overlap at any width. Wide keeps the single-line
+  layout; below 640px container it becomes two lines (symbol+bookmark
+  row, price+change row) with the name hidden. Watchlist rows wrap
+  with a relaxed auto-width change column instead of fixed w-24.
