@@ -1116,3 +1116,14 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   Copy button. It copies the reasoning text plus a plain-text tool
   call summary (label, detail, status, duration), with the same
   Copied check feedback. Works for live and stored messages.
+
+## Chat output caps removed (2026-12-07)
+
+- Audit found direct-path caps truncating chat output: verification
+  rewrite 4096, agent fallback 4096, chat fallback 16384, forced-
+  finish 3072/2048. All now use CHAT_MAX_TOKENS = 32768 (forced
+  retry 8192). The Rig primary path never set a token cap.
+- Anthropic direct calls clamp to their 8192 output ceiling
+  (thinking budgets can still raise it where supported) so large
+  requests cannot 400. Benchmark short answers keep their 4096
+  grading budget; title generation stays 60 (titles, not chat).

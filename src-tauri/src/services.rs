@@ -650,7 +650,7 @@ pub(crate) async fn agent_run(app: AppHandle, state: State<'_, crate::DbState>, 
     let result = match rig_result {
         Ok((content, _sources, used_model, reasoning, activities, thinking_ms)) if !content.trim().is_empty() => { rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; let verified = verify_and_revise(&pid, &base, &key, &mdl, &cands, effort, &command_text, content).await; Ok((verified, pid.clone(), used_model)) }
         Err(e) if mdl.is_empty() && cands.is_empty() => Err("No model selected, and no models are loaded for this provider yet. Add your API key in Settings and pick a model.".to_string()),
-        _ => llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, vec![json!({"role": "system", "content": system_prompt}), json!({"role": "user", "content": command_text.clone()})], 0.4, 4096).await,
+        _ => llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, vec![json!({"role": "system", "content": system_prompt}), json!({"role": "user", "content": command_text.clone()})], 0.4, crate::llm::CHAT_MAX_TOKENS).await,
     };
     match result {
         Ok((content, provider_id, model)) => {
@@ -1151,7 +1151,7 @@ async fn verify_and_revise(pid: &str, base: &str, key: &str, mdl: &str, cands: &
             json!({"role": "system", "content": "You are a rigorous verifier for a finance research assistant. Check the proposed answer against the original request: every number, date, percentage and factual claim must be internally consistent and supported by the request context. If the answer is correct and complete, return it unchanged. If there are errors, return only the corrected final answer (same structure and style), with no commentary about the check."}),
             json!({"role": "user", "content": format!("Original request:\n\n{}\n\nProposed answer:\n{}", user_prompt, current)}),
         ];
-        match llm::chat_complete_cascade_with_effort(pid, base, key, mdl, cands, messages, 0.2, 4096, Some(effort)).await {
+        match llm::chat_complete_cascade_with_effort(pid, base, key, mdl, cands, messages, 0.2, crate::llm::CHAT_MAX_TOKENS, Some(effort)).await {
             Ok((revised, _, _)) if !revised.trim().is_empty() => { current = revised; }
             _ => break,
         }
@@ -1270,7 +1270,7 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
     let result = match agent_result {
         Ok(v) => Ok(v),
         Err(_) if mdl.is_empty() && cands.is_empty() => Err("No model selected, and no models are loaded for this provider yet. Type /provider to add your API key and pick a model.".to_string()),
-        Err(_) => llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, messages, 0.4, 16384).await,
+        Err(_) => llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, messages, 0.4, crate::llm::CHAT_MAX_TOKENS).await,
     };
     let mut used_model = mdl.clone();
     let full_response = match result {

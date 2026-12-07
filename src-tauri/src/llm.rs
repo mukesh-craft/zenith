@@ -134,6 +134,11 @@ pub(crate) struct EffortConfig {
     pub local_think: &'static str,
 }
 
+/// Chat output ceiling for direct completions (fallbacks, verification,
+/// forced finish). The Rig primary path sets no token cap at all -
+/// providers decide - this only bounds direct calls, generously.
+pub(crate) const CHAT_MAX_TOKENS: u32 = 32768;
+
 pub(crate) fn effort_from_str(s: &str) -> EffortConfig {
     match s.trim().to_lowercase().as_str() {
         "low" => EffortConfig { tier: "low", thinking_budget: Some(1024), openai_effort: "low", max_turns: 10, verify_passes: 0, local_num_ctx: 2048, local_think: "low" },
@@ -423,10 +428,14 @@ pub(crate) async fn chat_complete_with_effort(
         let system: Vec<String> = messages.iter().filter(|m| m.get("role").and_then(|v| v.as_str()) == Some("system"))
             .filter_map(|m| m.get("content").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
         let convo: Vec<Value> = messages.iter().filter(|m| m.get("role").and_then(|v| v.as_str()) != Some("system")).cloned().collect();
+        // Anthropic rejects max_tokens above the model's output ceiling;
+        // clamp to their common 8192 max (thinking budgets above raise it
+        // again below only where the selected model supports them).
+        let anthropic_cap = max_tokens.min(8192);
         let mut body = json!({
             "model": model,
             "messages": convo,
-            "max_tokens": max_tokens,
+            "max_tokens": anthropic_cap,
             "temperature": temperature,
         });
         if !system.is_empty() { body["system"] = json!(system.join("\n\n")); }

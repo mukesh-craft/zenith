@@ -1957,7 +1957,7 @@ async fn forced_final_answer(provider_id: &str, model: &str, base_url: &str, api
     // First attempt: full evidence. Retry once, leaner, on transient
     // provider failures (free tiers stream-die often) before giving up.
     let trimmed: String = evidence_block.chars().take(4000).collect();
-    for (ev, temp, max_tok, secs) in [(evidence_block, 0.3, 3072u32, 45u64), (&trimmed[..], 0.2, 2048u32, 30u64)] {
+    for (ev, temp, max_tok, secs) in [(evidence_block, 0.3, 16384u32, 45u64), (&trimmed[..], 0.2, 8192u32, 30u64)] {
         if let Ok(Ok(s)) = tokio::time::timeout(std::time::Duration::from_secs(secs), crate::llm::chat_complete_with(provider_id, model, base_url, api_key, build_msgs(ev), temp, max_tok)).await {
             if !s.trim().is_empty() { return Some(s); }
         }
