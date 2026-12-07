@@ -817,3 +817,26 @@ back to id heuristics (:free / free/ prefixes) for stored lists.
   end into streamingByConv. Switching or starting a new chat no longer
   interrupts another stream; sidebar shows a mint dot per streaming
   session; stop/regenerate act on the viewed conversation only.
+
+## AI chat titles, scroll-yank fix, tab reliability + efficiency (2026-12-07)
+
+- Titles: after a conversation's first exchange, the backend generates
+  a <=6-word title in the background with the selected model, stores it
+  and emits conversation-title; sidebar/history show the proper heading
+  instead of the raw first line. Never blocks the answer.
+- Scroll bug fixed: the chat auto-scroll effect fired on every render
+  (unstable derived arrays), yanking users to the bottom while reading
+  history - especially with the browser panel polling. Auto-scroll now
+  only follows the tail within 160px of the bottom, with stable empty
+  fallbacks so unrelated re-renders don't retrigger it.
+- Tabs made reliable: panel navigation only on closed->open (drag
+  resizing no longer reloads/resets the active tab - the perceived
+  plus-goes-home bug), tab creation retries with fresh labels and
+  surfaces failures in the agent pill instead of swallowing them,
+  optimistic tab-strip updates, poll merges preserve tab URLs and skip
+  unchanged state (no 2s whole-app re-render churn).
+- RAM/CPU efficiency by optimization, not caps: no tab limits and no
+  tab suspension. Background tabs pause their media on switch/hide,
+  the news 3D globe pauses its render loop off-screen, Portfolio
+  stops its 60s quote poll while off-page, and all panel tabs share
+  the default WebKit content process.

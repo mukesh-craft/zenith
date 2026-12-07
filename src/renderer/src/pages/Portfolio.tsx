@@ -145,7 +145,7 @@ export default function Portfolio() {
   // Initial load + auto-refresh every 60s
   useEffect(() => {
     loadHoldings()
-    refreshRef.current = setInterval(loadHoldings, 60_000)
+    refreshRef.current = setInterval(() => { if ((useChatStore.getState() as any).currentPage === 'portfolio') loadHoldings() }, 60_000)
     return () => { if (refreshRef.current) clearInterval(refreshRef.current) }
   }, [loadHoldings])
 

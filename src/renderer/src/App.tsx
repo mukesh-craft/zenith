@@ -66,6 +66,7 @@ function App() {
   const lastInjectRef = useRef('')
   const [panelTabs, setPanelTabs] = useState<{ label: string; url: string }[]>([])
   const [activePanelTab, setActivePanelTab] = useState('')
+  const prevPanelOpenRef = useRef(false)
   const panelBodyRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => { panelHistoryRef.current = panelHistory }, [panelHistory])
@@ -130,13 +131,31 @@ function App() {
       ;(window as any).api?.browserPanelEval?.(script)?.catch?.(() => {})
     })
   }, [])
+  // AI-generated conversation titles (backend, after first exchange).
+  useEffect(() => {
+    const api: any = (window as any).api
+    if (!api?.onConversationTitle) return
+    api.onConversationTitle((p: any) => {
+      if (!p?.conversationId || !p?.title) return
+      useChatStore.setState((s: any) => ({
+        conversations: (s.conversations || []).map((c: any) => (c.id === p.conversationId ? { ...c, title: p.title } : c)),
+        currentConversation: s.currentConversation?.id === p.conversationId ? { ...s.currentConversation, title: p.title } : s.currentConversation,
+      }))
+    })
+  }, [])
   // Keep the address bar showing the panel's real current URL.
   useEffect(() => {
     if (!panelOpen) return
     const id = window.setInterval(() => {
       ;(window as any).api?.browserPanelState?.().then((st: any) => {
         const u = typeof st?.url === 'string' ? st.url : ''
-        if (Array.isArray(st?.tabs) && st.tabs.length) setPanelTabs(st.tabs.map((t: any) => ({ label: t.label, url: t.label === st?.active ? u : '' })))
+        if (Array.isArray(st?.tabs) && st.tabs.length) {
+          const nextTabs = st.tabs.map((t: any) => ({ label: t.label, url: typeof t.url === 'string' && t.url ? t.url : (t.label === st?.active ? u : '') }))
+          setPanelTabs((prevTabs) => {
+            const same = prevTabs.length === nextTabs.length && nextTabs.every((t: any, i: number) => prevTabs[i]?.label === t.label && prevTabs[i]?.url === t.url)
+            return same ? prevTabs : nextTabs
+          })
+        }
         if (typeof st?.active === 'string') setActivePanelTab(st.active)
         if (!u) return
         if (u.includes('browser-start.html')) {
@@ -180,10 +199,15 @@ function App() {
 
   useEffect(() => {
     if (!panelOpen) {
+      prevPanelOpenRef.current = false
       window.api?.browserPanelHide?.().catch(() => {})
       return
     }
-    const raf = requestAnimationFrame(() => syncPanelRect(true, true))
+    // Navigate only on the closed->open transition: resize/drag syncs
+    // re-run this effect and must never reload or reset the active tab.
+    const firstOpen = !prevPanelOpenRef.current
+    prevPanelOpenRef.current = true
+    const raf = requestAnimationFrame(() => syncPanelRect(true, firstOpen))
     return () => cancelAnimationFrame(raf)
   }, [panelOpen, panelWidth])
 
@@ -220,8 +244,17 @@ function App() {
     return { x: r.x, y: r.y, width: r.width, height: r.height }
   }
   const newPanelTab = () => {
-    setPanelUrl('')
-    window.api?.browserPanelNewTab?.({ url: '', ...panelRectNow() }).catch(() => {})
+    window.api?.browserPanelNewTab?.({ url: '', ...panelRectNow() }).then((res: any) => {
+      if (res?.label) {
+        setPanelTabs((prev) => prev.some((t) => t.label === res.label) ? prev : [...prev, { label: res.label, url: typeof res.url === 'string' ? res.url : '' }])
+        setActivePanelTab(res.label)
+        setPanelUrl('')
+      }
+    }).catch(() => {
+      setAgentAction('Could not open a new tab')
+      window.clearTimeout(agentTimerRef.current)
+      agentTimerRef.current = window.setTimeout(() => setAgentAction(''), 4000)
+    })
   }
   const switchPanelTab = (label: string) => {
     window.api?.browserPanelSwitch?.({ label, ...panelRectNow() }).then((res: any) => {

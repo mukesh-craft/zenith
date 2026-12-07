@@ -71,6 +71,7 @@ interface Api {
   browserPanelCloseTab: (payload: any) => Promise<any>
   onBrowserTabsChanged: (callback: (payload: any) => void) => void
   onBrowserHistory: (callback: (payload: any) => void) => void
+  onConversationTitle: (callback: (payload: any) => void) => void
   onBrowserAgentOpen: (callback: (payload: { url?: string; action?: string }) => void) => void
   onBrowserAgentAction: (callback: (payload: { url?: string; action?: string }) => void) => void
 

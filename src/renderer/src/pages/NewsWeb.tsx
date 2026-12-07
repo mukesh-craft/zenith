@@ -211,6 +211,23 @@ export default function NewsWeb() {
     }
   }, [graphVersion, nodes.length])
 
+  // Pause the 3D render loop while this page is off-screen: keep-alive
+  // keeps it mounted, and a hidden WebGL canvas should cost ~nothing.
+  useEffect(() => {
+    const fg = fgRef.current as any
+    if (!fg) return
+    let paused: boolean | null = null
+    const apply = () => {
+      const visible = (useChatStore.getState() as any).currentPage === 'news' && document.visibilityState === 'visible'
+      if ((paused === false) === visible) return
+      paused = !visible
+      try { if (visible) fg.resumeAnimation?.(); else fg.pauseAnimation?.() } catch {}
+    }
+    apply()
+    const unsub = (useChatStore as any).subscribe?.(apply)
+    document.addEventListener('visibilitychange', apply)
+    return () => { try { unsub?.() } catch {} document.removeEventListener('visibilitychange', apply); try { fg.resumeAnimation?.() } catch {} }
+  }, [graphVersion])
   // Fetch an AI summary + connection explanation when a node is selected.
   useEffect(() => {
     if (!selectedId) {

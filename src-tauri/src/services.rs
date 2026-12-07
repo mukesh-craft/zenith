@@ -17,6 +17,14 @@ fn ensure_conversation_row(conn: &rusqlite::Connection, id: &str, title: &str, m
     Ok(())
 }
 
+/// Clean an LLM-generated conversation title: first non-empty line,
+/// trimmed of quotes/trailing period, capped at 60 chars.
+fn clean_generated_title(raw: &str) -> String {
+    let line = raw.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    let cleaned = line.trim_matches(|c| c == '"' || c == '\'' || c == '\u{201c}' || c == '\u{201d}' || c == '\u{2018}' || c == '\u{2019}').trim().trim_end_matches('.').trim();
+    cleaned.chars().take(60).collect()
+}
+
 fn ps(payload: &Option<Value>, key: &str) -> String {
     payload.as_ref().and_then(|p| p.get(key)).and_then(|v| v.as_str()).unwrap_or("").to_string()
 }
@@ -1300,6 +1308,41 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
             );
         }
     }
+    // AI title for a brand-new conversation, generated in the background
+    // from the first exchange (sidebar/history show a proper heading
+    // instead of the raw first line). Never blocks the answer above.
+    {
+        let first_exchange = {
+            let conn = lock_conn(&state)?;
+            conn.query_row("SELECT COUNT(*) FROM messages WHERE conversation_id = ?1 AND role = 'user'", params![conversation_id], |r| r.get::<_, i64>(0)).unwrap_or(0) == 1
+        };
+        if first_exchange {
+            let app2 = app.clone();
+            let (t_pid, t_mdl, t_base, t_key) = (pid.clone(), mdl.clone(), base.clone(), key.clone());
+            let cid = conversation_id.clone();
+            let user_excerpt = prompt_text.clone();
+            let asst_excerpt: String = full_response.chars().take(400).collect();
+            tokio::spawn(async move {
+                let msgs = vec![
+                    json!({"role": "system", "content": "Generate a short, specific title for this finance chat conversation. Maximum 6 words, no quotes, no trailing period. Reply with the title only."}),
+                    json!({"role": "user", "content": format!("User asked: {}\nAssistant answered: {}", user_excerpt, asst_excerpt)}),
+                ];
+                if let Ok(raw) = crate::llm::chat_complete_with(&t_pid, &t_mdl, &t_base, &t_key, msgs, 0.3, 60).await {
+                    let title = clean_generated_title(&raw);
+                    if !title.is_empty() {
+                        use tauri::Manager as _;
+                        use tauri::Emitter as _;
+                        if let Some(dbstate) = app2.try_state::<crate::DbState>() {
+                            if let Ok(conn) = dbstate.0.lock() {
+                                let _ = conn.execute("UPDATE conversations SET title = ?1 WHERE id = ?2", rusqlite::params![title, cid]);
+                            }
+                        }
+                        let _ = app2.emit("conversation-title", json!({"conversationId": cid, "title": title}));
+                    }
+                }
+            });
+        }
+    }
     let _ = app.emit("chat-end", json!({"conversationId": conversation_id.clone()}));
     Ok(json!({
         "conversationId": conversation_id,
@@ -1390,5 +1433,20 @@ mod tests_conversation_row {
         conn.execute("INSERT INTO messages (id, conversation_id, role, content) VALUES ('m1', 'conv-1', 'user', 'hi')", []).unwrap();
         let c: i64 = conn.query_row("SELECT COUNT(*) FROM messages WHERE conversation_id = 'conv-1'", [], |r| r.get(0)).unwrap();
         assert_eq!(c, 1);
+    }
+}
+
+#[cfg(test)]
+mod tests_title {
+    use super::*;
+
+    #[test]
+    fn generated_title_is_cleaned() {
+        assert_eq!(clean_generated_title("\"Reliance Valuation Check\""), "Reliance Valuation Check");
+        assert_eq!(clean_generated_title("First line title\nsecond line"), "First line title");
+        assert_eq!(clean_generated_title("  SIP returns at 12%.  "), "SIP returns at 12%");
+        assert_eq!(clean_generated_title(""), "");
+        let long = clean_generated_title(&"word ".repeat(30));
+        assert!(long.chars().count() <= 60, "capped at 60 chars: {}", long.chars().count());
     }
 }

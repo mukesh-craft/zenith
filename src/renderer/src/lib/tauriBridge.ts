@@ -117,6 +117,9 @@ const api: Api = {
   onBrowserHistory: (callback) => {
     listen<any>('browser-history', (e) => callback(e.payload)).then((u) => agentUnlisteners.push(u))
   },
+  onConversationTitle: (callback) => {
+    listen<any>('conversation-title', (e) => callback(e.payload)).then((u) => agentUnlisteners.push(u))
+  },
   onBrowserAgentOpen: (callback) => {
     listen<any>('browser-agent-open', (e) => callback(e.payload)).then((u) => agentUnlisteners.push(u))
   },

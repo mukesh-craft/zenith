@@ -1347,6 +1347,14 @@ pub(crate) fn panel_navigate_to(wv: &tauri::Webview, target: &str) -> Result<(),
     wv.navigate(url).map_err(|e| e.to_string())
 }
 
+/// Pause media in a backgrounded tab. Hidden tabs stay alive and switch
+/// back instantly, but silent autoplay video/audio is the classic memory
+/// and CPU sink in multi-tab browsing - pausing is the optimization
+/// (no tab is ever closed or capped to save memory).
+fn pause_panel_media(wv: &tauri::Webview) {
+    let _ = wv.eval("document.querySelectorAll('video,audio').forEach(m=>{try{m.pause()}catch(e){}});");
+}
+
 /// Ensure the right-side panel exists and is visible, optionally
 /// navigating it. Asks the frontend first (it owns the exact rect via
 /// its toolbar/body div and creates the child at the right place);
@@ -1438,6 +1446,7 @@ fn browser_panel_set_rect(app: tauri::AppHandle, payload: Option<Value>) -> Resu
 #[tauri::command]
 fn browser_panel_hide(app: tauri::AppHandle) -> Result<bool, String> {
     use tauri::Manager as _;
+    if let Some(wv) = panel_webview(&app) { pause_panel_media(&wv); }
     for label in panel_tab_labels() {
         if let Some(wv) = app.get_webview(&label) { let _ = wv.hide(); }
     }
@@ -1462,7 +1471,7 @@ fn browser_panel_navigate(app: tauri::AppHandle, payload: Option<Value>) -> Resu
 #[tauri::command]
 fn browser_panel_state(app: tauri::AppHandle) -> Result<Value, String> {
     match panel_webview(&app) {
-        Some(wv) => Ok(json!({"open": true, "url": wv.url().map(|u| u.to_string()).unwrap_or_default(), "active": active_panel_label(), "tabs": panel_tab_labels().iter().map(|l| json!({"label": l})).collect::<Vec<_>>()})),
+        Some(wv) => Ok(json!({"open": true, "url": wv.url().map(|u| u.to_string()).unwrap_or_default(), "active": active_panel_label(), "tabs": panel_tab_labels().iter().map(|l| json!({"label": l, "url": app.get_webview(l).and_then(|w| w.url().ok()).map(|u| u.to_string()).unwrap_or_default()})).collect::<Vec<_>>()})),
         None => Ok(json!({"open": false, "url": ""})),
     }
 }
@@ -1482,17 +1491,28 @@ fn browser_panel_new_tab(app: tauri::AppHandle, payload: Option<Value>) -> Resul
     let url_text = payload_str(&payload, "url").unwrap_or_default();
     let (x, y, w, h) = panel_rect(&payload);
     set_last_panel_rect(x, y, w, h);
-    let n = PANEL_TAB_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let label = format!("browser-panel-{}", n);
     let window = app.get_webview_window("main").or_else(|| app.webview_windows().into_values().next()).ok_or("main window not found")?;
-    let url = if panel_is_start_target(&url_text) {
-        tauri::WebviewUrl::App("browser-start.html".into())
-    } else {
-        tauri::WebviewUrl::External(tauri::Url::parse(&panel_normalize_target(&url_text)).map_err(|e| e.to_string())?)
-    };
     let host_webview = std::convert::AsRef::<tauri::Webview>::as_ref(&window);
-    let builder = build_panel_builder(&app, &label, url);
-    let wv = host_webview.window().add_child(builder, tauri::LogicalPosition::new(x, y), tauri::LogicalSize::new(w, h)).map_err(|e| e.to_string())?;
+    // Retry with a fresh label: a failed add_child must never silently
+    // swallow the new tab (the old code returned Err into a catch-all).
+    let mut created: Option<tauri::Webview> = None;
+    let mut label = String::new();
+    let mut last_err = String::new();
+    for _ in 0..3 {
+        let n = PANEL_TAB_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        label = format!("browser-panel-{}", n);
+        let url = if panel_is_start_target(&url_text) {
+            tauri::WebviewUrl::App("browser-start.html".into())
+        } else {
+            match tauri::Url::parse(&panel_normalize_target(&url_text)) { Ok(u) => tauri::WebviewUrl::External(u), Err(e) => { last_err = e.to_string(); continue; } }
+        };
+        let builder = build_panel_builder(&app, &label, url);
+        match host_webview.window().add_child(builder, tauri::LogicalPosition::new(x, y), tauri::LogicalSize::new(w, h)) {
+            Ok(w) => { created = Some(w); break; }
+            Err(e) => { last_err = e.to_string(); }
+        }
+    }
+    let wv = created.ok_or(last_err)?;
     let _ = wv.show();
     register_panel_tab(&label, true);
     for other in panel_tab_labels() {
@@ -1510,6 +1530,10 @@ fn browser_panel_switch(app: tauri::AppHandle, payload: Option<Value>) -> Result
     let label = payload_str(&payload, "label").unwrap_or_default();
     if label.is_empty() || !panel_tab_labels().contains(&label) {
         return Ok(json!({"error": "unknown tab"}));
+    }
+    let prev_tab = active_panel_label();
+    if prev_tab != label {
+        if let Some(pw) = app.get_webview(&prev_tab) { pause_panel_media(&pw); }
     }
     {
         if let Ok(mut g) = ACTIVE_PANEL_TAB.lock() { *g = label.clone(); }

@@ -148,6 +148,8 @@ function toolDetail(args: any): string {
   return ''
 }
 
+const EMPTY_TOOL_CALLS: any[] = []
+
 function TurnActivity({ reasoning, toolCalls, thinkingMs, live }: {
   reasoning?: string
   toolCalls?: any[]
@@ -333,7 +335,7 @@ export default function Chat() {
   const isStreaming = !!activeStream
   const streamingContent = activeStream?.content || ''
   const streamingReasoning = activeStream?.reasoning || ''
-  const streamingToolCalls = activeStream?.toolCalls || []
+  const streamingToolCalls = activeStream?.toolCalls || EMPTY_TOOL_CALLS
   const currentConvIdRef = useRef(currentConvId)
   currentConvIdRef.current = currentConvId
 
@@ -341,7 +343,22 @@ export default function Chat() {
     if (scrollRaf.current) return
     scrollRaf.current = requestAnimationFrame(() => {
       scrollRaf.current = null
-      messagesEndRef.current?.scrollIntoView({ behavior: 'auto' })
+      const end = messagesEndRef.current
+      if (!end) return
+      // Only follow the tail when the user is already near the bottom.
+      // Scrolling up to read history must never be yanked back down by
+      // unrelated re-renders (panel polls, browser events, etc.).
+      let node: HTMLElement | null = end.parentElement
+      let container: HTMLElement | null = null
+      while (node) {
+        if (node.scrollHeight > node.clientHeight + 4) { container = node; break }
+        node = node.parentElement
+      }
+      if (container) {
+        const distance = container.scrollHeight - container.scrollTop - container.clientHeight
+        if (distance > 160) return
+      }
+      end.scrollIntoView({ behavior: 'auto' })
     })
   }, [currentConversation?.messages, streamingContent, streamingReasoning, streamingToolCalls])
 
