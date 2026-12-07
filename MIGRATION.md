@@ -1237,3 +1237,28 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
 - Verified: ACP spike end-to-end (mock model -> tool_search -> MCP ->
   host tool.call -> completed), cargo 55/55, bundled acp --check OK,
   app installed and running from /Applications.
+
+## Acceptance gate results (Hermes migration, 2026-12-07)
+
+- Real-model E2E PASSED (cargo test acp_real_model_e2e --ignored):
+  Tinsel Alpha via OpenRouter through the full local-mode chain —
+  supervisor spawn, MCP registration (29 tools), tool_search-free
+  direct mcp__zenith__market_quote execution via host socket,
+  streamed answer with live quote, conversation resume, and crash
+  recovery (kill mid-prompt returns Err fast, no hang).
+- Gateway ACP path finding: in Hermes 0.23.6 the canonical gateway
+  session agent never surfaces config/editor MCP tools (bare-name
+  toolset resolution drops them across spike variants). The shipped
+  transport is therefore an in-process Python host script driving
+  AIAgent directly (same registry scope); ACP gateway mode remains
+  as fallback when no local python runtime resolves.
+- Deferral disabled via tools.tool_search.enabled=off: Zenith tools
+  are eager by exact name, matching the Rig-era prompt contract.
+- Credentials: provider key travels in process env + managed-home
+  .env (0600) only; OpenRouter uses its native Hermes provider.
+- Sizes: installed app 388.86 MiB (Hermes runtime 359M staged +
+  sidecar), DMG 136.99 MiB. Rig-only build was 36.85 MiB / 13.89 MiB
+  — embedding the Python runtime is the size cost of the framework.
+- Remaining by design: Rig retained behind agentRuntime setting
+  until parity soak completes; Hermes cron/subagents available
+  natively but not yet wired into Agent Creator UI.

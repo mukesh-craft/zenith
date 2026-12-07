@@ -28,7 +28,7 @@ find "$DEST/.venv/lib" -name '*.pth' -path '*site-packages*' -exec grep -l "$SRC
 UV_BIN="${HERMES_UV:-}"
 if [ -z "$UV_BIN" ]; then UV_BIN="$(ls "$HOME"/.hermes/tools/uv-*/uv 2>/dev/null | head -n 1)"; fi
 if [ -n "$UV_BIN" ]; then
-  "$UV_BIN" pip install --python "$DEST/.venv/bin/python3.14" "agent-client-protocol==0.9.0"
+  "$UV_BIN" pip install --python "$DEST/.venv/bin/python3.14" "agent-client-protocol==0.9.0" "mcp==2.3.0"
 else
   echo "WARN: uv not found; staged hermes acp will fail (set HERMES_UV)"
 fi

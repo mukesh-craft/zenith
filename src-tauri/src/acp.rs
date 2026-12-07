@@ -21,11 +21,130 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 /// Silence (no ACP notification at all) that marks a prompt as stalled.
 /// Healthy runs stream notifications constantly.
 const STALL_SECS: u64 = 180;
+
+/// Python host script written into the managed Hermes home and spawned
+/// with the bundled interpreter. Runs Hermes AIAgent in-process (same
+/// registry scope, so MCP tools resolve), translating callbacks to
+/// NDJSON events on stdout and accepting NDJSON commands on stdin.
+const HOST_PY: &str = r##"import json, sys, threading
+from run_agent import AIAgent
+from tools.mcp.discovery import register_mcp_servers
+
+import os
+def _load_home_env():
+    home = os.environ.get("HERMES_HOME", "")
+    if not home: return
+    path = os.path.join(home, ".env")
+    try:
+        with open(path) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line: continue
+                k, v = line.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+    except Exception:
+        pass
+_load_home_env()
+
+OUT = sys.stdout
+lock = threading.Lock()
+def emit(obj):
+    with lock:
+        OUT.write(json.dumps(obj) + "\n"); OUT.flush()
+
+def _text_of(a):
+    if a is None: return ""
+    if isinstance(a, str): return a
+    if isinstance(a, dict):
+        for k in ("text", "content", "delta", "message"):
+            v = a.get(k)
+            if isinstance(v, str): return v
+        return json.dumps(a)[:300]
+    return str(a)
+
+def _parse_tool(args, kw):
+    call_id = kw.get("call_id") or kw.get("id") or (args[0] if args else "tool")
+    name = kw.get("name") or kw.get("tool") or kw.get("tool_name") or (args[1] if len(args) > 1 else (args[0] if args else "tool"))
+    extra = kw.get("arguments") or kw.get("args") or kw.get("result") or kw.get("output") or kw.get("preview") or (args[2] if len(args) > 2 else "")
+    return str(call_id), str(name), extra
+
+agents = {}
+agents_lock = threading.Lock()
+
+def get_agent(conv, cfg):
+    key = (conv, cfg.get("model",""), cfg.get("base_url",""))
+    with agents_lock:
+        if key in agents: return agents[key]
+    def on_text(*a, **kw): emit({"type":"text","conv":conv,"text":_text_of(a[0] if a else kw)})
+    def on_reason(*a, **kw): emit({"type":"reasoning","conv":conv,"text":_text_of(a[0] if a else kw)})
+    def on_tool_start(*a, **kw):
+        cid, n, x = _parse_tool(a, kw); emit({"type":"tool_start","conv":conv,"id":cid,"name":n,"args":x})
+    def on_tool_done(*a, **kw):
+        cid, n, x = _parse_tool(a, kw); emit({"type":"tool_done","conv":conv,"id":cid,"name":n,"result":str(x)[:500]})
+    agent = AIAgent(
+        base_url=cfg.get("base_url"), api_key=cfg.get("api_key"), provider=cfg.get("provider"),
+        model=cfg.get("model",""),
+        enabled_toolsets=cfg.get("toolsets"),
+        ephemeral_system_prompt=cfg.get("system"),
+        quiet_mode=True,
+        stream_delta_callback=on_text,
+        reasoning_callback=on_reason,
+        tool_start_callback=on_tool_start,
+        tool_complete_callback=on_tool_done,
+        session_id=conv or None,
+    )
+    with agents_lock: agents[key] = agent
+    return agent
+
+def main():
+    for line in sys.stdin:
+        line = line.strip()
+        if not line: continue
+        try: cmd = json.loads(line)
+        except Exception: continue
+        ctype = cmd.get("type")
+        if ctype == "register_mcp":
+            try:
+                names = register_mcp_servers(cmd.get("servers") or {})
+                emit({"type":"mcp_registered","names":names[:5],"count":len(names)})
+            except Exception as e:
+                emit({"type":"mcp_error","error":repr(e)[:400]})
+        elif ctype == "prompt":
+            conv = cmd.get("conv","")
+            def run():
+                try:
+                    agent = get_agent(conv, cmd.get("config") or {})
+                    result = agent.run_conversation(cmd.get("text",""), conversation_history=cmd.get("history") or [])
+                    final = ""; keys = []; served = ""; reasoning = ""
+                    if isinstance(result, dict):
+                        keys = list(result.keys())
+                        final = result.get("final_response") or result.get("response") or result.get("final") or ""
+                        served = result.get("served_model") or result.get("model") or ""
+                        reasoning = result.get("last_reasoning") or ""
+                    elif isinstance(result, str): final = result
+                    emit({"type":"done","conv":conv,"final":final,"reasoning":reasoning,"served_model":served,"keys":keys})
+                except Exception as e:
+                    emit({"type":"error","conv":conv,"error":repr(e)[:600]})
+            threading.Thread(target=run, daemon=True).start()
+        elif ctype == "cancel":
+            conv = cmd.get("conv","")
+            with agents_lock: items = list(agents.items())
+            for (c,_,_), a in items:
+                if c == conv:
+                    try: a.interrupt()
+                    except Exception: pass
+        elif ctype == "ping":
+            emit({"type":"pong"})
+
+if __name__ == "__main__":
+    main()
+"##;
+
 
 // ---------------------------------------------------------------------------
 // Binary resolution + managed home + provider mapping
@@ -35,7 +154,7 @@ fn path_exists(p: &Path) -> bool { p.is_file() }
 
 /// Locate the hermes executable: explicit env override, bundled runtime
 /// (app Resources), managed install dir, ~/.local/bin, then PATH.
-pub(crate) fn resolve_hermes_bin(app: &AppHandle) -> Option<PathBuf> {
+pub(crate) fn resolve_hermes_bin<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     if let Ok(p) = std::env::var("ZENITH_HERMES_BIN") {
         let pb = PathBuf::from(&p);
         if path_exists(&pb) { return Some(pb); }
@@ -73,7 +192,7 @@ pub(crate) fn resolve_hermes_bin(app: &AppHandle) -> Option<PathBuf> {
 
 /// Locate the Zenith MCP server binary (sibling of the app executable,
 /// env override, or bundled resource).
-pub(crate) fn resolve_mcp_bin(app: &AppHandle) -> Option<PathBuf> {
+pub(crate) fn resolve_mcp_bin<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     if let Ok(p) = std::env::var("ZENITH_MCP_BIN") {
         let pb = PathBuf::from(&p);
         if path_exists(&pb) { return Some(pb); }
@@ -96,7 +215,12 @@ pub(crate) fn resolve_mcp_bin(app: &AppHandle) -> Option<PathBuf> {
 }
 
 /// App-managed Hermes home (config, SOUL, skills, session state).
-pub(crate) fn managed_hermes_home(app: &AppHandle) -> PathBuf {
+pub(crate) fn managed_hermes_home<R: Runtime>(app: &AppHandle<R>) -> PathBuf {
+    if let Ok(p) = std::env::var("ZENITH_HERMES_HOME") {
+        let pb = PathBuf::from(&p);
+        let _ = std::fs::create_dir_all(&pb);
+        return pb;
+    }
     let base = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir());
     let home = base.join("hermes");
     let _ = std::fs::create_dir_all(&home);
@@ -110,9 +234,10 @@ pub(crate) fn hermes_provider_for(provider_id: &str, base_url: &str) -> (String,
     let base_opt = if base.is_empty() { None } else { Some(base.to_string()) };
     match provider_id {
         "anthropic" => ("anthropic".into(), None, Some("ANTHROPIC_API_KEY")),
+        "openrouter" => ("openrouter".into(), None, Some("OPENROUTER_API_KEY")),
         "google" => ("gemini".into(), None, Some("GEMINI_API_KEY")),
-        "ollama" => ("ollama".into(), Some(base.trim_end_matches("/v1").to_string()), None),
-        _ => ("custom".into(), base_opt, Some("OPENAI_API_KEY")),
+        "ollama" => ("ollama".into(), base_opt, None),
+        _ => ("openai".into(), base_opt, Some("OPENAI_API_KEY")),
     }
 }
 
@@ -147,15 +272,22 @@ pub(crate) struct McpCfg {
     pub local_only: bool,
 }
 
-fn write_hermes_config(home: &Path, provider_id: &str, model: &str, base_url: &str, effort_tier: &str, system_prompt: &str, mcp: Option<&McpCfg>) {
+fn write_hermes_config(home: &Path, provider_id: &str, model: &str, base_url: &str, effort_tier: &str, system_prompt: &str, mcp: Option<&McpCfg>, api_key: &str) {
     let (provider, base, _key_env) = hermes_provider_for(provider_id, base_url);
     let mut cfg = String::from("model:\n");
     cfg.push_str(&format!("  provider: \"{}\"\n", yaml_escape(&provider)));
     cfg.push_str(&format!("  default: \"{}\"\n", yaml_escape(model)));
     if let Some(b) = &base { cfg.push_str(&format!("  base_url: \"{}\"\n", yaml_escape(b))); }
+    if let Some(ctx) = crate::llm::provider_context(provider_id, model) {
+        cfg.push_str(&format!("  context_length: {}\n", ctx));
+    }
     if let Some(eff) = hermes_reasoning_effort(effort_tier) {
         cfg.push_str(&format!("agent:\n  reasoning_effort: \"{}\"\n", eff));
     }
+    // Zenith tools are a modest, fixed set: keep them eager (direct names)
+    // instead of behind the tool_search bridge, matching Rig-era behavior
+    // and avoiding extra discovery hops models fumble.
+    cfg.push_str("tools:\n  tool_search:\n    enabled: \"off\"\n");
     // Config-registered MCP server: the gateway starts it at boot and ACP
     // sessions receive its tools (deferred behind tool_search by Hermes).
     // Editor-attached mcpServers register but do not reach the canonical
@@ -169,6 +301,28 @@ fn write_hermes_config(home: &Path, provider_id: &str, model: &str, base_url: &s
         cfg.push_str(&format!("      ZENITH_LOCAL_ONLY: \"{}\"\n", if m.local_only { "1" } else { "0" }));
     }
     write_if_changed(&home.join("config.yaml"), &cfg);
+    // Hermes' custom-endpoint resolver reads credentials from the managed
+    // home .env (process env alone is ignored for non-OpenAI hosts).
+    // Written 0600; scrubbed when the key is empty.
+    {
+        let (_p, _b, key_env) = hermes_provider_for(provider_id, base_url);
+        let env_path = home.join(".env");
+        let wanted = match key_env {
+            Some(k) if !api_key.is_empty() => format!("{}={}\n", k, api_key.replace('\n', "").replace('\r', "")),
+            _ => String::new(),
+        };
+        let existing = std::fs::read_to_string(&env_path).unwrap_or_default();
+        if existing != wanted {
+            if wanted.is_empty() {
+                let _ = std::fs::remove_file(&env_path);
+            } else {
+                use std::os::unix::fs::OpenOptionsExt;
+                if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&env_path) {
+                    let _ = f.write_all(wanted.as_bytes());
+                }
+            }
+        }
+    }
     // Zenith's system prompt becomes the Hermes soul for managed runs.
     write_if_changed(&home.join("SOUL.md"), system_prompt);
 }
@@ -212,28 +366,28 @@ impl SessionSink {
     fn touch(&self) { if let Ok(mut t) = self.last_event.lock() { *t = Instant::now(); } }
 }
 
-fn emit_status(app: &AppHandle, phase: &str, message: &str, conv: Option<&str>) {
+fn emit_status<R: Runtime>(app: &AppHandle<R>, phase: &str, message: &str, conv: Option<&str>) {
     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
     let mut payload = json!({"phase": phase, "message": message, "detail": "", "ts": ts});
     if let Some(c) = conv { payload["conversationId"] = json!(c); }
     let _ = app.emit("agent-status", payload);
 }
 
-fn emit_chat_text(app: &AppHandle, conv: Option<&str>, text: &str) {
+fn emit_chat_text<R: Runtime>(app: &AppHandle<R>, conv: Option<&str>, text: &str) {
     match conv {
         Some(c) => { let _ = app.emit("chat-chunk", json!({"text": text, "conversationId": c})); }
         None => { let _ = app.emit("chat-chunk", text.to_string()); }
     }
 }
 
-fn emit_chat_reasoning(app: &AppHandle, conv: Option<&str>, text: &str) {
+fn emit_chat_reasoning<R: Runtime>(app: &AppHandle<R>, conv: Option<&str>, text: &str) {
     match conv {
         Some(c) => { let _ = app.emit("chat-reasoning", json!({"text": text, "conversationId": c})); }
         None => { let _ = app.emit("chat-reasoning", text.to_string()); }
     }
 }
 
-fn emit_activity(app: &AppHandle, call_id: &str, name: &str, arguments: &Value, status: &str, duration_ms: i64, conv: Option<&str>) {
+fn emit_activity<R: Runtime>(app: &AppHandle<R>, call_id: &str, name: &str, arguments: &Value, status: &str, duration_ms: i64, conv: Option<&str>) {
     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
     let mut payload = json!({"callId": call_id, "name": name, "arguments": arguments, "status": status, "durationMs": duration_ms, "ts": ts});
     if let Some(c) = conv { payload["conversationId"] = json!(c); }
@@ -275,7 +429,7 @@ fn apply_tool_update(activities: &mut Vec<Value>, starts: &mut HashMap<String, I
     name
 }
 
-fn route_update(app: &AppHandle, sink: &Arc<SessionSink>, update: &Value) {
+fn route_update<R: Runtime>(app: &AppHandle<R>, sink: &Arc<SessionSink>, update: &Value) {
     sink.touch();
     let kind = update.get("sessionUpdate").and_then(|v| v.as_str()).unwrap_or("");
     let conv = sink.conv_tag.as_deref();
@@ -328,6 +482,108 @@ fn route_update(app: &AppHandle, sink: &Arc<SessionSink>, update: &Value) {
 // Supervisor: process lifecycle + JSON-RPC plumbing
 // ---------------------------------------------------------------------------
 
+/// Resolve (python, hermes root) for in-process local mode: bundled
+/// layout (<root>/python/bin/python3.14) or installed checkout
+/// (~/.hermes/hermes-agent + ~/.hermes/tools/python-*).
+fn resolve_local_runtime(bin: &Path) -> Option<(PathBuf, PathBuf)> {
+    if let Some(root) = bin.parent().and_then(|b| b.parent()) {
+        let py = root.join("python/bin/python3.14");
+        if path_exists(&py) { return Some((py, root.to_path_buf())); }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let root = PathBuf::from(&home).join(".hermes/hermes-agent");
+        if root.is_dir() {
+            let tools = PathBuf::from(&home).join(".hermes/tools");
+            if let Ok(rd) = std::fs::read_dir(&tools) {
+                for e in rd.flatten() {
+                    let py = e.path().join("bin/python3.14");
+                    if path_exists(&py) { return Some((py, root)); }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn site_packages(root: &Path) -> Option<PathBuf> {
+    let lib = root.join(".venv/lib");
+    if let Ok(rd) = std::fs::read_dir(&lib) {
+        for e in rd.flatten() {
+            let sp = e.path().join("site-packages");
+            if sp.is_dir() { return Some(sp); }
+        }
+    }
+    None
+}
+
+fn route_host_event<R: Runtime>(app: &AppHandle<R>, sink: &Arc<SessionSink>, obj: &Value) {
+    sink.touch();
+    let conv = sink.conv_tag.as_deref();
+    let ty = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    match ty {
+        "text" => {
+            let text = obj.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if !text.is_empty() {
+                if let Ok(mut ft) = sink.first_text_ms.lock() {
+                    if ft.is_none() {
+                        if let Ok(rs) = sink.run_start.lock() {
+                            if let Some(t0) = *rs { *ft = Some(t0.elapsed().as_millis() as i64); }
+                        }
+                    }
+                }
+                if let Ok(mut g) = sink.text.lock() { g.push_str(&text); }
+                emit_chat_text(app, conv, &text);
+            }
+        }
+        "reasoning" => {
+            let text = obj.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if !text.is_empty() {
+                if let Ok(mut g) = sink.reasoning.lock() { g.push_str(&text); }
+                emit_chat_reasoning(app, conv, &text);
+            }
+        }
+        "tool_start" => {
+            let id = obj.get("id").and_then(|v| v.as_str()).unwrap_or("tool").to_string();
+            let name = obj.get("name").and_then(|v| v.as_str()).unwrap_or("tool").to_string();
+            let args_v = obj.get("args").cloned().unwrap_or_else(|| json!({}));
+            let args_val: Value = if let Some(s) = args_v.as_str() {
+                serde_json::from_str(s).unwrap_or_else(|_| json!({"preview": s}))
+            } else { args_v };
+            {
+                let mut starts = sink.starts.lock().unwrap();
+                if !starts.contains_key(&id) { starts.insert(id.clone(), Instant::now()); }
+                let mut acts = sink.activities.lock().unwrap();
+                apply_tool_update(&mut acts, &mut starts, &id, Some(&name), Some(&args_val), Some("in_progress"), "");
+            }
+            emit_activity(app, &id, &name, &json!({}), "running", 0, conv);
+            emit_status(app, "tool", &format!("Running {}", name), conv);
+        }
+        "tool_done" => {
+            let id = obj.get("id").and_then(|v| v.as_str()).unwrap_or("tool").to_string();
+            let name = obj.get("name").and_then(|v| v.as_str()).unwrap_or("tool").to_string();
+            let preview = obj.get("result").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let dur = {
+                let mut starts = sink.starts.lock().unwrap();
+                if !starts.contains_key(&id) { starts.insert(id.clone(), Instant::now()); }
+                let d = starts.get(&id).map(|t| t.elapsed().as_millis() as i64).unwrap_or(0);
+                let mut acts = sink.activities.lock().unwrap();
+                apply_tool_update(&mut acts, &mut starts, &id, Some(&name), None, Some("completed"), &preview);
+                d
+            };
+            emit_activity(app, &id, &name, &json!({}), "done", dur, conv);
+            emit_status(app, "tool", &format!("Ran {}", name), conv);
+        }
+        _ => {}
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Mode {
+    None,
+    Local,
+    Gateway,
+}
+
 pub(crate) struct AcpSupervisor {
     child: Mutex<Option<Child>>,
     stdin: Mutex<Option<std::process::ChildStdin>>,
@@ -336,6 +592,8 @@ pub(crate) struct AcpSupervisor {
     by_session: Arc<Mutex<HashMap<String, Arc<SessionSink>>>>,
     by_conv: Arc<Mutex<HashMap<String, Arc<SessionSink>>>>,
     fingerprint: Mutex<String>,
+    mode: Mutex<Mode>,
+    pending_prompts: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<Value>>>>,
 }
 
 impl AcpSupervisor {
@@ -348,7 +606,13 @@ impl AcpSupervisor {
             by_session: Arc::new(Mutex::new(HashMap::new())),
             by_conv: Arc::new(Mutex::new(HashMap::new())),
             fingerprint: Mutex::new(String::new()),
+            mode: Mutex::new(Mode::None),
+            pending_prompts: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    pub(crate) fn mode(&self) -> Mode {
+        self.mode.lock().map(|m| *m).unwrap_or(Mode::None)
     }
 
     pub(crate) fn sink_for_conv(&self, conv: &str) -> Option<Arc<SessionSink>> {
@@ -424,51 +688,136 @@ impl AcpSupervisor {
             if let Some(mut c) = g.take() { let _ = c.kill(); let _ = c.wait(); }
         }
         if let Ok(mut fp) = self.fingerprint.lock() { fp.clear(); }
+        if let Ok(mut m) = self.mode.lock() { *m = Mode::None; }
     }
 
     /// Ensure the sidecar is running with the requested provider config.
     /// Respawns when the fingerprint (bin/provider/model/base) changes.
-    pub(crate) async fn ensure_started(self: &Arc<Self>, app: &AppHandle, bin: &Path, provider_id: &str, model: &str, base_url: &str, api_key: &str, effort_tier: &str, system_prompt: &str, mcp: Option<&McpCfg>) -> Result<(), String> {
+    pub(crate) async fn ensure_started<R: Runtime>(self: &Arc<Self>, app: &AppHandle<R>, bin: &Path, provider_id: &str, model: &str, base_url: &str, api_key: &str, effort_tier: &str, system_prompt: &str, mcp: Option<&McpCfg>) -> Result<(), String> {
         let home = managed_hermes_home(app);
-        write_hermes_config(&home, provider_id, model, base_url, effort_tier, system_prompt, mcp);
-        let fp = format!("{}|{}|{}|{}|{}", bin.display(), provider_id, model, base_url,
-            mcp.map(|m| format!("{}|{}|{}|{}", m.bin.display(), m.sock, m.token, m.local_only)).unwrap_or_default());
+        write_hermes_config(&home, provider_id, model, base_url, effort_tier, system_prompt, mcp, api_key);
+        let ctx_len = crate::llm::provider_context(provider_id, model).unwrap_or(0);
+        let (mapped_provider, mapped_base, _) = hermes_provider_for(provider_id, base_url);
+        let local_rt = resolve_local_runtime(bin);
+        let fp = format!("{}|{}|{}|{}|{}|{}|{}|{}", bin.display(), mapped_provider, model, mapped_base.as_deref().unwrap_or(""), ctx_len,
+            mcp.map(|m| format!("{}|{}|{}|{}", m.bin.display(), m.sock, m.token, m.local_only)).unwrap_or_default(),
+            "ts-off-1",
+            if local_rt.is_some() { "local" } else { "gateway" });
         let current = self.fingerprint.lock().map(|g| g.clone()).unwrap_or_default();
         if current == fp && self.is_running() { return Ok(()); }
         self.kill_child();
 
+        // Prefer in-process local mode (bundled python + host script):
+        // same registry scope, so MCP tools resolve reliably.
+        if let Some((py, root)) = local_rt {
+            match self.spawn_local(app, &py, &root, &home, provider_id, base_url, api_key) {
+                Ok(()) => {
+                    if let Ok(mut m) = self.mode.lock() { *m = Mode::Local; }
+                    if let Ok(mut f) = self.fingerprint.lock() { *f = fp; }
+                    if let Some(m) = mcp {
+                        let (tx, mut rx) = tokio::sync::oneshot::channel::<Value>();
+                        if let Ok(mut mp) = self.pending_prompts.lock() { mp.insert("__mcp__".to_string(), tx); }
+                        let _ = self.write_line(&json!({"type": "register_mcp", "servers": {"zenith": {"command": m.bin.to_string_lossy(), "args": [], "env": {"ZENITH_HOST_SOCK": m.sock, "ZENITH_HOST_TOKEN": m.token, "ZENITH_LOCAL_ONLY": if m.local_only { "1" } else { "0" }}}}}).to_string());
+                        match tokio::time::timeout(Duration::from_secs(120), &mut rx).await {
+                            Ok(Ok(v)) => eprintln!("[acp] mcp register result: type={} count={}", v.get("type").and_then(|x| x.as_str()).unwrap_or("?"), v.get("count").and_then(|c| c.as_u64()).unwrap_or(0)),
+                            Ok(Err(_)) => eprintln!("[acp] mcp register: channel closed"),
+                            Err(_) => eprintln!("[acp] mcp register: timed out after 120s"),
+                        }
+                    }
+                    return Ok(());
+                }
+                Err(_) => {
+                    self.kill_child();
+                }
+            }
+        }
+        self.spawn_gateway(app, bin, &home, provider_id, base_url, api_key).await?;
+        if let Ok(mut m) = self.mode.lock() { *m = Mode::Gateway; }
+        if let Ok(mut f) = self.fingerprint.lock() { *f = fp; }
+        Ok(())
+    }
+
+    fn spawn_local<R: Runtime>(self: &Arc<Self>, app: &AppHandle<R>, py: &Path, root: &Path, home: &Path, provider_id: &str, base_url: &str, api_key: &str) -> Result<(), String> {
+        let script = home.join("zenith_host.py");
+        write_if_changed(&script, HOST_PY);
         let log_path = home.join("acp-stderr.log");
         let log_file = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)
             .map_err(|e| format!("hermes log: {}", e))?;
+        let mut cmd = Command::new(py);
+        cmd.arg(&script)
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HERMES_HOME", home)
+            .env("UV_HTTP_TIMEOUT", "180")
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .env("TERM", "xterm-256color")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::from(log_file));
+        if let Some(hd) = std::env::var_os("HOME") { cmd.env("HOME", hd); }
+        if let Ok(v) = std::env::var("UV_CACHE_DIR") { cmd.env("UV_CACHE_DIR", v); }
+        let mut pp = root.to_string_lossy().to_string();
+        if let Some(sp) = site_packages(root) {
+            pp.push(':');
+            pp.push_str(&sp.to_string_lossy());
+        }
+        cmd.env("PYTHONPATH", pp);
+        let (_p, _b, key_env) = hermes_provider_for(provider_id, base_url);
+        if let Some(k) = key_env {
+            let val = if api_key.is_empty() { "zenith-local" } else { api_key };
+            cmd.env(k, val);
+            if k == "GEMINI_API_KEY" { cmd.env("GOOGLE_API_KEY", val); }
+            if k == "OPENAI_API_KEY" { cmd.env("OPENAI_BASE_URL", base_url); }
+        }
+        let mut child = cmd.spawn().map_err(|e| format!("spawn hermes host: {}", e))?;
+        let stdin = child.stdin.take().ok_or_else(|| "host stdin unavailable".to_string())?;
+        let stdout = child.stdout.take().ok_or_else(|| "host stdout unavailable".to_string())?;
+        { let mut g = self.stdin.lock().map_err(|e| e.to_string())?; *g = Some(stdin); }
+        { let mut g = self.child.lock().map_err(|e| e.to_string())?; *g = Some(child); }
+        let sup = Arc::clone(self);
+        let app_r = app.clone();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                let line = line.trim();
+                if line.is_empty() { continue; }
+                sup.handle_host_line(&app_r, line);
+            }
+            if let Ok(mut m) = sup.pending.lock() { m.clear(); }
+            if let Ok(mut m) = sup.pending_prompts.lock() { m.clear(); }
+            if let Ok(mut g) = sup.stdin.lock() { let _ = g.take(); }
+            if let Ok(mut g) = sup.child.lock() { let _ = g.take(); }
+            if let Ok(mut fp) = sup.fingerprint.lock() { fp.clear(); }
+            if let Ok(mut mm) = sup.mode.lock() { *mm = Mode::None; }
+        });
+        Ok(())
+    }
 
+    async fn spawn_gateway<R: Runtime>(self: &Arc<Self>, app: &AppHandle<R>, bin: &Path, home: &Path, provider_id: &str, base_url: &str, api_key: &str) -> Result<(), String> {
+        let log_path = home.join("acp-stderr.log");
+        let log_file = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)
+            .map_err(|e| format!("hermes log: {}", e))?;
         let mut cmd = Command::new(bin);
         cmd.arg("acp")
             .env_clear()
             .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HERMES_HOME", &home)
+            .env("HERMES_HOME", home)
+            .env("UV_HTTP_TIMEOUT", "180")
             .env("TERM", "xterm-256color")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::from(log_file));
         if let Some(home_dir) = std::env::var_os("HOME") { cmd.env("HOME", home_dir); }
+        if let Ok(v) = std::env::var("UV_CACHE_DIR") { cmd.env("UV_CACHE_DIR", v); }
         let (_prov, _base, key_env) = hermes_provider_for(provider_id, base_url);
         if let Some(k) = key_env {
             let val = if api_key.is_empty() { "zenith-local" } else { api_key };
             cmd.env(k, val);
             if k == "GEMINI_API_KEY" { cmd.env("GOOGLE_API_KEY", val); }
+            if k == "OPENAI_API_KEY" { cmd.env("OPENAI_BASE_URL", base_url); }
         }
         let mut child = cmd.spawn().map_err(|e| format!("spawn hermes: {}", e))?;
         let stdin = child.stdin.take().ok_or_else(|| "hermes stdin unavailable".to_string())?;
         let stdout = child.stdout.take().ok_or_else(|| "hermes stdout unavailable".to_string())?;
-        {
-            let mut g = self.stdin.lock().map_err(|e| e.to_string())?;
-            *g = Some(stdin);
-        }
-        {
-            let mut g = self.child.lock().map_err(|e| e.to_string())?;
-            *g = Some(child);
-        }
-        if let Ok(mut g) = self.fingerprint.lock() { *g = fp; }
-
-        // Reader thread: NDJSON lines -> responses / notifications / requests.
+        { let mut g = self.stdin.lock().map_err(|e| e.to_string())?; *g = Some(stdin); }
+        { let mut g = self.child.lock().map_err(|e| e.to_string())?; *g = Some(child); }
         let sup = Arc::clone(self);
         let app_r = app.clone();
         std::thread::spawn(move || {
@@ -479,24 +828,51 @@ impl AcpSupervisor {
                 if line.is_empty() { continue; }
                 sup.handle_line(&app_r, line);
             }
-            // EOF: process died — fail pending and clear state for restart.
             if let Ok(mut m) = sup.pending.lock() { m.clear(); }
+            if let Ok(mut m) = sup.pending_prompts.lock() { m.clear(); }
             if let Ok(mut g) = sup.stdin.lock() { let _ = g.take(); }
             if let Ok(mut g) = sup.child.lock() { let _ = g.take(); }
             if let Ok(mut fp) = sup.fingerprint.lock() { fp.clear(); }
+            if let Ok(mut mm) = sup.mode.lock() { *mm = Mode::None; }
         });
-
-        // Handshake.
-        let _init = self.request("initialize", json!({
+        if let Err(e) = self.request("initialize", json!({
             "protocolVersion": 1,
             "clientCapabilities": {},
             "clientInfo": {"name": "zenith-finance", "version": "0.1.0"}
-        }), 60).await?;
+        }), 180).await {
+            self.kill_child();
+            return Err(e);
+        }
         let _ = self.notify("notifications/initialized", json!({}));
         Ok(())
     }
 
-    fn handle_line(self: &Arc<Self>, app: &AppHandle, line: &str) {
+    fn handle_host_line<R: Runtime>(self: &Arc<Self>, app: &AppHandle<R>, line: &str) {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { return };
+        let ty = v.get("type").and_then(|t| t.as_str()).unwrap_or("").to_string();
+        let conv = v.get("conv").and_then(|c| c.as_str()).unwrap_or("").to_string();
+        match ty.as_str() {
+            "text" | "reasoning" | "tool_start" | "tool_done" => {
+                if let Some(sink) = self.sink_for_conv_or_any(&conv) {
+                    route_host_event(app, &sink, &v);
+                }
+            }
+            "done" | "error" => {
+                if let Some(sink) = self.sink_for_conv(&conv) { sink.touch(); }
+                if let Ok(mut m) = self.pending_prompts.lock() {
+                    if let Some(tx) = m.remove(&conv) { let _ = tx.send(v.clone()); }
+                }
+            }
+            "mcp_registered" | "mcp_error" => {
+                if let Ok(mut m) = self.pending_prompts.lock() {
+                    if let Some(tx) = m.remove("__mcp__") { let _ = tx.send(v.clone()); }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_line<R: Runtime>(self: &Arc<Self>, app: &AppHandle<R>, line: &str) {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return };
         let method = v.get("method").and_then(|m| m.as_str()).map(|s| s.to_string());
         let id = v.get("id").and_then(|i| i.as_i64());
@@ -538,7 +914,7 @@ impl AcpSupervisor {
     }
 }
 
-async fn permission_response(app: &AppHandle, params: &Value) -> Value {
+async fn permission_response<R: Runtime>(app: &AppHandle<R>, params: &Value) -> Value {
     let tool_call = params.get("toolCall");
     let title = tool_call.and_then(|t| t.get("title")).and_then(|t| t.as_str()).unwrap_or("tool call").to_string();
     let detail_raw = tool_call.and_then(|t| t.get("rawInput")).map(|r| r.to_string()).unwrap_or_default();
@@ -572,7 +948,7 @@ fn store_acp_session_id(state: &crate::DbState, conv_id: &str, sid: &str) {
     }
 }
 
-fn cwd_string(app: &AppHandle) -> String {
+fn cwd_string<R: Runtime>(app: &AppHandle<R>) -> String {
     app.path().app_data_dir().map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().to_string())
 }
@@ -586,7 +962,7 @@ fn local_only_from_db(state: &crate::DbState) -> bool {
     }
 }
 
-fn mcp_server_config(_app: &AppHandle, _conv_id: &str, _state: &crate::DbState) -> Value {
+fn mcp_server_config<R: Runtime>(_app: &AppHandle<R>, _conv_id: &str, _state: &crate::DbState) -> Value {
     // No per-session MCP servers: Hermes 0.23.x registers editor-attached
     // servers but they do not reach the canonical turn agent. The
     // config-registered "zenith" server (see write_hermes_config) is the
@@ -626,8 +1002,101 @@ pub(crate) fn hermes_enabled(app: &AppHandle, state: &crate::DbState) -> bool {
 /// Run one chat turn through Hermes ACP. Return shape mirrors
 /// agent::run_rig_chat so services.rs can swap runtimes behind one call:
 /// (content, sources, used_model, reasoning, activities, thinking_ms).
-pub(crate) async fn run_acp_chat(
-    app: AppHandle,
+/// Best-effort: learn the model's context window from the local Ollama
+/// server (/api/show) when not prefetched yet, so Hermes config gets an
+/// accurate model.context_length instead of guessing tiny.
+async fn prefetch_ollama_context(base: &str, model: &str) {
+    let native = base.trim_end_matches('/').trim_end_matches("/v1");
+    let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(5)).build() else { return };
+    if let Ok(resp) = client.post(format!("{}/api/show", native)).json(&json!({"name": model})).send().await {
+        if resp.status().is_success() {
+            if let Ok(v) = resp.json::<Value>().await {
+                let ctx = v.get("context_length").and_then(|x| x.as_u64())
+                    .or_else(|| v.get("model_info").and_then(|m| m.as_object()).and_then(|o| o.iter().find(|(k, _)| k.ends_with("context_length")).and_then(|(_, val)| val.as_u64())));
+                if let Some(n) = ctx { crate::llm::set_provider_context("ollama", model, n as u32); }
+            }
+        }
+    }
+}
+
+async fn run_local_chat<R: Runtime>(
+    app: &AppHandle<R>,
+    sup: &Arc<AcpSupervisor>,
+    pid: &str, mdl: &str, base: &str, key: &str,
+    system_prompt: &str,
+    history: &[Value],
+    prompt_text: &str,
+    conv_tag: Option<String>,
+) -> Result<(String, Vec<Value>, String, String, Vec<Value>, i64), String> {
+    let conv_key = conv_tag.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let (mapped_provider, mapped_base, _) = hermes_provider_for(pid, base);
+    let toolsets: Vec<&str> = if resolve_mcp_bin(app).is_some() { vec!["hermes-cli", "mcp-zenith"] } else { vec!["hermes-cli"] };
+    let cfg = json!({"provider": mapped_provider, "model": mdl, "base_url": mapped_base.unwrap_or_default(), "api_key": key, "toolsets": toolsets, "system": system_prompt});
+    let sink = Arc::new(SessionSink::new(conv_tag.clone()));
+    if let Ok(mut t) = sink.run_start.lock() { *t = Some(Instant::now()); }
+    if let Ok(mut m) = sup.by_conv.lock() { m.insert(conv_key.clone(), Arc::clone(&sink)); }
+    emit_status(app, "thinking", "Thinking…", conv_tag.as_deref());
+    let (tx, mut rx) = tokio::sync::oneshot::channel::<Value>();
+    if let Ok(mut m) = sup.pending_prompts.lock() { m.insert(conv_key.clone(), tx); }
+    sup.write_line(&json!({"type": "prompt", "conv": conv_key, "text": prompt_text, "history": history, "config": cfg}).to_string())?;
+    let mut prompt_err: Option<String> = None;
+    let mut done_obj: Option<Value> = None;
+    loop {
+        match tokio::time::timeout(Duration::from_millis(250), &mut rx).await {
+            Ok(Ok(v)) => {
+                if v.get("type").and_then(|x| x.as_str()) == Some("error") {
+                    prompt_err = Some(format!("hermes error: {}", v.get("error").and_then(|e| e.as_str()).unwrap_or("unknown")));
+                } else { done_obj = Some(v); }
+                break;
+            }
+            Ok(Err(_)) => { prompt_err = Some("hermes connection closed during prompt".into()); break; }
+            Err(_) => {
+                let silent = sink.last_event.lock().map(|x| x.elapsed()).unwrap_or_default();
+                if silent >= Duration::from_secs(STALL_SECS) {
+                    let _ = sup.write_line(&json!({"type": "cancel", "conv": conv_key}).to_string());
+                    prompt_err = Some("hermes stalled (no events); cancelled".into());
+                    break;
+                }
+            }
+        }
+    }
+    if let Ok(mut m) = sup.by_conv.lock() { m.remove(&conv_key); }
+    if let Ok(mut m) = sup.pending_prompts.lock() { m.remove(&conv_key); }
+    let mut text = sink.text.lock().map(|g| g.clone()).unwrap_or_default();
+    let mut reasoning = sink.reasoning.lock().map(|g| g.clone()).unwrap_or_default();
+    if let Some(d) = &done_obj {
+        if text.trim().is_empty() {
+            text = d.get("final").and_then(|f| f.as_str()).unwrap_or("").to_string();
+        }
+        if reasoning.trim().is_empty() {
+            reasoning = d.get("reasoning").and_then(|r| r.as_str()).unwrap_or("").to_string();
+        }
+    }
+    let sources = sink.sources.lock().map(|g| g.clone()).unwrap_or_default();
+    let mut activities = sink.activities.lock().map(|g| g.clone()).unwrap_or_default();
+    let run_start = sink.run_start.lock().ok().and_then(|g| *g).unwrap_or_else(Instant::now);
+    let thinking_ms = sink.first_text_ms.lock().ok().and_then(|g| *g).unwrap_or_else(|| run_start.elapsed().as_millis() as i64);
+    for a in activities.iter_mut() {
+        if a.get("status").and_then(|v| v.as_str()) == Some("running") {
+            a["status"] = json!("done");
+            if let Some(id) = a.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+                if let Ok(starts) = sink.starts.lock() {
+                    if let Some(t0) = starts.get(&id) { a["durationMs"] = json!(t0.elapsed().as_millis() as i64); }
+                }
+            }
+        }
+    }
+    if text.trim().is_empty() {
+        return Err(prompt_err.unwrap_or_else(|| "empty response from model".into()));
+    }
+    let used_model = done_obj.as_ref()
+        .and_then(|d| d.get("served_model").and_then(|s| s.as_str()).filter(|s| !s.is_empty()))
+        .unwrap_or(mdl).to_string();
+    Ok((text, sources, used_model, reasoning, activities, thinking_ms))
+}
+
+pub(crate) async fn run_acp_chat<R: Runtime>(
+    app: AppHandle<R>,
     state: &crate::DbState,
     pid: &str, mdl: &str, base: &str, key: &str,
     system_prompt: &str,
@@ -636,6 +1105,9 @@ pub(crate) async fn run_acp_chat(
     conv_tag: Option<String>,
     effort: crate::llm::EffortConfig,
 ) -> Result<(String, Vec<Value>, String, String, Vec<Value>, i64), String> {
+    if pid == "ollama" && crate::llm::provider_context(pid, mdl).is_none() {
+        prefetch_ollama_context(base, mdl).await;
+    }
     let bin = resolve_hermes_bin(&app).ok_or_else(|| "hermes runtime not found".to_string())?;
     let sup: Arc<AcpSupervisor> = app.state::<Arc<AcpSupervisor>>().inner().clone();
     let mcp_cfg = resolve_mcp_bin(&app).and_then(|mbin| {
@@ -647,13 +1119,16 @@ pub(crate) async fn run_acp_chat(
         })
     });
     sup.ensure_started(&app, &bin, pid, mdl, base, key, effort.tier, system_prompt, mcp_cfg.as_ref()).await?;
+    if sup.mode() == Mode::Local {
+        return run_local_chat(&app, &sup, pid, mdl, base, key, system_prompt, history, prompt_text, conv_tag).await;
+    }
 
     let conv_id = conv_tag.clone().unwrap_or_default();
     let mcp_servers = mcp_server_config(&app, &conv_id, state);
     let mut fresh = false;
     let session_id = match load_acp_session_id(state, &conv_id).filter(|_| !conv_id.is_empty()) {
         Some(sid) => {
-            match sup.request("session/load", json!({"sessionId": sid, "cwd": cwd_string(&app), "mcpServers": mcp_servers}), 30).await {
+            match sup.request("session/load", json!({"sessionId": sid, "cwd": cwd_string(&app), "mcpServers": mcp_servers}), 90).await {
                 Ok(_) => sid,
                 Err(_) => {
                     fresh = true;
@@ -736,8 +1211,8 @@ pub(crate) async fn run_acp_chat(
     Ok((text, sources, mdl.to_string(), reasoning, activities, thinking_ms))
 }
 
-async fn new_acp_session(sup: &Arc<AcpSupervisor>, app: &AppHandle, mcp_servers: Value) -> Result<String, String> {
-    let v = sup.request("session/new", json!({"cwd": cwd_string(app), "mcpServers": mcp_servers}), 30).await?;
+async fn new_acp_session<R: Runtime>(sup: &Arc<AcpSupervisor>, app: &AppHandle<R>, mcp_servers: Value) -> Result<String, String> {
+    let v = sup.request("session/new", json!({"cwd": cwd_string(app), "mcpServers": mcp_servers}), 90).await?;
     v.get("sessionId").and_then(|s| s.as_str()).map(|s| s.to_string())
         .ok_or_else(|| "hermes session/new returned no sessionId".to_string())
 }
@@ -757,7 +1232,7 @@ pub(crate) struct ZenithHostState {
 fn err_reply(msg: &str) -> String { json!({"ok": false, "error": msg}).to_string() }
 fn ok_reply(result: Value) -> String { json!({"ok": true, "result": result}).to_string() }
 
-pub(crate) fn start_host_socket(app: AppHandle) {
+pub(crate) fn start_host_socket<R: Runtime>(app: AppHandle<R>) {
     let token = uuid::Uuid::new_v4().to_string();
     let sock_path = std::env::temp_dir().join(format!("zenith-host-{}.sock", std::process::id()));
     let _ = std::fs::remove_file(&sock_path);
@@ -784,7 +1259,7 @@ pub(crate) fn start_host_socket(app: AppHandle) {
     });
 }
 
-async fn handle_host_op(app: AppHandle, token: String, line: String) -> String {
+async fn handle_host_op<R: Runtime>(app: AppHandle<R>, token: String, line: String) -> String {
     let Ok(v) = serde_json::from_str::<Value>(&line) else { return err_reply("bad json"); };
     if v.get("token").and_then(|t| t.as_str()) != Some(token.as_str()) { return err_reply("unauthorized"); }
     let op = v.get("op").and_then(|o| o.as_str()).unwrap_or("").to_string();
@@ -825,7 +1300,11 @@ const LOCAL_ONLY_BLOCKED: &[&str] = &[
     "browser_scroll", "browser_snapshot", "run_benchmark",
 ];
 
-async fn tool_call_op(app: &AppHandle, args: &Value) -> String {
+fn dedup_lookup(map: &std::collections::HashMap<String, (Instant, String)>, key: &str, window: Duration) -> Option<String> {
+    map.get(key).and_then(|(when, text)| if when.elapsed() < window { Some(text.clone()) } else { None })
+}
+
+async fn tool_call_op<R: Runtime>(app: &AppHandle<R>, args: &Value) -> String {
     use rig::tool::Tool;
     let name = args.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string();
     let conv = args.get("conv").and_then(|c| c.as_str()).unwrap_or("").to_string();
@@ -833,8 +1312,8 @@ async fn tool_call_op(app: &AppHandle, args: &Value) -> String {
     if name.is_empty() { return err_reply("missing tool name"); }
 
     // Local-Only enforcement (host-side, independent of the MCP binary).
-    let local_only = app.state::<crate::DbState>().0.lock()
-        .map(|conn| crate::llm::scoped_setting(&conn, "localOnlyMode").map(|v| v == "true").unwrap_or(false))
+    let local_only = app.try_state::<crate::DbState>()
+        .map(|s| s.0.lock().map(|conn| crate::llm::scoped_setting(&conn, "localOnlyMode").map(|v| v == "true").unwrap_or(false)).unwrap_or(false))
         .unwrap_or(false);
     if local_only && LOCAL_ONLY_BLOCKED.contains(&name.as_str()) {
         return err_reply("Local-Only mode: cloud/web tools are disabled");
@@ -844,11 +1323,9 @@ async fn tool_call_op(app: &AppHandle, args: &Value) -> String {
     let dedup_key = format!("{}:{}", name, arguments.to_string());
     if mutating {
         if let Some(host) = app.try_state::<ZenithHostState>() {
-            if let Ok(mut m) = host.dedup.lock() {
-                if let Some((when, text)) = m.get(&dedup_key) {
-                    if when.elapsed() < Duration::from_secs(120) {
-                        return ok_reply(json!(text.clone()));
-                    }
+            if let Ok(m) = host.dedup.lock() {
+                if let Some(text) = dedup_lookup(&m, &dedup_key, Duration::from_secs(120)) {
+                    return ok_reply(json!(text));
                 }
             }
         }
@@ -927,7 +1404,7 @@ async fn tool_call_op(app: &AppHandle, args: &Value) -> String {
     }
 }
 
-async fn browser_op(app: &AppHandle, op: &str, args: Value) -> String {
+async fn browser_op<R: Runtime>(app: &AppHandle<R>, op: &str, args: Value) -> String {
     use rig::tool::Tool;
     let mut ctx = rig::tool::ToolContext::default();
     let result: Result<String, String> = match op {
@@ -982,13 +1459,14 @@ async fn browser_op(app: &AppHandle, op: &str, args: Value) -> String {
 #[tauri::command]
 pub(crate) fn acp_status(app: AppHandle) -> Value {
     let bin = resolve_hermes_bin(&app);
-    let running = app.try_state::<Arc<AcpSupervisor>>()
-        .map(|s| s.inner().is_running())
-        .unwrap_or(false);
+    let (running, mode_str) = app.try_state::<Arc<AcpSupervisor>>()
+        .map(|s| (s.inner().is_running(), format!("{:?}", s.inner().mode())))
+        .unwrap_or((false, "None".to_string()));
     json!({
         "available": bin.is_some(),
         "bin": bin.map(|p| p.to_string_lossy().to_string()),
         "running": running,
+        "mode": mode_str,
         "mcpBin": resolve_mcp_bin(&app).map(|p| p.to_string_lossy().to_string()),
     })
 }
@@ -1002,15 +1480,50 @@ mod tests {
         assert_eq!(hermes_provider_for("anthropic", "https://api.anthropic.com/v1").0, "anthropic");
         assert_eq!(hermes_provider_for("google", "https://generativelanguage.googleapis.com/v1beta/openai").0, "gemini");
         let (p, b, k) = hermes_provider_for("openrouter", "https://openrouter.ai/api/v1");
-        assert_eq!(p, "custom");
-        assert_eq!(b.as_deref(), Some("https://openrouter.ai/api/v1"));
-        assert_eq!(k, Some("OPENAI_API_KEY"));
+        assert_eq!(p, "openrouter");
+        assert_eq!(b, None);
+        assert_eq!(k, Some("OPENROUTER_API_KEY"));
+        let (p3, b3, k3) = hermes_provider_for("deepseek", "https://api.deepseek.com/v1");
+        assert_eq!(p3, "openai");
+        assert_eq!(b3.as_deref(), Some("https://api.deepseek.com/v1"));
+        assert_eq!(k3, Some("OPENAI_API_KEY"));
         let (p2, b2, _) = hermes_provider_for("ollama", "http://localhost:11434/v1");
         assert_eq!(p2, "ollama");
-        assert_eq!(b2.as_deref(), Some("http://localhost:11434"));
+        assert_eq!(b2.as_deref(), Some("http://localhost:11434/v1"));
         assert_eq!(hermes_reasoning_effort("deep"), Some("xhigh"));
         assert_eq!(hermes_reasoning_effort("default"), None);
         assert_eq!(hermes_reasoning_effort("max"), Some("max"));
+    }
+
+    #[test]
+    fn managed_config_disables_deferral_and_pins_context() {
+        let dir = std::env::temp_dir().join(format!("zenith-acp-cfg-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        crate::llm::set_provider_context("openrouter", "stealth/tinsel-alpha", 262144);
+        write_hermes_config(&dir, "openrouter", "stealth/tinsel-alpha", "https://openrouter.ai/api/v1", "high", "SOUL", None, "test-key");
+        let cfg = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+        assert!(cfg.contains("provider: \"openrouter\""), "{}", cfg);
+        assert!(cfg.contains("context_length: 262144"), "{}", cfg);
+        assert!(cfg.contains("reasoning_effort: \"high\""), "{}", cfg);
+        assert!(cfg.contains("enabled: \"off\""), "tool_search deferral must be off: {}", cfg);
+        let env = std::fs::read_to_string(dir.join(".env")).unwrap();
+        assert_eq!(env, "OPENROUTER_API_KEY=test-key\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join(".env")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "env file must be 0600");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dedup_lookup_expires() {
+        let mut m = std::collections::HashMap::new();
+        m.insert("k".to_string(), (Instant::now(), "cached".to_string()));
+        assert_eq!(dedup_lookup(&m, "k", Duration::from_secs(120)).as_deref(), Some("cached"));
+        assert!(dedup_lookup(&m, "k", Duration::from_secs(0)).is_none());
+        assert!(dedup_lookup(&m, "missing", Duration::from_secs(120)).is_none());
     }
 
     #[test]
@@ -1029,3 +1542,140 @@ mod tests {
         assert_eq!(acts[1].get("status").and_then(|v| v.as_str()), Some("error"));
     }
 }
+
+
+#[cfg(test)]
+mod tests_e2e {
+    use super::*;
+
+    fn run_async<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(f)
+    }
+
+    /// Real-model E2E through the production ACP path (supervisor + MCP
+    /// bridge + host dispatch) on tauri's mock-runtime app. Requires a
+    /// running local Ollama (model from ZENITH_TEST_MODEL, default
+    /// llama3.1:8b) and a hermes binary (ZENITH_HERMES_BIN or
+    /// ~/.local/bin/hermes). Run explicitly:
+    ///   cargo test acp_real_model_e2e -- --ignored --nocapture
+    #[test]
+    #[ignore = "requires local Ollama server + hermes binary; run explicitly"]
+    fn acp_real_model_e2e_and_recovery() {
+        let _guard = crate::llm::real_ollama_gate::lock();
+        let home_dir = std::env::var("HOME").unwrap_or_default();
+        let hermes_bin = std::env::var("ZENITH_HERMES_BIN").ok()
+            .filter(|p| Path::new(p).is_file())
+            .unwrap_or_else(|| format!("{}/.local/bin/hermes", home_dir));
+        std::env::set_var("ZENITH_HERMES_BIN", &hermes_bin);
+        if std::env::var("ZENITH_MCP_BIN").is_err() {
+            if let Ok(exe) = std::env::current_exe() {
+                for anc in exe.ancestors() {
+                    let cand = anc.join("zenith-mcp");
+                    if cand.is_file() {
+                        std::env::set_var("ZENITH_MCP_BIN", cand.to_string_lossy().to_string());
+                        break;
+                    }
+                }
+            }
+        }
+        eprintln!("[e2e] ZENITH_MCP_BIN={:?} ZENITH_HERMES_BIN={:?}", std::env::var("ZENITH_MCP_BIN"), std::env::var("ZENITH_HERMES_BIN"));
+        if std::env::var("ZENITH_HERMES_HOME").is_err() {
+            let spike_home = std::env::temp_dir().join(format!("zenith-acp-e2e-{}", std::process::id()));
+            std::env::set_var("ZENITH_HERMES_HOME", spike_home.to_string_lossy().to_string());
+        }
+
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("mock app");
+        let handle = app.handle().clone();
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::init_db(&conn).unwrap();
+        conn.execute("INSERT INTO conversations (id, title, mode, user_id) VALUES ('e2e-conv-1', 'E2E', 'byok', NULL)", []).unwrap();
+        let db_arc: std::sync::Arc<crate::DbState> = std::sync::Arc::new(crate::DbState(std::sync::Mutex::new(conn)));
+        let db_arc_static: &'static std::sync::Arc<crate::DbState> = Box::leak(Box::new(db_arc.clone()));
+        let db: &'static crate::DbState = &**db_arc_static;
+        handle.manage(db_arc);
+        handle.manage(crate::ConfirmState(std::sync::Mutex::new(std::collections::HashMap::new())));
+        {
+            let conn2 = rusqlite::Connection::open_in_memory().unwrap();
+            crate::init_db(&conn2).unwrap();
+            handle.manage(crate::DbState(std::sync::Mutex::new(conn2)));
+        }
+        let sup = AcpSupervisor::new();
+        handle.manage(sup.clone());
+        start_host_socket(handle.clone());
+
+        let (test_pid, model, test_base, test_key): (String, String, String, String) =
+            if let Ok(k) = std::env::var("ZENITH_TEST_OPENROUTER_KEY") {
+                ("openrouter".into(), std::env::var("ZENITH_TEST_MODEL").unwrap_or_else(|_| "stealth/tinsel-alpha".to_string()), "https://openrouter.ai/api/v1".into(), k)
+            } else {
+                ("ollama".into(), std::env::var("ZENITH_TEST_MODEL").unwrap_or_else(|_| "llama3.1:8b".to_string()), "http://127.0.0.1:11434/v1".into(), String::new())
+            };
+        let effort = crate::llm::effort_from_str("medium");
+        let hist: Vec<Value> = vec![];
+
+        // Phase A: real model turn through Hermes + MCP market_quote.
+        let r1 = run_async(run_acp_chat(
+            handle.clone(), db,
+            &test_pid, &model, &test_base, &test_key,
+            "You are a finance assistant. Use tools for live data.",
+            &hist, "What is the current price of RELIANCE.NS? Use the market quote tool.",
+            Some("e2e-conv-1".to_string()), effort,
+        ));
+        let (content, _sources, _used, _reasoning, activities, _ms) = r1.expect("ACP real-model turn must succeed");
+        eprintln!("E2E activities: {:?}", activities.iter().filter_map(|a| a.get("name").and_then(|v| v.as_str())).collect::<Vec<_>>());
+        eprintln!("E2E content[:300]: {}", &content[..content.len().min(300)]);
+        assert!(!content.trim().is_empty(), "real-model answer must be non-empty");
+        assert!(content.chars().any(|c| c.is_ascii_digit()), "answer should carry a price figure");
+        assert!(!content.contains("didn't answer") && !content.contains("HTTP 404"), "provider error leaked as answer: {:.200}", content);
+        let tool_names: Vec<&str> = activities.iter().filter_map(|a| a.get("name").and_then(|v| v.as_str())).collect();
+        assert!(tool_names.iter().any(|n| n.contains("market_quote")), "market_quote must execute via MCP bridge; activities: {:?}", tool_names);
+
+        // Phase B: resume same conversation (session/load or transcript path).
+        let r2 = run_async(run_acp_chat(
+            handle.clone(), db,
+            &test_pid, &model, &test_base, &test_key,
+            "You are a finance assistant. Use tools for live data.",
+            &hist, "One-line summary of that price?",
+            Some("e2e-conv-1".to_string()), effort,
+        ));
+        let (content2, _s2, _u2, _r2t, _a2, _m2) = r2.expect("resumed turn must succeed");
+        assert!(!content2.trim().is_empty(), "resumed answer must be non-empty");
+        assert!(!content2.contains("didn't answer") && !content2.contains("HTTP 404"), "provider error leaked as resumed answer: {:.200}", content2);
+        eprintln!("E2E resume content[:200]: {}", &content2[..content2.len().min(200)]);
+
+        // Phase C: crash recovery — hanging mock model, kill supervisor child.
+        let (port, _bodies) = crate::llm::test_support::start_mock(|_p, _b| {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            "{}".to_string()
+        });
+        let hang_base = format!("http://127.0.0.1:{}/v1", port);
+        let task = run_async(async move {
+            let hang_base_owned = hang_base.clone();
+            let hist_owned = hist.clone();
+            let fut = async move {
+                run_acp_chat(
+                    handle.clone(), db,
+                    "custom", "mock-hang", &hang_base_owned, "k",
+                    "You are a finance assistant.", &hist_owned,
+                    "quote RELIANCE", Some("e2e-conv-1".to_string()), effort,
+                ).await
+            };
+            tokio::spawn(fut)
+        });
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        sup.kill_child();
+        let outcome = run_async(async move {
+            tokio::time::timeout(std::time::Duration::from_secs(30), task).await
+        });
+        match outcome {
+            Ok(Ok(Err(e))) => eprintln!("crash recovery ok: {}", e),
+            Ok(Ok(Ok(_))) => panic!("crash recovery: expected Err, got success"),
+            Ok(Err(join_err)) => eprintln!("crash recovery ok (join err): {}", join_err),
+            Err(_) => panic!("crash recovery: run_acp_chat did not return within 30s of kill"),
+        }
+        let _ = app;
+    }
+}
+

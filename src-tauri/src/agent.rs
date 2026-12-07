@@ -707,7 +707,7 @@ fn parse_eval_payload(raw: &str) -> Option<Value> {
 }
 
 /// Run JS in the panel webview and await its return value by value.
-async fn eval_json(wv: &tauri::Webview, js: String) -> Option<Value> {
+async fn eval_json<R: tauri::Runtime>(wv: &tauri::Webview<R>, js: String) -> Option<Value> {
     let (tx, rx) = tokio::sync::oneshot::channel::<String>();
     let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
     let slot2 = slot.clone();
@@ -720,15 +720,15 @@ async fn eval_json(wv: &tauri::Webview, js: String) -> Option<Value> {
     parse_eval_payload(&raw)
 }
 
-fn panel_url_string(wv: &tauri::Webview) -> String {
+fn panel_url_string<R: tauri::Runtime>(wv: &tauri::Webview<R>) -> String {
     wv.url().map(|u| u.to_string()).unwrap_or_default()
 }
 
-async fn panel_existing(app: &AppHandle) -> Result<tauri::Webview, String> {
+async fn panel_existing<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<tauri::Webview<R>, String> {
     crate::panel_webview(app).ok_or_else(|| "the right-side Zenith Browser panel is not open yet; use browser_navigate to open a page there first".to_string())
 }
 
-async fn wait_for_navigation(wv: &tauri::Webview) {
+async fn wait_for_navigation<R: tauri::Runtime>(wv: &tauri::Webview<R>) {
     let before = panel_url_string(wv);
     for _ in 0..25 {
         let cur = panel_url_string(wv);
@@ -840,7 +840,7 @@ static LAST_MOUSE: std::sync::Mutex<(f64, f64)> = std::sync::Mutex::new((0.0, 0.
 
 /// Move the REAL OS cursor along a human path to a page point. Returns
 /// the screen coords when trusted input was delivered (macOS), else None.
-async fn human_move_to(app: &AppHandle, page_x: f64, page_y: f64) -> Option<(f64, f64)> {
+async fn human_move_to<R: tauri::Runtime>(app: &AppHandle<R>, page_x: f64, page_y: f64) -> Option<(f64, f64)> {
     #[cfg(target_os = "macos")]
     {
         if let Some((ox, oy)) = crate::panel_screen_origin(app) {
@@ -867,14 +867,14 @@ fn new_cursor_id() -> String {
     format!("zenith-cursor-{}", n % 100_000_000)
 }
 
-async fn cursor_show(wv: &tauri::Webview, id: &str, x: f64, y: f64) {
+async fn cursor_show<R: tauri::Runtime>(wv: &tauri::Webview<R>, id: &str, x: f64, y: f64) {
     let _ = wv.eval(BROWSER_CURSOR_JS.replace("__CID__", id));
     let mv = "(()=>{const c=document.getElementById('__CID__');if(c){c.style.opacity='1';c.style.transform='translate(__X__px,__Y__px)';}return 'ok';})()"
         .replace("__CID__", id).replace("__X__", &format!("{}", x as i64)).replace("__Y__", &format!("{}", y as i64));
     let _ = wv.eval(mv);
 }
 
-async fn cursor_remove(wv: &tauri::Webview, id: &str) {
+async fn cursor_remove<R: tauri::Runtime>(wv: &tauri::Webview<R>, id: &str) {
     let _ = wv.eval(format!("(()=>{{const c=document.getElementById('{}');if(c)c.remove();return 'ok';}})()", id));
 }
 
@@ -961,7 +961,7 @@ fn browser_type_js(text: &str, submit: bool, label: Option<&str>, selector: Opti
     out
 }
 
-async fn cursor_move(wv: &tauri::Webview, id: &str, x: f64, y: f64) {
+async fn cursor_move<R: tauri::Runtime>(wv: &tauri::Webview<R>, id: &str, x: f64, y: f64) {
     cursor_show(wv, id, x, y).await;
 }
 
@@ -981,7 +981,7 @@ fn window_around_query(text: &str, query: Option<&str>) -> String {
 }
 
 /// Read the LIVE panel page DOM (never a background fetch).
-async fn browser_dom_extract(wv: &tauri::Webview, sources: &Sources, query: Option<&str>) -> Value {
+async fn browser_dom_extract<R: tauri::Runtime>(wv: &tauri::Webview<R>, sources: &Sources, query: Option<&str>) -> Value {
     let cur = panel_url_string(wv);
     let Some(v) = eval_json(wv, BROWSER_EXTRACT_JS.to_string()).await else {
         return json!({"error": "could not read the page from the Zenith Browser panel (it may still be loading); try browser_read again", "url": cur});
@@ -1000,7 +1000,7 @@ async fn browser_dom_extract(wv: &tauri::Webview, sources: &Sources, query: Opti
 
 /// Stateless aim: smooth-scroll to the target, settle, measure centre.
 /// Returns (cx, cy, desc) in page viewport coords.
-async fn browser_aim(wv: &tauri::Webview, text: Option<&str>, selector: Option<&str>, ref_idx: Option<usize>) -> Result<(f64, f64, String), Value> {
+async fn browser_aim<R: tauri::Runtime>(wv: &tauri::Webview<R>, text: Option<&str>, selector: Option<&str>, ref_idx: Option<usize>) -> Result<(f64, f64, String), Value> {
     let wanted = selector.or(text).map(|s| s.to_string()).unwrap_or_else(|| ref_idx.map(|i| format!("e{}", i + 1)).unwrap_or_default());
     let first = eval_json(wv, browser_find_js(text, selector, ref_idx, "scroll")).await;
     if first.as_ref().and_then(|v| v.get("found")).and_then(|b| b.as_bool()) != Some(true) {
@@ -1020,7 +1020,7 @@ async fn browser_aim(wv: &tauri::Webview, text: Option<&str>, selector: Option<&
     }
 }
 
-async fn tool_browser_navigate(app: &AppHandle, url: &str, sources: &Sources) -> Value {
+async fn tool_browser_navigate<R: tauri::Runtime>(app: &AppHandle<R>, url: &str, sources: &Sources) -> Value {
     let target = if url.starts_with("https://") || url.starts_with("http://") { url.to_string() } else { format!("https://{}", url) };
     if let Err(e) = guard_public_url(&target).await {
         return json!({"error": e, "url": target});
@@ -1042,7 +1042,7 @@ async fn tool_browser_navigate(app: &AppHandle, url: &str, sources: &Sources) ->
     json!({"action": "navigate", "url": panel_url_string(&wv), "page": page, "hint": "Next: browser_snapshot to list elements with refs, browser_click/browser_type to act, browser_read to re-read the same panel page."})
 }
 
-async fn tool_browser_read(app: &AppHandle, sources: &Sources) -> Value {
+async fn tool_browser_read<R: tauri::Runtime>(app: &AppHandle<R>, sources: &Sources) -> Value {
     let wv = match panel_existing(app).await {
         Ok(w) => w,
         Err(e) => return json!({"error": e}),
@@ -1051,7 +1051,7 @@ async fn tool_browser_read(app: &AppHandle, sources: &Sources) -> Value {
     json!({"action": "read", "url": panel_url_string(&wv), "page": page})
 }
 
-async fn tool_browser_snapshot(app: &AppHandle) -> Value {
+async fn tool_browser_snapshot<R: tauri::Runtime>(app: &AppHandle<R>) -> Value {
     let wv = match panel_existing(app).await {
         Ok(w) => w,
         Err(e) => return json!({"error": e}),
@@ -1072,7 +1072,7 @@ async fn tool_browser_snapshot(app: &AppHandle) -> Value {
     json!({"action": "snapshot", "url": v.get("url").cloned().unwrap_or(json!(panel_url_string(&wv))), "title": v.get("title").cloned().unwrap_or(json!("")), "elements": elements, "hint": "Act by ref, e.g. browser_click with ref e3, or browser_type with ref and text. Refs reset on navigation - snapshot again after navigating."})
 }
 
-async fn tool_browser_click(app: &AppHandle, text: Option<&str>, selector: Option<&str>, ref_id: Option<&str>, sources: &Sources) -> Value {
+async fn tool_browser_click<R: tauri::Runtime>(app: &AppHandle<R>, text: Option<&str>, selector: Option<&str>, ref_id: Option<&str>, sources: &Sources) -> Value {
     if text.unwrap_or("").is_empty() && selector.unwrap_or("").is_empty() && ref_id.unwrap_or("").is_empty() {
         return json!({"error": "provide ref (from browser_snapshot), text (visible label), or selector (CSS) to click"});
     }
@@ -1100,7 +1100,7 @@ async fn tool_browser_click(app: &AppHandle, text: Option<&str>, selector: Optio
     json!({"action": "click", "target": desc, "url": panel_url_string(&wv), "trustedInput": !used_js_fallback, "page": page})
 }
 
-async fn tool_browser_type(app: &AppHandle, text: &str, label: Option<&str>, selector: Option<&str>, ref_id: Option<&str>, submit: bool, sources: &Sources) -> Value {
+async fn tool_browser_type<R: tauri::Runtime>(app: &AppHandle<R>, text: &str, label: Option<&str>, selector: Option<&str>, ref_id: Option<&str>, submit: bool, sources: &Sources) -> Value {
     let wv = match panel_existing(app).await { Ok(w) => w, Err(e) => return json!({"error": e}) };
     let (cx, cy, desc) = match browser_aim(&wv, label, selector, parse_ref_idx(ref_id)).await { Ok(v) => v, Err(e) => return e };
     crate::emit_browser_agent(app, "browser-agent-action", &panel_url_string(&wv), &format!("Typing into {}", desc));
@@ -1133,7 +1133,7 @@ async fn tool_browser_type(app: &AppHandle, text: &str, label: Option<&str>, sel
     json!({"action": "type", "target": desc, "ok": ok, "trustedInput": !used_js_fallback, "url": panel_url_string(&wv), "page": if submit { browser_dom_extract(&wv, sources, None).await } else { json!({"skipped": "read the field with browser_read after typing"}) }})
 }
 
-async fn tool_browser_scroll(app: &AppHandle, direction: &str, amount: f64) -> Value {
+async fn tool_browser_scroll<R: tauri::Runtime>(app: &AppHandle<R>, direction: &str, amount: f64) -> Value {
     let wv = match panel_existing(app).await { Ok(w) => w, Err(e) => return json!({"error": e}) };
     let down = !direction.eq_ignore_ascii_case("up");
     let dy = if down { amount } else { -amount };
@@ -1478,12 +1478,12 @@ pub(crate) struct BrowserTypeArgs {
 }
 
 #[derive(Clone)]
-pub(crate) struct BrowserNavigateTool {
+pub(crate) struct BrowserNavigateTool<R: tauri::Runtime = tauri::Wry> {
     pub(crate) sources: Sources,
-    pub(crate) app: Option<AppHandle>,
+    pub(crate) app: Option<AppHandle<R>>,
     pub(crate) attempts: Attempts,
 }
-impl Tool for BrowserNavigateTool {
+impl<R: tauri::Runtime> Tool for BrowserNavigateTool<R> {
     const NAME: &'static str = "browser_navigate";
     type Error = AgentToolError;
     type Args = UrlArgs;
@@ -1512,11 +1512,11 @@ impl Tool for BrowserNavigateTool {
 }
 
 #[derive(Clone)]
-pub(crate) struct BrowserReadTool {
+pub(crate) struct BrowserReadTool<R: tauri::Runtime = tauri::Wry> {
     pub(crate) sources: Sources,
-    pub(crate) app: Option<AppHandle>,
+    pub(crate) app: Option<AppHandle<R>>,
 }
-impl Tool for BrowserReadTool {
+impl<R: tauri::Runtime> Tool for BrowserReadTool<R> {
     const NAME: &'static str = "browser_read";
     type Error = AgentToolError;
     type Args = extra_tools::EmptyArgs;
@@ -1536,10 +1536,10 @@ impl Tool for BrowserReadTool {
 }
 
 #[derive(Clone)]
-pub(crate) struct BrowserSnapshotTool {
-    pub(crate) app: Option<AppHandle>,
+pub(crate) struct BrowserSnapshotTool<R: tauri::Runtime = tauri::Wry> {
+    pub(crate) app: Option<AppHandle<R>>,
 }
-impl Tool for BrowserSnapshotTool {
+impl<R: tauri::Runtime> Tool for BrowserSnapshotTool<R> {
     const NAME: &'static str = "browser_snapshot";
     type Error = AgentToolError;
     type Args = extra_tools::EmptyArgs;
@@ -1559,11 +1559,11 @@ impl Tool for BrowserSnapshotTool {
 }
 
 #[derive(Clone)]
-pub(crate) struct BrowserClickTool {
+pub(crate) struct BrowserClickTool<R: tauri::Runtime = tauri::Wry> {
     pub(crate) sources: Sources,
-    pub(crate) app: Option<AppHandle>,
+    pub(crate) app: Option<AppHandle<R>>,
 }
-impl Tool for BrowserClickTool {
+impl<R: tauri::Runtime> Tool for BrowserClickTool<R> {
     const NAME: &'static str = "browser_click";
     type Error = AgentToolError;
     type Args = BrowserClickArgs;
@@ -1587,11 +1587,11 @@ impl Tool for BrowserClickTool {
 }
 
 #[derive(Clone)]
-pub(crate) struct BrowserTypeTool {
+pub(crate) struct BrowserTypeTool<R: tauri::Runtime = tauri::Wry> {
     pub(crate) sources: Sources,
-    pub(crate) app: Option<AppHandle>,
+    pub(crate) app: Option<AppHandle<R>>,
 }
-impl Tool for BrowserTypeTool {
+impl<R: tauri::Runtime> Tool for BrowserTypeTool<R> {
     const NAME: &'static str = "browser_type";
     type Error = AgentToolError;
     type Args = BrowserTypeArgs;
@@ -1617,10 +1617,10 @@ impl Tool for BrowserTypeTool {
 }
 
 #[derive(Clone)]
-pub(crate) struct BrowserScrollTool {
-    pub(crate) app: Option<AppHandle>,
+pub(crate) struct BrowserScrollTool<R: tauri::Runtime = tauri::Wry> {
+    pub(crate) app: Option<AppHandle<R>>,
 }
-impl Tool for BrowserScrollTool {
+impl<R: tauri::Runtime> Tool for BrowserScrollTool<R> {
     const NAME: &'static str = "browser_scroll";
     type Error = AgentToolError;
     type Args = BrowserScrollArgs;
@@ -1790,28 +1790,28 @@ fn build_model(provider_id: &str, model: &str, base_url: &str, api_key: &str) ->
     }
 }
 
-fn emit_status(app: &AppHandle, phase: &str, message: &str, conv: Option<&str>) {
+fn emit_status<R: tauri::Runtime>(app: &AppHandle<R>, phase: &str, message: &str, conv: Option<&str>) {
     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
     let mut payload = json!({"phase": phase, "message": message, "detail": "", "ts": ts});
     if let Some(c) = conv { payload["conversationId"] = json!(c); }
     let _ = app.emit("agent-status", payload);
 }
 
-fn emit_chat_text(app: &AppHandle, conv: Option<&str>, text: &str) {
+fn emit_chat_text<R: tauri::Runtime>(app: &AppHandle<R>, conv: Option<&str>, text: &str) {
     match conv {
         Some(c) => { let _ = app.emit("chat-chunk", json!({"text": text, "conversationId": c})); }
         None => { let _ = app.emit("chat-chunk", text.to_string()); }
     }
 }
 
-fn emit_chat_reasoning(app: &AppHandle, conv: Option<&str>, text: &str) {
+fn emit_chat_reasoning<R: tauri::Runtime>(app: &AppHandle<R>, conv: Option<&str>, text: &str) {
     match conv {
         Some(c) => { let _ = app.emit("chat-reasoning", json!({"text": text, "conversationId": c})); }
         None => { let _ = app.emit("chat-reasoning", text.to_string()); }
     }
 }
 
-fn emit_activity(app: &AppHandle, call_id: &str, name: &str, arguments: &Value, status: &str, duration_ms: i64, conv: Option<&str>) {
+fn emit_activity<R: tauri::Runtime>(app: &AppHandle<R>, call_id: &str, name: &str, arguments: &Value, status: &str, duration_ms: i64, conv: Option<&str>) {
     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
     let mut payload = json!({"callId": call_id, "name": name, "arguments": arguments, "status": status, "durationMs": duration_ms, "ts": ts});
     if let Some(c) = conv { payload["conversationId"] = json!(c); }

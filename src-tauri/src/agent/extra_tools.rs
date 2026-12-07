@@ -53,7 +53,7 @@ fn set_scoped_setting(conn: &Connection, key: &str, value: &str) -> Result<(), S
     crate::db_set_setting(conn, &full, value)
 }
 
-fn with_conn<F>(app: &Option<AppHandle>, f: F) -> Value
+fn with_conn<R: tauri::Runtime, F>(app: &Option<AppHandle<R>>, f: F) -> Value
 where
     F: FnOnce(&Connection) -> Result<Value, String>,
 {
@@ -71,7 +71,7 @@ where
     }
 }
 
-async fn confirm_action(app: &Option<AppHandle>, tool: &str, detail: &str) -> bool {
+async fn confirm_action<R: tauri::Runtime>(app: &Option<AppHandle<R>>, tool: &str, detail: &str) -> bool {
     match app {
         Some(handle) => crate::confirm_with_user(handle, tool, detail).await,
         None => false,
@@ -1126,7 +1126,7 @@ fn json_summary(content: &str) -> String {
     }
 }
 
-fn tool_analyze_uploaded_file(app: &Option<AppHandle>, file_id: &str, query: &str) -> Value {
+fn tool_analyze_uploaded_file<R: tauri::Runtime>(app: &Option<AppHandle<R>>, file_id: &str, query: &str) -> Value {
     with_conn(app, |conn| {
         let row = conn
             .query_row(
@@ -1166,7 +1166,7 @@ fn tool_analyze_uploaded_file(app: &Option<AppHandle>, file_id: &str, query: &st
         }))
     })
 }
-fn tool_get_settings(app: &Option<AppHandle>) -> Value {
+fn tool_get_settings<R: tauri::Runtime>(app: &Option<AppHandle<R>>) -> Value {
     with_conn(app, |conn| {
         let selected_provider = scoped_setting(conn, "selectedProvider").unwrap_or_else(|| "openai".into());
         let selected_model = scoped_setting(conn, "selectedModel").unwrap_or_else(|| "gpt-4o".into());
@@ -1195,7 +1195,7 @@ fn tool_get_settings(app: &Option<AppHandle>) -> Value {
     })
 }
 
-fn tool_update_settings(app: &Option<AppHandle>, key: &str, value: &str) -> Value {
+fn tool_update_settings<R: tauri::Runtime>(app: &Option<AppHandle<R>>, key: &str, value: &str) -> Value {
     with_conn(app, |conn| {
         let valid = ["selectedProvider", "selectedModel", "customBaseUrl"];
         if !valid.contains(&key) {
@@ -1215,7 +1215,7 @@ fn tool_update_settings(app: &Option<AppHandle>, key: &str, value: &str) -> Valu
     })
 }
 
-fn tool_get_conversation_history(app: &Option<AppHandle>, args: &HistoryArgs) -> Value {
+fn tool_get_conversation_history<R: tauri::Runtime>(app: &Option<AppHandle<R>>, args: &HistoryArgs) -> Value {
     with_conn(app, |conn| {
         match args.action.as_str() {
             "list" => {
@@ -1282,7 +1282,7 @@ fn tool_get_conversation_history(app: &Option<AppHandle>, args: &HistoryArgs) ->
         }
     })
 }
-async fn tool_get_portfolio(app: &Option<AppHandle>, action: &str, holding_id: Option<&str>) -> Value {
+async fn tool_get_portfolio<R: tauri::Runtime>(app: &Option<AppHandle<R>>, action: &str, holding_id: Option<&str>) -> Value {
     if action == "transactions" {
         return with_conn(app, |conn| {
             let Some(hid) = holding_id.filter(|s| !s.is_empty()) else {
@@ -1394,7 +1394,7 @@ async fn tool_get_portfolio(app: &Option<AppHandle>, action: &str, holding_id: O
         "total_pnl": total_value - total_cost, "holdings": enriched,
     })
 }
-fn tool_manage_holding(app: &Option<AppHandle>, args: &ManageHoldingArgs) -> Value {
+fn tool_manage_holding<R: tauri::Runtime>(app: &Option<AppHandle<R>>, args: &ManageHoldingArgs) -> Value {
     with_conn(app, |conn| {
         let Some(user_id) = crate::session_user_id(conn) else {
             return Ok(err_json("Must be logged in to manage holdings"));
@@ -1476,7 +1476,7 @@ fn find_agent(conn: &Connection, id: Option<&str>, name: Option<&str>) -> Result
     Ok(None)
 }
 
-fn tool_manage_agent(app: &Option<AppHandle>, args: &ManageAgentArgs) -> Value {
+fn tool_manage_agent<R: tauri::Runtime>(app: &Option<AppHandle<R>>, args: &ManageAgentArgs) -> Value {
     with_conn(app, |conn| {
         let active_id = crate::db_setting(conn, "active_agent_id").unwrap_or_default();
         match args.action.as_str() {
@@ -1693,7 +1693,7 @@ fn score_answer(answer: &str, question: &Value) -> (f64, f64, Vec<Value>) {
     }
     (total, max_score, details)
 }
-async fn tool_run_benchmark(app: &Option<AppHandle>, action: &str, limit: Option<f64>) -> Value {
+async fn tool_run_benchmark<R: tauri::Runtime>(app: &Option<AppHandle<R>>, action: &str, limit: Option<f64>) -> Value {
     let questions_all: Vec<Value> = serde_json::from_str(BENCHMARK_QUESTIONS_JSON).unwrap_or_default();
     match action {
         "questions" => {
@@ -1847,7 +1847,7 @@ fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
-async fn tool_run_backtest(app: &Option<AppHandle>, args: &BacktestArgs) -> Value {
+async fn tool_run_backtest<R: tauri::Runtime>(app: &Option<AppHandle<R>>, args: &BacktestArgs) -> Value {
     let strategy = args.strategy.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "sma_crossover".into());
     match args.action.as_str() {
         "saved" => with_conn(app, |conn| {
@@ -2254,10 +2254,10 @@ pub(crate) struct AnalyzeFileArgs {
 }
 
 #[derive(Clone)]
-pub(crate) struct AnalyzeUploadedFileTool {
-    pub(crate) app: Option<AppHandle>,
+pub(crate) struct AnalyzeUploadedFileTool<R: tauri::Runtime = tauri::Wry> {
+    pub(crate) app: Option<AppHandle<R>>,
 }
-impl Tool for AnalyzeUploadedFileTool {
+impl<R: tauri::Runtime> Tool for AnalyzeUploadedFileTool<R> {
     const NAME: &'static str = "analyze_uploaded_file";
     type Error = AgentToolError;
     type Args = AnalyzeFileArgs;
@@ -2280,10 +2280,10 @@ impl Tool for AnalyzeUploadedFileTool {
 pub(crate) struct EmptyArgs {}
 
 #[derive(Clone)]
-pub(crate) struct GetSettingsTool {
-    pub(crate) app: Option<AppHandle>,
+pub(crate) struct GetSettingsTool<R: tauri::Runtime = tauri::Wry> {
+    pub(crate) app: Option<AppHandle<R>>,
 }
-impl Tool for GetSettingsTool {
+impl<R: tauri::Runtime> Tool for GetSettingsTool<R> {
     const NAME: &'static str = "get_settings";
     type Error = AgentToolError;
     type Args = EmptyArgs;
@@ -2306,10 +2306,10 @@ pub(crate) struct UpdateSettingsArgs {
 }
 
 #[derive(Clone)]
-pub(crate) struct UpdateSettingsTool {
-    pub(crate) app: Option<AppHandle>,
+pub(crate) struct UpdateSettingsTool<R: tauri::Runtime = tauri::Wry> {
+    pub(crate) app: Option<AppHandle<R>>,
 }
-impl Tool for UpdateSettingsTool {
+impl<R: tauri::Runtime> Tool for UpdateSettingsTool<R> {
     const NAME: &'static str = "update_settings";
     type Error = AgentToolError;
     type Args = UpdateSettingsArgs;
@@ -2341,10 +2341,10 @@ pub(crate) struct HistoryArgs {
 }
 
 #[derive(Clone)]
-pub(crate) struct GetConversationHistoryTool {
-    pub(crate) app: Option<AppHandle>,
+pub(crate) struct GetConversationHistoryTool<R: tauri::Runtime = tauri::Wry> {
+    pub(crate) app: Option<AppHandle<R>>,
 }
-impl Tool for GetConversationHistoryTool {
+impl<R: tauri::Runtime> Tool for GetConversationHistoryTool<R> {
     const NAME: &'static str = "get_conversation_history";
     type Error = AgentToolError;
     type Args = HistoryArgs;
@@ -2371,10 +2371,10 @@ pub(crate) struct GetPortfolioArgs {
 }
 
 #[derive(Clone)]
-pub(crate) struct GetPortfolioTool {
-    pub(crate) app: Option<AppHandle>,
+pub(crate) struct GetPortfolioTool<R: tauri::Runtime = tauri::Wry> {
+    pub(crate) app: Option<AppHandle<R>>,
 }
-impl Tool for GetPortfolioTool {
+impl<R: tauri::Runtime> Tool for GetPortfolioTool<R> {
     const NAME: &'static str = "get_portfolio";
     type Error = AgentToolError;
     type Args = GetPortfolioArgs;
@@ -2404,10 +2404,10 @@ pub(crate) struct ManageHoldingArgs {
 }
 
 #[derive(Clone)]
-pub(crate) struct ManageHoldingTool {
-    pub(crate) app: Option<AppHandle>,
+pub(crate) struct ManageHoldingTool<R: tauri::Runtime = tauri::Wry> {
+    pub(crate) app: Option<AppHandle<R>>,
 }
-impl Tool for ManageHoldingTool {
+impl<R: tauri::Runtime> Tool for ManageHoldingTool<R> {
     const NAME: &'static str = "manage_holding";
     type Error = AgentToolError;
     type Args = ManageHoldingArgs;
@@ -2452,10 +2452,10 @@ pub(crate) struct ManageAgentArgs {
 }
 
 #[derive(Clone)]
-pub(crate) struct ManageAgentTool {
-    pub(crate) app: Option<AppHandle>,
+pub(crate) struct ManageAgentTool<R: tauri::Runtime = tauri::Wry> {
+    pub(crate) app: Option<AppHandle<R>>,
 }
-impl Tool for ManageAgentTool {
+impl<R: tauri::Runtime> Tool for ManageAgentTool<R> {
     const NAME: &'static str = "manage_agent";
     type Error = AgentToolError;
     type Args = ManageAgentArgs;
@@ -2491,10 +2491,10 @@ pub(crate) struct RunBenchmarkArgs {
 }
 
 #[derive(Clone)]
-pub(crate) struct RunBenchmarkTool {
-    pub(crate) app: Option<AppHandle>,
+pub(crate) struct RunBenchmarkTool<R: tauri::Runtime = tauri::Wry> {
+    pub(crate) app: Option<AppHandle<R>>,
 }
-impl Tool for RunBenchmarkTool {
+impl<R: tauri::Runtime> Tool for RunBenchmarkTool<R> {
     const NAME: &'static str = "run_benchmark";
     type Error = AgentToolError;
     type Args = RunBenchmarkArgs;
@@ -2526,10 +2526,10 @@ pub(crate) struct BacktestArgs {
 }
 
 #[derive(Clone)]
-pub(crate) struct RunBacktestTool {
-    pub(crate) app: Option<AppHandle>,
+pub(crate) struct RunBacktestTool<R: tauri::Runtime = tauri::Wry> {
+    pub(crate) app: Option<AppHandle<R>>,
 }
-impl Tool for RunBacktestTool {
+impl<R: tauri::Runtime> Tool for RunBacktestTool<R> {
     const NAME: &'static str = "run_backtest";
     type Error = AgentToolError;
     type Args = BacktestArgs;

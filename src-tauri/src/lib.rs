@@ -1157,7 +1157,7 @@ fn persist_provider_model_meta(conn: &Connection, provider: &str, ids: &[String]
 /// and persist it, so context sizes are provider-sourced before the
 /// first chat. Errors are ignored per provider (offline/no key simply
 /// leaves that provider unprefetched until fetched interactively).
-async fn prefetch_all_provider_meta(app: tauri::AppHandle) {
+async fn prefetch_all_provider_meta<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
     use tauri::Manager;
     let Some(state) = app.try_state::<DbState>() else { return };
     let provider_ids: Vec<String> = {
@@ -1292,7 +1292,7 @@ fn register_panel_tab(label: &str, make_active: bool) {
     }
 }
 
-fn emit_tabs_changed(app: &tauri::AppHandle) {
+fn emit_tabs_changed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     use tauri::Emitter as _;
     use tauri::Manager as _;
     let tabs: Vec<Value> = panel_tab_labels().iter().map(|l| {
@@ -1346,7 +1346,7 @@ const clean=()=>{try{document.querySelectorAll(SEL).forEach(e=>e.remove());docum
 if(document.documentElement){clean();new MutationObserver(clean).observe(document.documentElement,{childList:true,subtree:true});}
 }catch(e){}})()"##;
 
-pub(crate) fn adblock_enabled_for(app: &tauri::AppHandle) -> bool {
+pub(crate) fn adblock_enabled_for<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
     use tauri::Manager as _;
     let Some(state) = app.try_state::<DbState>() else { return true };
     // Never block (potentially the main thread) on the DB lock: a chat or
@@ -1376,7 +1376,7 @@ fn panel_domain_of(url: &str) -> String {
 
 /// On finished page load: read the real title and notify the renderer so
 /// Recent history updates instantly (no polling lag).
-fn spawn_history_emit(app: tauri::AppHandle, wv: tauri::Webview, url: String) {
+fn spawn_history_emit<R: tauri::Runtime>(app: tauri::AppHandle<R>, wv: tauri::Webview<R>, url: String) {
     std::thread::spawn(move || {
         use tauri::Emitter as _;
         let domain = panel_domain_of(&url);
@@ -1405,7 +1405,7 @@ fn tab_log(msg: &str) {
 }
 
 /// The one panel builder: Safari UA, adblock (when enabled), history hook.
-fn build_panel_builder(app: &tauri::AppHandle, label: &str, url: tauri::WebviewUrl) -> tauri::webview::WebviewBuilder<tauri::Wry> {
+fn build_panel_builder<R: tauri::Runtime>(app: &tauri::AppHandle<R>, label: &str, url: tauri::WebviewUrl) -> tauri::webview::WebviewBuilder<R> {
     let adblock = adblock_enabled_for(app);
     let app2 = app.clone();
     let mut b = tauri::webview::WebviewBuilder::new(label, url)
@@ -1429,7 +1429,7 @@ fn build_panel_builder(app: &tauri::AppHandle, label: &str, url: tauri::WebviewU
 /// Screen-space origin (points) of the panel webview's top-left corner:
 /// main window content origin + panel rect. Page element rects (CSS px in
 /// the panel) add onto this to give CGEvent screen coordinates.
-pub(crate) fn panel_screen_origin(app: &tauri::AppHandle) -> Option<(f64, f64)> {
+pub(crate) fn panel_screen_origin<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<(f64, f64)> {
     use tauri::Manager as _;
     let (rx, ry, _, _) = last_panel_rect()?;
     // NOTE: never resolve the main window via get_webview_window - it
@@ -1440,7 +1440,7 @@ pub(crate) fn panel_screen_origin(app: &tauri::AppHandle) -> Option<(f64, f64)> 
     Some((pos.x as f64 / scale + rx, pos.y as f64 / scale + ry))
 }
 
-pub(crate) fn panel_webview(app: &tauri::AppHandle) -> Option<tauri::Webview> {
+pub(crate) fn panel_webview<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<tauri::Webview<R>> {
     use tauri::Manager as _;
     let active = active_panel_label();
     app.get_webview(&active)
@@ -1466,12 +1466,12 @@ fn panel_normalize_target(url_text: &str) -> String {
 
 /// Tell the renderer the agent is using the browser (opens the panel on
 /// `browser-agent-open`; updates the "AI browsing" pill on actions).
-pub(crate) fn emit_browser_agent(app: &tauri::AppHandle, event: &str, url: &str, action: &str) {
+pub(crate) fn emit_browser_agent<R: tauri::Runtime>(app: &tauri::AppHandle<R>, event: &str, url: &str, action: &str) {
     use tauri::Emitter as _;
     let _ = app.emit(event, json!({"url": url, "action": action}));
 }
 
-fn create_panel_webview(app: &tauri::AppHandle, target: Option<&str>) -> Result<tauri::Webview, String> {
+fn create_panel_webview<R: tauri::Runtime>(app: &tauri::AppHandle<R>, target: Option<&str>) -> Result<tauri::Webview<R>, String> {
     let window = app.get_window("main").or_else(|| app.windows().into_values().next()).ok_or("main window not found")?;
     let scale = window.scale_factor().unwrap_or(1.0);
     let phys = window.inner_size().map_err(|e| e.to_string())?;
@@ -1492,7 +1492,7 @@ fn create_panel_webview(app: &tauri::AppHandle, target: Option<&str>) -> Result<
     Ok(wv)
 }
 
-pub(crate) fn panel_navigate_to(wv: &tauri::Webview, target: &str) -> Result<(), String> {
+pub(crate) fn panel_navigate_to<R: tauri::Runtime>(wv: &tauri::Webview<R>, target: &str) -> Result<(), String> {
     let url = if panel_is_start_target(target) {
         panel_start_url()
     } else {
@@ -1505,7 +1505,7 @@ pub(crate) fn panel_navigate_to(wv: &tauri::Webview, target: &str) -> Result<(),
 /// back instantly, but silent autoplay video/audio is the classic memory
 /// and CPU sink in multi-tab browsing - pausing is the optimization
 /// (no tab is ever closed or capped to save memory).
-fn pause_panel_media(wv: &tauri::Webview) {
+fn pause_panel_media<R: tauri::Runtime>(wv: &tauri::Webview<R>) {
     let _ = wv.eval("document.querySelectorAll('video,audio').forEach(m=>{try{m.pause()}catch(e){}});");
 }
 
@@ -1513,7 +1513,7 @@ fn pause_panel_media(wv: &tauri::Webview) {
 /// navigating it. Asks the frontend first (it owns the exact rect via
 /// its toolbar/body div and creates the child at the right place);
 /// falls back to creating the child at a default right-docked rect.
-pub(crate) async fn ensure_agent_panel(app: &tauri::AppHandle, url: Option<&str>) -> Result<tauri::Webview, String> {
+pub(crate) async fn ensure_agent_panel<R: tauri::Runtime>(app: &tauri::AppHandle<R>, url: Option<&str>) -> Result<tauri::Webview<R>, String> {
     emit_browser_agent(app, "browser-agent-open", url.unwrap_or("__home__"), "Opening Zenith Browser");
     for _ in 0..40 {
         if let Some(wv) = panel_webview(app) {
@@ -1531,14 +1531,14 @@ pub(crate) async fn ensure_agent_panel(app: &tauri::AppHandle, url: Option<&str>
 }
 
 #[tauri::command]
-async fn browser_open(app: tauri::AppHandle, payload: Option<Value>) -> Result<bool, String> {
+async fn browser_open<R: tauri::Runtime>(app: tauri::AppHandle<R>, payload: Option<Value>) -> Result<bool, String> {
     let url = payload_str(&payload, "url").unwrap_or_default();
     ensure_agent_panel(&app, Some(&url)).await?;
     Ok(true)
 }
 
 #[tauri::command]
-fn browser_close(app: tauri::AppHandle) -> Result<bool, String> {
+fn browser_close<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<bool, String> {
     if let Some(wv) = panel_webview(&app) { let _ = wv.close(); }
     Ok(true)
 }
@@ -1549,7 +1549,7 @@ fn panel_rect(payload: &Option<Value>) -> (f64, f64, f64, f64) {
 }
 
 #[tauri::command]
-async fn browser_panel_open(app: tauri::AppHandle, payload: Option<Value>) -> Result<bool, String> {
+async fn browser_panel_open<R: tauri::Runtime>(app: tauri::AppHandle<R>, payload: Option<Value>) -> Result<bool, String> {
     let url_text = payload_str(&payload, "url").unwrap_or_default();
     let navigate = payload.as_ref().and_then(|p| p.get("navigate")).and_then(|v| v.as_bool()).unwrap_or(false);
     let (x, y, w, h) = panel_rect(&payload);
@@ -1580,7 +1580,7 @@ async fn browser_panel_open(app: tauri::AppHandle, payload: Option<Value>) -> Re
 }
 
 #[tauri::command]
-fn browser_panel_set_rect(app: tauri::AppHandle, payload: Option<Value>) -> Result<bool, String> {
+fn browser_panel_set_rect<R: tauri::Runtime>(app: tauri::AppHandle<R>, payload: Option<Value>) -> Result<bool, String> {
     use tauri::Manager as _;
     let (x, y, w, h) = panel_rect(&payload);
     set_last_panel_rect(x, y, w, h);
@@ -1597,7 +1597,7 @@ fn browser_panel_set_rect(app: tauri::AppHandle, payload: Option<Value>) -> Resu
 }
 
 #[tauri::command]
-fn browser_panel_hide(app: tauri::AppHandle) -> Result<bool, String> {
+fn browser_panel_hide<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<bool, String> {
     use tauri::Manager as _;
     if let Some(wv) = panel_webview(&app) { pause_panel_media(&wv); }
     for label in panel_tab_labels() {
@@ -1608,7 +1608,7 @@ fn browser_panel_hide(app: tauri::AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn browser_panel_navigate(app: tauri::AppHandle, payload: Option<Value>) -> Result<bool, String> {
+fn browser_panel_navigate<R: tauri::Runtime>(app: tauri::AppHandle<R>, payload: Option<Value>) -> Result<bool, String> {
     let url_text = payload_str(&payload, "url").unwrap_or_default();
     if let Some(wv) = panel_webview(&app) {
         match url_text.as_str() {
@@ -1622,7 +1622,7 @@ fn browser_panel_navigate(app: tauri::AppHandle, payload: Option<Value>) -> Resu
 }
 
 #[tauri::command]
-fn browser_panel_state(app: tauri::AppHandle) -> Result<Value, String> {
+fn browser_panel_state<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<Value, String> {
     match panel_webview(&app) {
         Some(wv) => Ok(json!({"open": true, "url": wv.url().map(|u| u.to_string()).unwrap_or_default(), "active": active_panel_label(), "tabs": panel_tab_labels().iter().map(|l| json!({"label": l, "url": app.get_webview(l).and_then(|w| w.url().ok()).map(|u| u.to_string()).unwrap_or_default()})).collect::<Vec<_>>()})),
         None => Ok(json!({"open": false, "url": ""})),
@@ -1630,7 +1630,7 @@ fn browser_panel_state(app: tauri::AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
-fn browser_panel_eval(app: tauri::AppHandle, payload: Option<Value>) -> Result<bool, String> {
+fn browser_panel_eval<R: tauri::Runtime>(app: tauri::AppHandle<R>, payload: Option<Value>) -> Result<bool, String> {
     let script = payload_str(&payload, "script").unwrap_or_default();
     if let Some(wv) = panel_webview(&app) {
         if !script.is_empty() { let _ = wv.eval(&script); }
@@ -1639,7 +1639,7 @@ fn browser_panel_eval(app: tauri::AppHandle, payload: Option<Value>) -> Result<b
 }
 
 #[tauri::command]
-async fn browser_panel_new_tab(app: tauri::AppHandle, payload: Option<Value>) -> Result<Value, String> {
+async fn browser_panel_new_tab<R: tauri::Runtime>(app: tauri::AppHandle<R>, payload: Option<Value>) -> Result<Value, String> {
     use tauri::Manager as _;
     let url_text = payload_str(&payload, "url").unwrap_or_default();
     let (x, y, w, h) = panel_rect(&payload);
@@ -1649,7 +1649,7 @@ async fn browser_panel_new_tab(app: tauri::AppHandle, payload: Option<Value>) ->
     tab_log("new_tab window ok");
     // Retry with a fresh label: a failed add_child must never silently
     // swallow the new tab (the old code returned Err into a catch-all).
-    let mut created: Option<tauri::Webview> = None;
+    let mut created: Option<tauri::Webview<R>> = None;
     let mut label = String::new();
     let mut last_err = String::new();
     for attempt in 0..4 {
@@ -1683,7 +1683,7 @@ async fn browser_panel_new_tab(app: tauri::AppHandle, payload: Option<Value>) ->
 }
 
 #[tauri::command]
-fn browser_panel_switch(app: tauri::AppHandle, payload: Option<Value>) -> Result<Value, String> {
+fn browser_panel_switch<R: tauri::Runtime>(app: tauri::AppHandle<R>, payload: Option<Value>) -> Result<Value, String> {
     use tauri::Manager as _;
     let label = payload_str(&payload, "label").unwrap_or_default();
     if label.is_empty() || !panel_tab_labels().contains(&label) {
@@ -1711,7 +1711,7 @@ fn browser_panel_switch(app: tauri::AppHandle, payload: Option<Value>) -> Result
 }
 
 #[tauri::command]
-fn browser_panel_close_tab(app: tauri::AppHandle, payload: Option<Value>) -> Result<Value, String> {
+fn browser_panel_close_tab<R: tauri::Runtime>(app: tauri::AppHandle<R>, payload: Option<Value>) -> Result<Value, String> {
     use tauri::Manager as _;
     let label = payload_str(&payload, "label").unwrap_or_default();
     let labels = panel_tab_labels();
@@ -1737,7 +1737,7 @@ fn browser_panel_close_tab(app: tauri::AppHandle, payload: Option<Value>) -> Res
 }
 
 #[tauri::command]
-fn browser_panel_close(app: tauri::AppHandle) -> Result<bool, String> {
+fn browser_panel_close<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<bool, String> {
     if let Some(wv) = panel_webview(&app) { let _ = wv.close(); }
     Ok(true)
 }
@@ -1759,7 +1759,7 @@ fn agent_confirm_response(state: tauri::State<'_, ConfirmState>, payload: Option
 /// Ask the user to approve a mutating agent action (human-in-the-loop gate).
 /// Emits an agent-confirm-request event; the UI answers via the
 /// agent_confirm_response command. Denies on timeout (120s).
-pub(crate) async fn confirm_with_user(app: &tauri::AppHandle, tool: &str, detail: &str) -> bool {
+pub(crate) async fn confirm_with_user<R: tauri::Runtime>(app: &tauri::AppHandle<R>, tool: &str, detail: &str) -> bool {
     use tauri::Emitter as _;
     use tauri::Manager as _;
     let id = uuid::Uuid::new_v4().to_string();
@@ -1821,6 +1821,23 @@ pub fn run() {
                 // Hermes ACP supervisor + MCP host-callback socket.
                 app.manage(crate::acp::AcpSupervisor::new());
                 crate::acp::start_host_socket(app.handle().clone());
+            }
+            {
+                // Pre-warm the Hermes sidecar in the background so the
+                // first chat does not pay cold-boot dependency setup.
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let sup = handle.state::<std::sync::Arc<crate::acp::AcpSupervisor>>().inner().clone();
+                    let Some(bin) = crate::acp::resolve_hermes_bin(&handle) else { return };
+                    let Some(state) = handle.try_state::<DbState>() else { return };
+                    let (pid, mdl, base, key, effort_tier) = {
+                        let Ok(conn) = state.0.lock() else { return };
+                        let r = crate::llm::resolve_provider(&conn, None, None);
+                        let tier = crate::llm::effort_from_setting(&conn).tier;
+                        (r.0, r.1, r.2, r.3, tier)
+                    };
+                    let _ = sup.ensure_started(&handle, &bin, &pid, &mdl, &base, &key, effort_tier, "", None).await;
+                });
             }
             {
                 // Hydrate the provider-context cache from persisted
