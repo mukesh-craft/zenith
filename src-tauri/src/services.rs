@@ -66,6 +66,26 @@ fn strip_leading_narration(s: &str) -> String {
     s.to_string()
 }
 
+/// Remove leaked pseudo tool-call markup some models emit as text
+/// ("<tool_call>research_symbol...") so it never reaches the user.
+fn strip_tool_call_markup(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    loop {
+        match rest.find("<tool_call>") {
+            None => { out.push_str(rest); break; }
+            Some(i) => {
+                out.push_str(&rest[..i]);
+                match rest[i..].find("</tool_call>") {
+                    Some(j) => { rest = &rest[i + j + "</tool_call>".len()..]; }
+                    None => break,
+                }
+            }
+        }
+    }
+    out.trim_end().to_string()
+}
+
 fn strip_svg_blocks(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -634,6 +654,7 @@ pub(crate) async fn agent_run(app: AppHandle, state: State<'_, crate::DbState>, 
     };
     match result {
         Ok((content, provider_id, model)) => {
+            let content = strip_tool_call_markup(&content);
             let conn = lock_conn(&state)?;
             let _ = conn.execute(
                 "INSERT INTO agent_commands (id, command, response, model, provider, tool_calls) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -1276,7 +1297,7 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
         }
     };
 
-    let full_response = strip_leading_narration(&strip_svg_blocks(&full_response));
+    let full_response = strip_tool_call_markup(&strip_leading_narration(&strip_svg_blocks(&full_response)));
     let full_response = verify_and_revise(&pid, &base, &key, &mdl, &cands, effort, &prompt_text, full_response).await;
     {
         let tool_names: Vec<String> = rig_activities.iter().filter_map(|a| a.get("name").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();

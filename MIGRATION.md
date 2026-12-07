@@ -1068,3 +1068,18 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   GitHub source (web search quota unavailable): Hermes compressor
   (prune-first, cheap aux summarizer, error classification +
   fallback chains) and OpenHands stuck patterns informed this pass.
+
+## Harness boundary-safe stopping (fix mid-batch breaks) (2026-12-07)
+
+- Regression fix: stuck/budget exits no longer break mid tool-batch
+  (which left tool rows spinning forever and leaked pseudo tool-call
+  text as the answer). Stopping now happens only at batch boundaries
+  (pending tool count zero), with a hard stop only 30s past budget.
+- Removed the no-progress consecutive-tools rule (false positives on
+  legitimate batched research); identical-call x3 and identical-
+  error x3 detection remain, now deferred to batch end. Caps relaxed
+  back up (small: 8-32 turns by effort; big: up to 40) - correctness
+  comes from salvage, not tight caps.
+- Leaked <tool_call> markup is stripped at stream time, in backend
+  post-processing, and in the renderer (fixes already-stored chats).
+  Running tool rows are always finalized with real durations.

@@ -405,7 +405,8 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
 }
 
 function renderBlocks(content: string): React.ReactNode[] {
-  const blocks = parseBlocks(content)
+  const cleaned = content.replace(/<tool_call>[\s\S]*?<\/tool_call>/g, '').replace(/<tool_call>[\s\S]*$/, '')
+  const blocks = parseBlocks(cleaned)
   return blocks.map((block, idx) => {
     switch (block.type) {
       case 'heading': {

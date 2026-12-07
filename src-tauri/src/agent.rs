@@ -1841,14 +1841,15 @@ fn model_is_small(model: &str) -> bool {
 fn harness_budget(model: &str, effort: &crate::llm::EffortConfig) -> (usize, u64, u64) {
     let small = model_is_small(model);
     let (turns, wall) = match effort.tier {
-        "low" => (6, 75),
-        "medium" => (12, 150),
-        "high" => (20, 240),
-        "deep" | "xhigh" => (28, 360),
-        "max" => (30, 420),
-        _ => (16, 200),
+        "low" => (10, 120),
+        "medium" => (20, 240),
+        "high" => (32, 420),
+        "deep" | "xhigh" => (40, 600),
+        "max" => (40, 720),
+        _ => (20, 300),
     };
-    let turns = if small { turns.min(18) } else { turns.max(effort.max_turns.min(40)) };
+    let small_cap = match effort.tier { "low" => 8, "medium" => 16, "high" => 24, _ => 32 };
+    let turns = if small { turns.min(small_cap) } else { turns.max(effort.max_turns.min(40)) };
     let idle = if small { 20 } else { 30 };
     (turns, wall, idle)
 }
@@ -1992,16 +1993,24 @@ pub(crate) async fn run_rig_chat(
         // identical errors, and tool calls with no answer-text progress.
         let mut tool_sigs: Vec<String> = Vec::new();
         let mut error_sigs: Vec<String> = Vec::new();
-        let mut tools_since_text: usize = 0;
-        let no_progress_limit: usize = if model_is_small(model_name) { 6 } else { 12 };
+        let mut pending_tools: usize = 0;
+        let mut finish_after_batch = false;
         let mut stuck_reason: Option<String> = None;
         let mut completed_tools: usize = 0;
         loop {
-            if run_start.elapsed().as_secs() >= wall_budget_secs {
-                stuck_reason = Some(format!("time budget ({}s) reached", wall_budget_secs));
+            // Finish only at batch boundaries: never abort mid-batch (that
+            // leaves tool rows spinning and corrupts the turn). Hard stop
+            // only if a single batch itself overruns by 30s past budget.
+            if pending_tools == 0 && finish_after_batch { break; }
+            if run_start.elapsed().as_secs() >= wall_budget_secs + 30 {
+                stuck_reason = stuck_reason.or_else(|| Some(format!("time budget ({}s) reached", wall_budget_secs)));
                 break;
             }
-            let remaining_secs = wall_budget_secs - run_start.elapsed().as_secs();
+            if run_start.elapsed().as_secs() >= wall_budget_secs {
+                stuck_reason = stuck_reason.or_else(|| Some(format!("time budget ({}s) reached", wall_budget_secs)));
+                finish_after_batch = true;
+            }
+            let remaining_secs = wall_budget_secs.saturating_sub(run_start.elapsed().as_secs()).max(1);
             let item = match tokio::time::timeout(std::time::Duration::from_secs(idle_secs.min(remaining_secs.max(1))), stream.next()).await {
                 Ok(Some(it)) => it,
                 Ok(None) => break,
@@ -2027,13 +2036,24 @@ pub(crate) async fn run_rig_chat(
                         final_text.push_str("\n\n");
                     }
                     needs_text_separator = false;
-                    tools_since_text = 0;
                     if first_text_ms.is_none() {
                         first_text_ms = Some(run_start.elapsed().as_millis() as i64);
                     }
-                    emit_chat_text(&app, conv_tag.as_deref(), &text);
-                    final_text.push_str(&text);
-                    emitted_any_text = true;
+                    // Models sometimes leak pseudo tool-call markup as text:
+                    // never stream it - finish from gathered evidence instead.
+                    let clean_text: String = match text.find("<tool_call>") {
+                        Some(idx) => {
+                            finish_after_batch = true;
+                            stuck_reason = stuck_reason.or_else(|| Some("model emitted tool markup as text".to_string()));
+                            text[..idx].to_string()
+                        }
+                        None => text.clone(),
+                    };
+                    if !clean_text.is_empty() {
+                        emit_chat_text(&app, conv_tag.as_deref(), &clean_text);
+                        final_text.push_str(&clean_text);
+                        emitted_any_text = true;
+                    }
                 }
                 Ok(MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Start { kind: PartKind::ToolCall, name, .. }))) => {
                     if let Some(name) = name {
@@ -2051,24 +2071,21 @@ pub(crate) async fn run_rig_chat(
                     if !activities.iter().any(|a| a.get("id").and_then(|v| v.as_str()) == Some(key.as_str())) {
                         activities.push(json!({"id": key, "name": name, "arguments": arguments.clone(), "status": "running", "durationMs": 0}));
                         activity_starts.insert(key.clone(), std::time::Instant::now());
-                    }
-                    let sig = format!("{}:{}", name, serde_json::to_string(&arguments).unwrap_or_default());
-                    tool_sigs.push(sig.clone());
-                    tools_since_text += 1;
-                    let same_call = tool_sigs.iter().filter(|s| *s == &sig).count();
-                    if same_call >= 3 {
-                        stuck_reason = Some(format!("repeated identical tool call {} (x{})", name, same_call));
-                        break;
-                    }
-                    if tools_since_text >= no_progress_limit {
-                        stuck_reason = Some(format!("{} tool calls with no answer progress", tools_since_text));
-                        break;
+                        pending_tools += 1;
+                        let sig = format!("{}:{}", name, serde_json::to_string(&arguments).unwrap_or_default());
+                        tool_sigs.push(sig.clone());
+                        let same_call = tool_sigs.iter().filter(|s| *s == &sig).count();
+                        if same_call >= 3 {
+                            stuck_reason = Some(format!("repeated identical tool call {} (x{})", name, same_call));
+                            finish_after_batch = true;
+                        }
                     }
                     emit_activity(&app, &key, &name, &arguments, "running", 0, conv_tag.as_deref());
                     emit_status(&app, "tool", &format!("Running {}", name), conv_tag.as_deref());
                 }
                 Ok(MultiTurnStreamItem::ToolResult { tool_result }) => {
                     needs_text_separator = true;
+                    pending_tools = pending_tools.saturating_sub(1);
                     let key = format!("{:?}", tool_result.call);
                     let name = tool_result.name.to_string();
                     let duration_ms = activity_starts.get(&key).map(|t| (t.elapsed().as_millis() as i64).max(1)).unwrap_or(0);
@@ -2109,12 +2126,12 @@ pub(crate) async fn run_rig_chat(
                         error_sigs.push(esig.clone());
                         if error_sigs.iter().filter(|s| **s == esig).count() >= 3 {
                             stuck_reason = Some(format!("repeated tool error from {}", name));
+                            finish_after_batch = true;
                         }
                     }
                     if !tool_result.is_error { completed_tools += 1; }
                     emit_activity(&app, &key, &name, &json!({}), status, duration_ms, conv_tag.as_deref());
                     emit_status(&app, "tool", &format!("{} {}", if status == "error" { "Failed" } else { "Ran" }, name), conv_tag.as_deref());
-                    if stuck_reason.is_some() { break; }
                 }
                 Ok(MultiTurnStreamItem::FinalResponse(resp)) => {
                     final_text = resp.output().to_string();
@@ -2130,6 +2147,15 @@ pub(crate) async fn run_rig_chat(
         // a still-live stream makes local/free endpoints serialize and the
         // follow-up hang (tools spinning forever, no answer).
         drop(stream);
+        for a in activities.iter_mut() {
+            if a.get("status").and_then(|v| v.as_str()) == Some("running") {
+                a["status"] = json!("done");
+                let aid = a.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                if let Some(st) = activity_starts.get(&aid) {
+                    a["durationMs"] = json!(st.elapsed().as_millis() as i64);
+                }
+            }
+        }
         let should_finish = stuck_reason.is_some()
             || (stream_err.is_some() && completed_tools > 0)
             || (final_text.trim().is_empty() && !activities.is_empty());
@@ -2544,10 +2570,10 @@ mod tests_harness_budget {
     fn small_models_get_tight_leash_big_models_keep_depth() {
         let low = crate::llm::effort_from_str("low");
         let (t, w, i) = harness_budget("qwen2.5:0.5b", &low);
-        assert!(t <= 6 && w <= 75 && i <= 20, "small low budget: {} {} {}", t, w, i);
+        assert!(t <= 8 && w <= 120 && i <= 20, "small low budget: {} {} {}", t, w, i);
         let deep = crate::llm::effort_from_str("deep");
         let (t2, w2, _) = harness_budget("qwen2.5:0.5b", &deep);
-        assert!(t2 <= 18 && w2 <= 360, "small deep capped: {} {}", t2, w2);
+        assert!(t2 <= 32 && w2 <= 600, "small deep capped: {} {}", t2, w2);
         let (bt, bw, bi) = harness_budget("claude-sonnet-4-5", &deep);
         assert!(bt >= 28 && bw >= 360 && bi == 30, "big deep keeps depth: {} {} {}", bt, bw, bi);
         assert!(model_is_small("llama3.1:8b"));
