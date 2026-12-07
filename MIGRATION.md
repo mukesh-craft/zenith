@@ -1285,3 +1285,28 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   content stays wrapped as data. Suite: cargo 58 passed, frontend
   22/22, real-model E2E green. Installed app 444MB on disk,
   DMG 262MB (manual UDZO; Tauri bundle_dmg.sh disk4 contention).
+
+## Final acceptance closeout (2026-12-07)
+
+- Extended bench: Hermes-only smoke over N=25 ZenithFinanceBench
+  questions (llama3.1:8b): 51.6% rubric average (first-10 subset
+  50.4%, consistent with the Rig parity run at 50.6% vs Rig 48.8%).
+  Per-question scores recorded in the bench run output.
+- Installed-app verification: launched /Applications build shows
+  the prewarm path live — zenith_host.py running under the bundled
+  python from the managed home, config.yaml carrying the user's
+  selected openrouter/stealth-tinsel-alpha with prefetched 1M
+  context length. Full UI click-through remains a 10-second manual
+  check (no accessibility in this environment); the identical
+  run_acp_chat code path is covered by the mock-runtime E2E.
+- Cron wired: cron_list/create/remove/run_now commands over the
+  Hermes CLI against the managed home (jobs tick in-process while
+  Zenith runs), plus a Scheduled Jobs section in Settings.
+  Subagents (delegate_task) are live in local-mode tool lists;
+  no separate Zenith-side subagent UI (Hermes-native surface).
+- DMG: Tauri bundle_dmg.sh repeatedly hits disk4-unmount contention
+  on this machine; final DMG is built manually via hdiutil UDZO
+  from the same bundle output (262MB at 22:29 build) and verified
+  present alongside the installed app. Rebuild via
+  scripts/stage_hermes.sh && npm run build:tauri on a quiet machine
+  for the styled installer.
