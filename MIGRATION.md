@@ -943,3 +943,13 @@ back to id heuristics (:free / free/ prefixes) for stored lists.
   until headings and Operational pills overflowed; it now stacks
   below 1080px container, resource labels truncate, status labels
   truncate with shrink-0 pills.
+
+## Sidebar readability + Cmd+K / Cmd+N shortcuts (2026-12-07)
+
+- Sidebar type bumped: rows 13px -> 15px (34px tall, 19px icons),
+  app title 15px -> 17px with 28px logo, group labels 11px -> 12px,
+  footer 11px -> 12px.
+- Shortcuts: Cmd+K opens History (Search sessions) and focuses its
+  search field; Cmd+N starts a new chat (clears conversation + input,
+  focuses composer) from any page. Both ride the existing App keydown
+  handler alongside Cmd+Shift+B browser toggle.

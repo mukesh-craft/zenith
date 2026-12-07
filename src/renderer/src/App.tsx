@@ -191,9 +191,23 @@ function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey && e.shiftKey && e.key.toLowerCase() === 'b') {
+      if (e.isComposing) return
+      const key = e.key.toLowerCase()
+      if (e.metaKey && e.shiftKey && key === 'b') {
         e.preventDefault()
         setPanelOpen(prev => !prev)
+        return
+      }
+      if (e.metaKey && !e.shiftKey && key === 'k') {
+        e.preventDefault()
+        useChatStore.getState().setCurrentPage('history' as any)
+        window.setTimeout(() => window.dispatchEvent(new CustomEvent('zenith:focus-history-search')), 80)
+        return
+      }
+      if (e.metaKey && !e.shiftKey && key === 'n') {
+        e.preventDefault()
+        useChatStore.getState().setCurrentPage('chat' as any)
+        window.setTimeout(() => window.dispatchEvent(new CustomEvent('zenith:new-session')), 80)
       }
     }
     document.addEventListener('keydown', onKey)

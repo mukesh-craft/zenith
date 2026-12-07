@@ -7,9 +7,16 @@ export default function History() {
   const [isSearching, setIsSearching] = useState(false)
   const [isInputFocused, setIsInputFocused] = useState(false)
   const debounceRef = useRef<ReturnType<typeof setTimeout>>()
+  const searchInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     loadConversations()
+  }, [])
+
+  useEffect(() => {
+    const onFocusSearch = () => searchInputRef.current?.focus()
+    window.addEventListener('zenith:focus-history-search', onFocusSearch)
+    return () => window.removeEventListener('zenith:focus-history-search', onFocusSearch)
   }, [])
 
   useEffect(() => {
@@ -83,6 +90,7 @@ export default function History() {
           }`}>
             <span className="material-symbols-outlined text-[18px] text-fog">search</span>
             <input
+              ref={searchInputRef}
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}

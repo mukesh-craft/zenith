@@ -529,6 +529,12 @@ export default function Chat() {
     textareaRef.current?.focus()
   }, [])
 
+  useEffect(() => {
+    const onNew = () => newSession()
+    window.addEventListener('zenith:new-session', onNew)
+    return () => window.removeEventListener('zenith:new-session', onNew)
+  }, [newSession])
+
   const messages = useMemo(() => currentConversation?.messages || [], [currentConversation?.messages])
   const hasMessages = messages.length > 0
 
