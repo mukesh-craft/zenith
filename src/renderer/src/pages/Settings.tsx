@@ -180,8 +180,8 @@ export default function Settings() {
         <label className="flex items-center gap-2.5 mb-4 cursor-pointer select-none">
           <input type="checkbox" checked={browserAdBlock} onChange={(e) => toggleBrowserAdBlock(e.target.checked)} className="accent-[#3CD1C6] h-4 w-4" />
           <span>
-            <span className="text-[13px] text-ivory font-body font-medium block">Zenith Browser ad blocking</span>
-            <span className="text-[11px] text-ash font-body block">Blocks ad networks, ad slots and script popunders in the right-side browser. Applies to tabs opened after toggling.</span>
+            <span className="text-[13px] text-ivory font-body font-medium block">Zenith Browser ad &amp; tracker blocking</span>
+            <span className="text-[11px] text-ash font-body block">Blocks ad networks, analytics/trackers, ad slots and popups in the right-side browser. Applies to tabs opened after toggling.</span>
           </span>
         </label>
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2">

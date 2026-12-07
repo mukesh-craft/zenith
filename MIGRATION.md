@@ -1012,3 +1012,21 @@ back to id heuristics (:free / free/ prefixes) for stored lists.
   renderer link (chat answers, source pills, StockDetail news,
   NewsWeb sources); clicks are preventDefaulted and dispatched to
   the panel only.
+
+## Browser protection v2: trackers + popups + ads (2026-12-07)
+
+- Navigation blocklist expanded from ad networks to analytics/
+  tracking hosts (~55: GA/GTM, Facebook pixel, Bing UET/Clarity,
+  Hotjar, Mixpanel, Segment, Amplitude, Adobe stack, scorecard,
+  quantcast...), matched on exact host or subdomain.
+- Document-start script now patches fetch, XMLHttpRequest and
+  navigator.sendBeacon against tracker hosts (legit requests pass
+  through untouched), removes tracker img/script/link/iframe
+  elements via MutationObserver, and blocks script-dispatched
+  _blank clicks (trusted user clicks still work in-page).
+- Host-side: on_new_window now denies EVERY new-window request -
+  popups/popunders cannot spawn a window at all; in-page browsing
+  (address bar, panel links, agent tools) is unaffected.
+- Verified live in Chromium with the shipped script: tracker fetch
+  rejected, beacon refused, script window.open nulled, tracker img
+  removed, legitimate fetch intact.

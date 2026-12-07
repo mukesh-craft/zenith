@@ -1183,33 +1183,47 @@ fn emit_tabs_changed(app: &tauri::AppHandle) {
     let _ = app.emit("browser-tabs-changed", json!({"tabs": tabs, "active": active_panel_label()}));
 }
 
-/// Well-known ad-serving hosts blocked at navigation time (main frame).
-/// Document-start script handles subresource/element ads; this stops
-/// popunder/redirect navigations to ad networks.
-const AD_HOSTS: &[&str] = &[
+/// Ad + tracker hosts blocked at navigation time (main frame and
+/// subframes). Document-start script handles subresource requests.
+const BLOCK_HOSTS: &[&str] = &[
+    // Ad networks
     "doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google.com",
     "amazon-adsystem.com", "ads.yahoo.com", "pubmatic.com", "rubiconproject.com", "casalemedia.com",
     "criteo.com", "taboola.com", "outbrain.com", "adnxs.com", "xandr.com", "smartadserver.com",
     "adroll.com", "yieldmo.com", "mgid.com", "scorecardresearch.com", "adsrvr.org", "bidswitch.net",
     "openx.net", "spotxchange.com", "adsafeprotected.com", "moatads.com", "tremorvideo.com",
-    "gumgum.com", "sharethrough.com", "triplelift.com", "33across.com", "seedtag.com",
+    "gumgum.com", "sharethrough.com", "triplelift.com", "33across.com", "seedtag.com", "2mdn.net",
+    // Analytics + tracking
+    "google-analytics.com", "googletagmanager.com", "connect.facebook.net", "facebook.net",
+    "analytics.twitter.com", "snap.licdn.com", "bat.bing.com", "tagsrvcs.com", "clarity.ms",
+    "hotjar.com", "fullstory.com", "mixpanel.com", "segment.io", "amplitude.com", "quantserve.com",
+    "krxd.net", "everesttech.net", "demdex.net", "adobedtm.com", "omtrdc.net", "nr-data.net",
 ];
 
-pub(crate) fn is_ad_host(url: &str) -> bool {
+pub(crate) fn is_blocked_host(url: &str) -> bool {
     let host = tauri::Url::parse(url).ok().and_then(|u| u.host_str().map(|s| s.to_lowercase())).unwrap_or_default();
     if host.is_empty() { return false; }
-    AD_HOSTS.iter().any(|h| host == *h || host.ends_with(&format!(".{}", h)))
+    BLOCK_HOSTS.iter().any(|h| host == *h || host.ends_with(&format!(".{}", h)))
 }
 
-/// Document-start adblock-lite: removes known ad slots/iframes (observed
-/// continuously) and blocks script popunders while allowing genuine
-/// user-gesture popups (transient activation from real clicks).
+/// Document-start blocker (runs before page scripts on every load):
+/// patches fetch/XHR/beacon against tracker hosts, gates window.open on
+/// real user activation, kills script-dispatched _blank clicks, and
+/// continuously removes ad slots + tracker elements from the DOM.
 const ADBLOCK_JS: &str = r##"(()=>{try{
+const RE=/(doubleclick\.net|googlesyndication\.com|googleadservices\.com|google-analytics\.com|googletagmanager\.com|connect\.facebook\.net|facebook\.net|analytics\.twitter\.com|snap\.licdn\.com|bat\.bing\.com|tagsrvcs\.com|clarity\.ms|hotjar\.com|fullstory\.com|mixpanel\.com|segment\.io|amplitude\.com|scorecardresearch\.com|quantserve\.com|krxd\.net|everesttech\.net|demdex\.net|adobedtm\.com|omtrdc\.net|nr-data\.net|amazon-adsystem\.com|pubmatic\.com|rubiconproject\.com|criteo\.|taboola\.com|outbrain\.com|adnxs\.com|xandr\.com|smartadserver\.com|adroll\.com|yieldmo\.com|mgid\.com|adsrvr\.org|bidswitch\.net|openx\.net|spotxchange\.com|adsafeprotected\.com|moatads\.com|tremorvideo\.com|gumgum\.com|sharethrough\.com|triplelift\.com|33across\.com|seedtag\.com|2mdn\.net|ads\.yahoo\.com|adservice\.google\.)/i;
+const abs=u=>{try{return new URL(String(u),location.href).href}catch(e){return String(u)}};
+const hit=u=>{try{return !!u&&RE.test(abs(u))}catch(e){return false}};
+if(window.fetch){const of=window.fetch;window.fetch=function(i,init){try{const u=typeof i==='string'?i:(i&&i.url)||'';if(u&&hit(u))return Promise.reject(new TypeError('Blocked'));}catch(e){}return of.call(this,i,init);};}
+const XO=XMLHttpRequest.prototype.open,XS=XMLHttpRequest.prototype.send;
+XMLHttpRequest.prototype.open=function(m,u){this.__zab=hit(u);return XO.apply(this,arguments);};
+XMLHttpRequest.prototype.send=function(){if(this.__zab){const x=this;setTimeout(()=>{try{x.dispatchEvent(new ProgressEvent('error'));}catch(e){}},0);return;}return XS.apply(this,arguments);};
+if(navigator.sendBeacon){const ob=navigator.sendBeacon.bind(navigator);navigator.sendBeacon=function(u,d){return hit(u)?false:ob(u,d);};}
 const origOpen=window.open;
-window.open=function(u){try{if(navigator.userActivation&&navigator.userActivation.isActive){return origOpen.call(window,u);}}catch(e){}return null;};
+window.open=function(u){try{if(navigator.userActivation&&navigator.userActivation.isActive&&u&&!hit(u))return origOpen.call(window,u);}catch(e){}return null;};
+document.addEventListener('click',e=>{try{if(e.isTrusted)return;const a=e.target&&e.target.closest?e.target.closest('a[target="_blank"],[target="_blank"]'):null;if(a)e.preventDefault();}catch(err){}},true);
 const SEL='ins.adsbygoogle,.ad-container,.ad-wrapper,.advertisement,[id^="google_ads_"],iframe[id^="google_ads"],div[data-ad-slot],div[data-google-query-id],.sponsored-ad,.ad-slot';
-const clean=()=>{try{document.querySelectorAll(SEL).forEach(e=>e.remove());
-document.querySelectorAll('iframe').forEach(f=>{const s=(f.src||'')+' '+(f.id||'');if(/doubleclick|googlesyndication|amazon-adsystem|pubmatic|rubiconproject|criteo|taboola|outbrain|adnxs|smartadserver|adsbygoogle/i.test(s))f.remove();});}catch(e){}};
+const clean=()=>{try{document.querySelectorAll(SEL).forEach(e=>e.remove());document.querySelectorAll('iframe,img,script,link').forEach(el=>{const u=el.src||el.href||'';if(u&&hit(u))el.remove();});}catch(e){}};
 if(document.documentElement){clean();new MutationObserver(clean).observe(document.documentElement,{childList:true,subtree:true});}
 }catch(e){}})()"##;
 
@@ -1277,7 +1291,8 @@ fn build_panel_builder(app: &tauri::AppHandle, label: &str, url: tauri::WebviewU
     let app2 = app.clone();
     let mut b = tauri::webview::WebviewBuilder::new(label, url)
         .user_agent(PANEL_UA)
-        .on_navigation(move |u| !adblock || !is_ad_host(u.as_str()))
+        .on_navigation(move |u| !adblock || !is_blocked_host(u.as_str()))
+        .on_new_window(move |_url, _features| tauri::webview::NewWindowResponse::Deny)
         .on_page_load(move |wv, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
                 let u = payload.url().to_string();
@@ -1862,14 +1877,18 @@ mod tests_adblock {
     use super::*;
 
     #[test]
-    fn ad_hosts_match_exact_and_subdomains_only() {
-        assert!(is_ad_host("https://doubleclick.net/ads.js"));
-        assert!(is_ad_host("https://ad.doubleclick.net/x"));
-        assert!(is_ad_host("https://static.criteo.com/lib.js"));
-        assert!(!is_ad_host("https://www.google.com/search?q=x"));
-        assert!(!is_ad_host("https://notdoubleclick.net/x"), "suffix lookalikes must not match");
-        assert!(!is_ad_host("https://finance.yahoo.com/quote/AAPL"));
-        assert!(!is_ad_host("not a url"));
+    fn blocked_hosts_match_ads_and_trackers_only() {
+        assert!(is_blocked_host("https://doubleclick.net/ads.js"));
+        assert!(is_blocked_host("https://ad.doubleclick.net/x"));
+        assert!(is_blocked_host("https://static.criteo.com/lib.js"));
+        assert!(is_blocked_host("https://www.google-analytics.com/g/collect"));
+        assert!(is_blocked_host("https://connect.facebook.net/en_US/fbevents.js"));
+        assert!(is_blocked_host("https://bat.bing.com/bat.js"));
+        assert!(!is_blocked_host("https://www.google.com/search?q=x"));
+        assert!(!is_blocked_host("https://www.facebook.com/"), "main social domains stay usable");
+        assert!(!is_blocked_host("https://notdoubleclick.net/x"), "suffix lookalikes must not match");
+        assert!(!is_blocked_host("https://finance.yahoo.com/quote/AAPL"));
+        assert!(!is_blocked_host("not a url"));
     }
 
     #[test]
@@ -1877,5 +1896,8 @@ mod tests_adblock {
         assert!(ADBLOCK_JS.contains("userActivation"), "gesture-gated popup handling");
         assert!(ADBLOCK_JS.contains("MutationObserver"), "dynamic ad removal");
         assert!(ADBLOCK_JS.contains("doubleclick"), "known ad iframe hosts");
+        assert!(ADBLOCK_JS.contains("sendBeacon"), "beacon blocking");
+        assert!(ADBLOCK_JS.contains("XMLHttpRequest"), "XHR blocking");
+        assert!(ADBLOCK_JS.contains("google-analytics"), "tracker hosts");
     }
 }
