@@ -1498,9 +1498,10 @@ fn browser_panel_new_tab(app: tauri::AppHandle, payload: Option<Value>) -> Resul
     let mut created: Option<tauri::Webview> = None;
     let mut label = String::new();
     let mut last_err = String::new();
-    for _ in 0..3 {
+    for attempt in 0..4 {
         let n = PANEL_TAB_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        label = format!("browser-panel-{}", n);
+        label = if attempt < 3 { format!("browser-panel-{}", n) } else { format!("browser-panel-x{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0) % 1_000_000) };
+        if app.get_webview(&label).is_some() { continue; }
         let url = if panel_is_start_target(&url_text) {
             tauri::WebviewUrl::App("browser-start.html".into())
         } else {
@@ -1509,7 +1510,7 @@ fn browser_panel_new_tab(app: tauri::AppHandle, payload: Option<Value>) -> Resul
         let builder = build_panel_builder(&app, &label, url);
         match host_webview.window().add_child(builder, tauri::LogicalPosition::new(x, y), tauri::LogicalSize::new(w, h)) {
             Ok(w) => { created = Some(w); break; }
-            Err(e) => { last_err = e.to_string(); }
+            Err(e) => { last_err = format!("add_child[{}]: {}", label, e); }
         }
     }
     let wv = created.ok_or(last_err)?;

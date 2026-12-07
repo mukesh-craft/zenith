@@ -250,8 +250,10 @@ function App() {
         setActivePanelTab(res.label)
         setPanelUrl('')
       }
-    }).catch(() => {
-      setAgentAction('Could not open a new tab')
+    }).catch((e: any) => {
+      console.error('browserPanelNewTab failed:', e)
+      const msg = (typeof e === 'string' && e) ? e : (e?.message || 'Could not open a new tab')
+      setAgentAction(msg.length > 72 ? msg.slice(0, 72) : msg)
       window.clearTimeout(agentTimerRef.current)
       agentTimerRef.current = window.setTimeout(() => setAgentAction(''), 4000)
     })
@@ -409,9 +411,9 @@ function App() {
             <button onClick={() => window.api?.browserPanelNavigate?.('__reload__').catch(() => {})} aria-label="Reload" title="Reload" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-ash hover:bg-white/[0.08] hover:text-ivory shrink-0">
               <span className="material-symbols-outlined text-[16px]" aria-hidden="true">refresh</span>
             </button>
-              <div className="relative flex flex-1 min-w-0 items-center h-[32px] rounded-[8px] border border-hairline bg-white/[0.04] focus-within:border-[#3CD1C6]/60 px-2.5 gap-2 ml-1">
+              <div className="relative flex flex-1 min-w-0 items-center h-[34px] rounded-[10px] border border-white/[0.12] bg-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] focus-within:border-[#3CD1C6]/70 focus-within:shadow-[0_0_0_3px_rgba(60,209,198,0.14)] transition-[border-color,box-shadow] duration-150 px-3 gap-2 ml-1">
                 <span className="material-symbols-outlined text-[15px] text-ash shrink-0" aria-hidden="true">language</span>
-                <input value={panelUrl} onChange={(e) => setPanelUrl(e.target.value)} onFocus={() => { addressFocusedRef.current = true }} onBlur={() => { addressFocusedRef.current = false }} onKeyDown={(e) => { if (e.key === 'Enter') navigatePanel() }} placeholder="Search or enter address" className="flex-1 min-w-0 bg-transparent text-[13px] text-ivory font-body outline-none" />
+                <input value={panelUrl} onChange={(e) => setPanelUrl(e.target.value)} onFocus={() => { addressFocusedRef.current = true }} onBlur={() => { addressFocusedRef.current = false }} onKeyDown={(e) => { if (e.key === 'Enter') navigatePanel() }} placeholder="Search or enter address" className="naked-input flex-1 min-w-0 bg-transparent text-[13px] text-ivory font-body" />
               </div>
               <button onClick={() => setPanelOpen(false)} aria-label="Close browser panel" title="Close panel" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-ash hover:bg-white/[0.08] hover:text-ivory shrink-0">
                 <span className="material-symbols-outlined text-[16px]" aria-hidden="true">close</span>
