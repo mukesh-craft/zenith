@@ -880,3 +880,11 @@ back to id heuristics (:free / free/ prefixes) for stored lists.
   layout; below 640px container it becomes two lines (symbol+bookmark
   row, price+change row) with the name hidden. Watchlist rows wrap
   with a relaxed auto-width change column instead of fixed w-24.
+
+## Extreme-narrow market rows stack to three lines (2026-12-07)
+
+- At ~170px container the two-line market row still overlapped:
+  price and change min-content exceeded the row. Below 480px
+  container the grid restacks to sym / price / change (bookmark
+  spanning), and price/change ellipsize instead of painting over
+  each other between 481-640px. Watchlist price gets the same class.

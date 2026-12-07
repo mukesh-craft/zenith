@@ -832,7 +832,7 @@ export default function MarketDashboard() {
                       <div className="flex items-center gap-4 shrink-0">
                         {wq ? (
                           <>
-                            <span className="text-[13px] text-ivory font-mono tabular-nums">{formatPrice(wq.price, wq.currency)}</span>
+                            <span className="mkt-price text-[13px] text-ivory font-mono tabular-nums">{formatPrice(wq.price, wq.currency)}</span>
                             <span className={'text-[12px] font-mono tabular-nums mkt-change text-right ' + (wq.changePercent >= 0 ? 'text-gain' : 'text-loss')}>
                               {wq.changePercent >= 0 ? '+' : ''}{wq.changePercent.toFixed(2)}%
                             </span>

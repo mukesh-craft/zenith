@@ -475,3 +475,20 @@ body {
   .resp-market-grid .mkt-change { grid-area: change; width: auto !important; }
   .resp-market-grid .mkt-book { grid-area: book; }
 }
+
+/* Extreme narrow market rows: never let price/change glyphs overlap -
+   ellipsize between 481-640px, stack to three lines below 480px. */
+.resp-market-grid { overflow: hidden; }
+
+@container (max-width: 640px) {
+  .resp-market-grid .mkt-price, .resp-market-grid .mkt-change,
+  .resp-market-row .mkt-price, .resp-market-row .mkt-change {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+@container (max-width: 480px) {
+  .resp-market-grid { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "sym book" "price book" "change book"; row-gap: 1px; }
+}
