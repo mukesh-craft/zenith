@@ -156,7 +156,27 @@ function TurnActivity({ reasoning, toolCalls, thinkingMs, live }: {
   thinkingMs?: number
   live?: boolean
 }) {
+  const [copiedThinking, setCopiedThinking] = useState(false)
   const calls: any[] = toolCalls || []
+  const copyThinking = async () => {
+    const parts: string[] = []
+    if (reasoning && reasoning.trim()) parts.push('Thinking:\n' + reasoning.trim())
+    if (calls.length > 0) {
+      const lines = calls.map((t: any) => {
+        const detail = toolDetail(t.arguments) || (t.name === 'get_news' ? 'All sources' : '')
+        const label = TOOL_LABELS[t.name] || String(t.name || 'Tool').replace(/_/g, ' ')
+        const dur = t.durationMs != null ? ' (' + fmtDuration(t.durationMs) + ')' : ''
+        const st = t.status === 'error' ? 'error' : t.status === 'running' ? 'running' : 'done'
+        return '- ' + label + (detail ? ' ' + detail : '') + ' \u2192 ' + st + dur
+      })
+      parts.push('Tool calls:\n' + lines.join('\n'))
+    }
+    try {
+      await navigator.clipboard.writeText(parts.join('\n\n'))
+      setCopiedThinking(true)
+      setTimeout(() => setCopiedThinking(false), 1500)
+    } catch {}
+  }
   const showThought = !!live || !!(reasoning && reasoning.trim()) || !!thinkingMs
   if (!showThought && calls.length === 0) return null
   const thoughtLabel = live
@@ -212,6 +232,14 @@ function TurnActivity({ reasoning, toolCalls, thinkingMs, live }: {
           </div>
         )
       })}
+      {(reasoning || calls.length > 0) && (
+        <div className="ml-[26px] mt-1">
+          <button onClick={copyThinking} className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-ash transition-colors hover:bg-white/[0.06] hover:text-ivory">
+            <span className="material-symbols-outlined text-[13px]" aria-hidden="true">{copiedThinking ? 'check' : 'content_copy'}</span>
+            {copiedThinking ? 'Copied' : 'Copy thinking'}
+          </button>
+        </div>
+      )}
     </div>
   )
 }

@@ -1108,3 +1108,11 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   output texts (1.5k chars/tool) plus the tail of the model's own
   reasoning (where extracted figures live), capped overall. The
   forced completion retries once leaner on transient failures.
+
+## Copy thinking button (2026-12-07)
+
+- The thinking block (TurnActivity) now has a Copy thinking button
+  under the reasoning + tool rows, styled exactly like the message
+  Copy button. It copies the reasoning text plus a plain-text tool
+  call summary (label, detail, status, duration), with the same
+  Copied check feedback. Works for live and stored messages.
