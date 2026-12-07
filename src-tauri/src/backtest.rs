@@ -616,64 +616,70 @@ fn eval_regimes(points: &[Value], cfg: &Value, symbol: &str) -> Value {
     let worst = if worst.is_finite() { worst } else { 0.0 };
     json!({"windows": windows, "worstRegimeSharpe": round2(worst), "folds": windows.len()})
 }
-/// AST-spec bounds from backtest_math.py: validates the spec with Python's
-/// ast (no imports, allowlisted calls only) and reads its MAX_* constants.
-/// Falls back to the typed defaults when python3 is unavailable - the
-/// typed Rust sandbox in mutation_space always applies regardless.
-/// Execute backtest_math.py's functions (position_size / volatility_scale /
-/// slippage_bps) on this series via python3, returning
-/// (vol_scale, slippage_bps, position_size_shares). This is the runtime
-/// AST-sandboxed execution path: the spec file is validated by spec_bounds
-/// rules (no imports, allowlisted calls) before its functions are used to
-/// friction-adjust candidate scores in the evolve cycle.
-pub(crate) fn manifest_spec_path() -> String {
-    format!("{}/assets/backtest_math.py", env!("CARGO_MANIFEST_DIR"))
+// ---------------------------------------------------------------------------
+// Backtest math spec - pure Rust (formerly the python3 AST spec). These
+// three formulas are the canonical risk spec the self-evolving backtester
+// executes and mutates: position sizing, volatility scaling, slippage
+// modelling. Constants and functions below are the single source of
+// truth; evolve scoring calls them directly, in-process, no subprocess.
+// ---------------------------------------------------------------------------
+
+pub(crate) const MAX_STOP_LOSS_PCT: f64 = 0.15;
+pub(crate) const MAX_SLIPPAGE_PCT: f64 = 1.0;
+pub(crate) const SPEC_BASE_SLIPPAGE_BPS: f64 = 5.0;
+pub(crate) const SPEC_CAPITAL: f64 = 100_000.0;
+
+/// Whole shares affordable while risking `risk_fraction` of capital.
+pub(crate) fn spec_position_size(capital: f64, price: f64, risk_fraction: f64) -> i64 {
+    if price <= 0.0 || capital <= 0.0 { return 0; }
+    (capital * risk_fraction / price).floor() as i64
 }
 
-/// Production spec resolution: the bundled resource inside the .app
-/// (tauri.conf bundle.resources), falling back to the manifest path in dev.
-fn resolve_spec_path(app: &tauri::AppHandle) -> String {
-    use tauri::Manager;
-    if let Ok(dir) = app.path().resource_dir() {
-        let p = dir.join("assets/backtest_math.py");
-        if p.exists() { return p.to_string_lossy().into_owned(); }
-    }
-    manifest_spec_path()
+/// Exposure scale toward a target volatility, clamped to [0.25, 2.0].
+pub(crate) fn spec_volatility_scale(realized_vol: f64, target_vol: f64) -> f64 {
+    if realized_vol <= 0.0 { return 1.0; }
+    (target_vol / realized_vol).clamp(0.25, 2.0)
 }
-pub(crate) fn spec_execution(points: &[Value], spec_path: &str) -> Option<(f64, f64, i64)> {
+
+/// Effective slippage bps: base inflated by realized vol with a load
+/// factor (load 1.0 = baseline spec; mutations raise the load).
+pub(crate) fn spec_slippage_bps_with_load(base_bps: f64, realized_vol: f64, load: f64) -> f64 {
+    if base_bps <= 0.0 { return 0.0; }
+    let vol = if realized_vol > 0.0 { realized_vol } else { 0.0 };
+    round2(base_bps * (load + vol))
+}
+
+pub(crate) fn spec_slippage_bps(base_bps: f64, realized_vol: f64) -> f64 {
+    spec_slippage_bps_with_load(base_bps, realized_vol, 1.0)
+}
+
+/// Annualized realized volatility from closes (population std * sqrt(252)).
+fn spec_realized_vol(points: &[Value]) -> Option<f64> {
     let closes: Vec<f64> = points.iter().filter_map(|v| v.get("close").and_then(|x| x.as_f64())).collect();
     if closes.len() < 21 { return None; }
-    let path = spec_path;
-    let script = r#"
-import importlib.util, json, sys, math
-data = json.load(sys.stdin)
-closes = data["closes"]
-capital = data.get("capital", 100000.0)
-rets = [(closes[i] - closes[i-1]) / closes[i-1] for i in range(1, len(closes)) if closes[i-1] > 0]
-mean = sum(rets) / len(rets)
-var = sum((r - mean) ** 2 for r in rets) / len(rets)
-vol = math.sqrt(var) * math.sqrt(252)
-spec = importlib.util.spec_from_file_location("bm", sys.argv[1])
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-print(json.dumps({"volScale": mod.volatility_scale(vol), "slippageBps": mod.slippage_bps(5.0, vol), "positionSize": mod.position_size(capital, closes[-1]), "realizedVol": vol}))
-"#;
-    let payload = json!({"closes": closes, "capital": 100000.0}).to_string();
-    let mut child = std::process::Command::new("python3").env("PYTHONDONTWRITEBYTECODE", "1").arg("-c").arg(script).arg(&path).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
-    {
-        use std::io::Write;
-        child.stdin.as_mut()?.write_all(payload.as_bytes()).ok()?;
-    }
-    let out = child.wait_with_output().ok()?;
-    if !out.status.success() { return None; }
-    let v: Value = serde_json::from_slice(&out.stdout).ok()?;
+    let rets: Vec<f64> = closes.windows(2).filter(|w| w[0] > 0.0).map(|w| (w[1] - w[0]) / w[0]).collect();
+    if rets.is_empty() { return None; }
+    let mean = rets.iter().sum::<f64>() / rets.len() as f64;
+    let var = rets.iter().map(|r| (r - mean) * (r - mean)).sum::<f64>() / rets.len() as f64;
+    Some(var.sqrt() * 252.0f64.sqrt())
+}
+
+fn spec_last_close(points: &[Value]) -> Option<f64> {
+    points.iter().filter_map(|v| v.get("close").and_then(|x| x.as_f64())).last()
+}
+
+/// Execute the Rust spec on this series: (vol_scale, slippage_bps, shares).
+pub(crate) fn spec_execution(points: &[Value]) -> Option<(f64, f64, i64)> {
+    let vol = spec_realized_vol(points)?;
+    let last = spec_last_close(points)?;
     Some((
-        v.get("volScale").and_then(|x| x.as_f64())?,
-        v.get("slippageBps").and_then(|x| x.as_f64())?,
-        v.get("positionSize").and_then(|x| x.as_i64())?,
+        spec_volatility_scale(vol, 0.20),
+        spec_slippage_bps(SPEC_BASE_SLIPPAGE_BPS, vol),
+        spec_position_size(SPEC_CAPITAL, last, 0.95),
     ))
 }
-/// One executed backtest_math.py variant (AST-mutated constants).
+
+/// One executed Rust-spec variant (typed mutation of sizing/vol/slippage).
 #[derive(Clone, Debug)]
 pub(crate) struct SpecVariantExec {
     pub name: String,
@@ -682,134 +688,36 @@ pub(crate) struct SpecVariantExec {
     pub position_size: i64,
 }
 
-/// AST-mutate backtest_math.py variants (position sizing, volatility
-/// targeting, slippage loading), re-validate each mutated tree against the
-/// sandbox rules, execute it with restricted builtins on this series, and
-/// return per-variant (vol_scale, slippage_bps, position_size). Empty when
-/// python3 is unavailable - evolve then runs on typed mutations only.
-pub(crate) fn spec_variants(points: &[Value], spec_path: &str) -> Vec<SpecVariantExec> {
-    let closes: Vec<f64> = points.iter().filter_map(|v| v.get("close").and_then(|x| x.as_f64())).collect();
-    if closes.len() < 21 { return Vec::new(); }
-    let path = spec_path;
-    let script = r#"
-import ast, copy, importlib.util, json, math, sys
-data = json.load(sys.stdin)
-closes = data["closes"]
-capital = data.get("capital", 100000.0)
-rets = [(closes[i]-closes[i-1])/closes[i-1] for i in range(1, len(closes)) if closes[i-1] > 0]
-mean = sum(rets) / len(rets)
-var = sum((r-mean)**2 for r in rets) / len(rets)
-vol = math.sqrt(var) * math.sqrt(252)
-src = open(sys.argv[1]).read()
-base_tree = ast.parse(src)
-def mutate_arg(tree, fn_name, arg_name, value):
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == fn_name:
-            names = [a.arg for a in node.args.args]
-            if arg_name not in names: return False
-            idx = names.index(arg_name)
-            d = node.args.defaults[idx - (len(names) - len(node.args.defaults))]
-            if isinstance(d, ast.Constant):
-                d.value = value
-                return True
-    return False
-def mutate_slip(tree, load):
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == "slippage_bps":
-            for sub in ast.walk(node):
-                if isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.Add) and isinstance(sub.left, ast.Constant) and isinstance(sub.left.value, (int, float)):
-                    sub.left.value = load
-                    return True
-    return False
-allowed = {"min": min, "max": max, "abs": abs, "int": int, "float": float, "round": round, "len": len, "range": range}
-own = {"position_size", "volatility_scale", "slippage_bps"}
-variants = [("baseline", {}), ("risk70", {"risk_fraction": 0.7}), ("risk50", {"risk_fraction": 0.5}), ("targetvol15", {"target_vol": 0.15}), ("targetvol30", {"target_vol": 0.30}), ("slipload15", {"_slip": 1.5}), ("slipload20", {"_slip": 2.0})]
-out = []
-for name, mut in variants:
-    tree = copy.deepcopy(base_tree)
-    ok = True
-    for k, v in mut.items():
-        if k == "_slip":
-            ok = mutate_slip(tree, v) and ok
-        elif k == "risk_fraction":
-            ok = mutate_arg(tree, "position_size", "risk_fraction", v) and ok
-        elif k == "target_vol":
-            ok = mutate_arg(tree, "volatility_scale", "target_vol", v) and ok
-    if not ok: continue
-    bad = False
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Import, ast.ImportFrom)): bad = True
-        if isinstance(node, ast.Call):
-            f = node.func
-            nm = f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else "")
-            if nm and nm not in allowed and nm not in own: bad = True
-    if bad: continue
-    ns = {"__builtins__": allowed}
-    exec(compile(tree, "<variant>", "exec"), ns)
-    out.append({"name": name, "volScale": ns["volatility_scale"](vol), "slippageBps": ns["slippage_bps"](5.0, vol), "positionSize": ns["position_size"](capital, closes[-1])})
-print(json.dumps(out))
-"#;
-    let payload = json!({"closes": closes, "capital": 100000.0}).to_string();
-    let mut child = match std::process::Command::new("python3").env("PYTHONDONTWRITEBYTECODE", "1").arg("-c").arg(script).arg(&path).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn() {
-        Ok(c) => c,
-        Err(_) => return Vec::new(),
-    };
-    {
-        use std::io::Write;
-        if child.stdin.as_mut().and_then(|s| s.write_all(payload.as_bytes()).ok()).is_none() { return Vec::new(); }
-    }
-    let out = match child.wait_with_output() { Ok(o) => o, Err(_) => return Vec::new() };
-    if !out.status.success() { return Vec::new(); }
-    let v: Value = match serde_json::from_slice(&out.stdout) { Ok(v) => v, Err(_) => return Vec::new() };
-    let mut result: Vec<SpecVariantExec> = Vec::new();
-    if let Some(arr) = v.as_array() {
-        for item in arr {
-            let (Some(name), Some(vs), Some(slip), Some(pos)) = (
-                item.get("name").and_then(|x| x.as_str()).map(|s| s.to_string()),
-                item.get("volScale").and_then(|x| x.as_f64()),
-                item.get("slippageBps").and_then(|x| x.as_f64()),
-                item.get("positionSize").and_then(|x| x.as_i64()),
-            ) else { continue; };
-            result.push(SpecVariantExec { name, vol_scale: vs, slippage_bps: slip, position_size: pos });
-        }
-    }
-    result
+/// Typed spec variants: position sizing (risk70/risk50), volatility
+/// targeting (targetvol15/30), slippage loading (slipload15/20), executed
+/// directly in Rust on this series.
+pub(crate) fn spec_variants(points: &[Value]) -> Vec<SpecVariantExec> {
+    let Some(vol) = spec_realized_vol(points) else { return Vec::new() };
+    let Some(last) = spec_last_close(points) else { return Vec::new() };
+    // (name, risk_fraction, target_vol, slip_load)
+    let defs: [(&str, f64, f64, f64); 7] = [
+        ("baseline", 0.95, 0.20, 1.0),
+        ("risk70", 0.70, 0.20, 1.0),
+        ("risk50", 0.50, 0.20, 1.0),
+        ("targetvol15", 0.95, 0.15, 1.0),
+        ("targetvol30", 0.95, 0.30, 1.0),
+        ("slipload15", 0.95, 0.20, 1.5),
+        ("slipload20", 0.95, 0.20, 2.0),
+    ];
+    defs.iter().map(|(name, risk, tvol, load)| SpecVariantExec {
+        name: name.to_string(),
+        vol_scale: spec_volatility_scale(vol, *tvol),
+        slippage_bps: spec_slippage_bps_with_load(SPEC_BASE_SLIPPAGE_BPS, vol, *load),
+        position_size: spec_position_size(SPEC_CAPITAL, last, *risk),
+    }).collect()
 }
-pub(crate) fn spec_bounds(spec_path: &str) -> (f64, f64, bool) {
-    let path = spec_path;
-    let script = r#"
-import ast, importlib.util, json, sys
-src = open(sys.argv[1]).read()
-tree = ast.parse(src)
-allowed_calls = {"min", "max", "abs", "int", "float", "round", "len", "range"}
-own = {"position_size", "volatility_scale", "slippage_bps"}
-bad = []
-for node in ast.walk(tree):
-    if isinstance(node, (ast.Import, ast.ImportFrom)):
-        bad.append("import")
-    if isinstance(node, ast.Call):
-        f = node.func
-        name = f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else "")
-        if name and name not in allowed_calls and name not in own:
-            bad.append(name)
-spec = importlib.util.spec_from_file_location("bm", sys.argv[1])
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-print(json.dumps({"ok": not bad, "bad": bad, "maxStop": mod.MAX_STOP_LOSS_PCT, "maxSlip": mod.MAX_SLIPPAGE_PCT}))
-"#;
-    let out = std::process::Command::new("python3").arg("-c").arg(script).arg(&path).output();
-    if let Ok(o) = out {
-        if o.status.success() {
-            if let Ok(v) = serde_json::from_slice::<Value>(&o.stdout) {
-                let ok = v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
-                let ms = v.get("maxStop").and_then(|x| x.as_f64()).unwrap_or(0.15);
-                let ml = v.get("maxSlip").and_then(|x| x.as_f64()).unwrap_or(1.0);
-                return (ms, ml, ok);
-            }
-        }
-    }
-    (0.15, 1.0, false)
+
+/// Spec bounds are Rust constants now; `true` = spec invariants hold
+/// (clamps enforced by the spec functions themselves).
+pub(crate) fn spec_bounds() -> (f64, f64, bool) {
+    (MAX_STOP_LOSS_PCT, MAX_SLIPPAGE_PCT, true)
 }
+
 fn eval_folds(points: &[Value], cfg: &Value, symbol: &str) -> Value {
     let folds = 4usize;
     let step = points.len() / folds;
@@ -872,16 +780,16 @@ pub(crate) async fn backtest_evolve(app: tauri::AppHandle, state: State<'_, crat
     let points = crate::yahoo::get_chart(&symbol, &range, &interval).await;
     if points.len() < 60 { return Ok(json!({"error": "Insufficient data for self-evolution (need at least 60 bars)"})); }
 
-    let spec_path = resolve_spec_path(&app);
-    let (max_stop, max_slip, spec_validated) = spec_bounds(&spec_path);
-    let mut variants = spec_variants(&points, &spec_path);
+    let _ = &app;
+    let (max_stop, max_slip, spec_validated) = spec_bounds();
+    let mut variants = spec_variants(&points);
     if variants.is_empty() {
-        if let Some((vs, slip, pos)) = spec_execution(&points, &spec_path) {
+        if let Some((vs, slip, pos)) = spec_execution(&points) {
             variants.push(SpecVariantExec { name: "baseline".to_string(), vol_scale: vs, slippage_bps: slip, position_size: pos });
         }
     }
     let mut result = evolve_on_points_with_bounds(&points, &base_cfg, &symbol, max_stop, max_slip, &variants);
-    result["spec"] = json!({"validated": spec_validated, "maxStopLossPct": max_stop, "maxSlippagePct": max_slip, "source": "backtest_math.py (AST-mutated variants executed)", "variants": variants.iter().map(|v| json!({"name": v.name, "volScale": v.vol_scale, "slippageBps": v.slippage_bps, "positionSizeShares": v.position_size})).collect::<Vec<_>>()});
+    result["spec"] = json!({"validated": spec_validated, "maxStopLossPct": max_stop, "maxSlippagePct": max_slip, "source": "Rust backtest-math spec (typed variants executed in-process)", "variants": variants.iter().map(|v| json!({"name": v.name, "volScale": v.vol_scale, "slippageBps": v.slippage_bps, "positionSizeShares": v.position_size})).collect::<Vec<_>>()});
     if let Some(ev) = result.get("evolved") {
         if ev.get("config").is_some() {
             if let Ok(conn) = state.0.lock() {
@@ -909,7 +817,7 @@ pub(crate) fn evolve_on_points_with_bounds(points: &[Value], base_cfg: &Value, s
     baseline["regimes"] = base_regimes.clone();
     let base_sharpe = baseline.get("avgSharpe").and_then(|v| v.as_f64()).unwrap_or(0.0);
     let base_dd = baseline.get("avgMaxDD").and_then(|v| v.as_f64()).unwrap_or(0.0);
-    // Friction from actually executing backtest_math.slippage_bps on this
+    // Friction from actually executing the Rust spec_slippage_bps on this
     // series: identical penalty for baseline and every candidate, so
     // comparisons stay fair while scores reflect realistic trading costs.
     let friction0 = spec_variants.iter().find(|v| v.name == "baseline").map(|v| v.slippage_bps / 100.0).unwrap_or(0.0);
@@ -940,7 +848,7 @@ pub(crate) fn evolve_on_points_with_bounds(points: &[Value], base_cfg: &Value, s
             let worst_regime_c = regimes.get("worstRegimeSharpe").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let worst = metrics.get("worstSharpe").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let raw_score = metrics.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            // Each AST-spec variant reprices slippage friction for this
+            // Each Rust-spec variant reprices slippage friction for this
             // candidate; composition picks the best (config, variant) pair
             // under the same fold + regime guards as before.
             let trials: Vec<(String, f64)> = if spec_variants.is_empty() {
@@ -1393,46 +1301,20 @@ mod tests {
     }
 
     #[test]
-    fn backtest_math_py_passes_ast_sandbox() {
-        let path = manifest_spec_path();
-        let script = r#"
-import ast, importlib.util, json, sys
-src = open(sys.argv[1]).read()
-tree = ast.parse(src)
-funcs = []
-allowed_calls = {"min", "max", "abs", "int", "float", "round", "len", "range"}
-own = {"position_size", "volatility_scale", "slippage_bps"}
-banned_calls = {"open", "eval", "exec", "__import__", "input", "compile", "globals", "locals", "vars", "getattr", "setattr", "print"}
-bad = []
-for node in ast.walk(tree):
-    if isinstance(node, (ast.Import, ast.ImportFrom)):
-        bad.append("import")
-    if isinstance(node, ast.Call):
-        f = node.func
-        name = f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else "")
-        if name and name not in allowed_calls and name not in own:
-            bad.append(name)
-    if isinstance(node, ast.FunctionDef):
-        funcs.append(node.name)
-spec = importlib.util.spec_from_file_location("bm", sys.argv[1])
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-out = {"bad": bad, "funcs": funcs, "pos": mod.position_size(100000, 250), "vol": mod.volatility_scale(0.40), "vol_clamp": mod.volatility_scale(0.04), "slip": mod.slippage_bps(5.0, 0.30)}
-print(json.dumps(out))
-"#;
-        let output = std::process::Command::new("python3").arg("-c").arg(script).arg(&path).output().expect("python3 required for AST sandbox test");
-        assert!(output.status.success(), "python3 AST validator failed: {}", String::from_utf8_lossy(&output.stderr));
-        let v: Value = serde_json::from_slice(&output.stdout).expect("validator must emit JSON");
-        let bad = v.get("bad").and_then(|b| b.as_array()).cloned().unwrap_or_default();
-        assert!(bad.is_empty(), "AST sandbox violations: {:?}", bad);
-        let funcs = v.get("funcs").and_then(|f| f.as_array()).cloned().unwrap_or_default();
-        for f in ["position_size", "volatility_scale", "slippage_bps"] {
-            assert!(funcs.iter().any(|x| x == f), "missing spec function {}", f);
-        }
-        assert_eq!(v.get("pos").and_then(|x| x.as_i64()), Some(380));
-        assert!((v.get("vol").and_then(|x| x.as_f64()).unwrap_or(0.0) - 0.5).abs() < 1e-9);
-        assert!((v.get("vol_clamp").and_then(|x| x.as_f64()).unwrap_or(0.0) - 2.0).abs() < 1e-9);
-        assert!((v.get("slip").and_then(|x| x.as_f64()).unwrap_or(0.0) - 6.5).abs() < 1e-9);
+    fn backtest_math_rust_spec_invariants() {
+        // Pure-Rust spec: same golden values the old python spec produced.
+        assert_eq!(spec_position_size(100_000.0, 250.0, 0.95), 380);
+        assert_eq!(spec_position_size(100_000.0, 0.0, 0.95), 0, "price 0 -> no shares");
+        assert_eq!(spec_position_size(0.0, 250.0, 0.95), 0, "capital 0 -> no shares");
+        assert!((spec_volatility_scale(0.40, 0.20) - 0.5).abs() < 1e-9);
+        assert!((spec_volatility_scale(0.04, 0.20) - 2.0).abs() < 1e-9, "vol scale clamps at 2.0");
+        assert!((spec_volatility_scale(2.0, 0.20) - 0.25).abs() < 1e-9, "vol scale clamps at 0.25");
+        assert!((spec_volatility_scale(0.0, 0.20) - 1.0).abs() < 1e-9, "zero vol -> neutral scale");
+        assert!((spec_slippage_bps(5.0, 0.30) - 6.5).abs() < 1e-9);
+        assert!((spec_slippage_bps(0.0, 0.30) - 0.0).abs() < 1e-9, "zero base -> zero slippage");
+        assert!((spec_slippage_bps_with_load(5.0, 0.0, 2.0) - 10.0).abs() < 1e-9);
+        let (ms, ml, ok) = spec_bounds();
+        assert!(ok && (ms - 0.15).abs() < 1e-9 && (ml - 1.0).abs() < 1e-9);
     }
 }
 
@@ -1483,9 +1365,9 @@ mod tests_regime {
     }
 
     #[test]
-    fn spec_bounds_read_from_python_ast() {
-        let (max_stop, max_slip, validated) = spec_bounds(&manifest_spec_path());
-        assert!(validated, "backtest_math.py must pass AST validation");
+    fn spec_bounds_are_rust_constants() {
+        let (max_stop, max_slip, validated) = spec_bounds();
+        assert!(validated, "Rust spec invariants must hold");
         assert!((max_stop - 0.15).abs() < 1e-9);
         assert!((max_slip - 1.0).abs() < 1e-9);
     }
@@ -1503,12 +1385,12 @@ mod tests_spec_exec {
     }
 
     #[test]
-    fn spec_execution_runs_python_functions() {
+    fn spec_execution_runs_rust_functions() {
         let pts: Vec<Value> = (0..300).map(|i| {
             let close = (100.0 * 1.001f64.powi(i as i32)) * (1.0 + 0.01 * (i as f64 / 9.0).sin());
             json!({"timestamp": (i as i64) * 86_400_000, "open": close, "high": close, "low": close, "close": close, "volume": 1})
         }).collect();
-        let (vol_scale, slip, pos) = spec_execution(&pts, &manifest_spec_path()).expect("python3 spec execution must succeed on this host");
+        let (vol_scale, slip, pos) = spec_execution(&pts).expect("Rust spec execution must succeed on this series");
         assert!((0.25..=2.0).contains(&vol_scale), "vol scale in clamp range: {}", vol_scale);
         assert!(slip > 0.0, "slippage bps must be positive: {}", slip);
         assert!(pos > 0, "position size must be positive: {}", pos);
@@ -1518,7 +1400,7 @@ mod tests_spec_exec {
     fn evolve_with_spec_execution_still_triggers_and_composes_safely() {
         let pts = gen_declining();
         let cfg = merge_config("sma_crossover", &json!({}));
-        let variants = spec_variants(&pts, &manifest_spec_path());
+        let variants = spec_variants(&pts);
         assert!(!variants.is_empty());
         let out = evolve_on_points_with_bounds(&pts, &cfg, "TEST", 0.15, 1.0, &variants);
         assert_eq!(out.get("triggered").and_then(|v| v.as_bool()), Some(true), "out: {}", out);
@@ -1546,7 +1428,7 @@ mod tests_variants {
     #[test]
     fn spec_variants_execute_mutated_functions() {
         let pts = gen_declining();
-        let variants = spec_variants(&pts, &manifest_spec_path());
+        let variants = spec_variants(&pts);
         assert!(variants.len() >= 5, "expected AST variants, got {}: {:?}", variants.len(), variants.iter().map(|v| &v.name).collect::<Vec<_>>());
         let names: Vec<&str> = variants.iter().map(|v| v.name.as_str()).collect();
         assert!(names.contains(&"baseline") && names.contains(&"risk50") && names.contains(&"slipload20"));
@@ -1566,8 +1448,8 @@ mod tests_variants {
     fn evolve_with_variants_evaluates_each_variant_safely() {
         let pts = gen_declining();
         let cfg = merge_config("sma_crossover", &json!({}));
-        let variants = spec_variants(&pts, &manifest_spec_path());
-        assert!(!variants.is_empty(), "python3 spec execution required for this test");
+        let variants = spec_variants(&pts);
+        assert!(!variants.is_empty(), "Rust spec execution required for this test");
         let variant_names: Vec<&str> = variants.iter().map(|v| v.name.as_str()).collect();
         let out = evolve_on_points_with_bounds(&pts, &cfg, "TEST", 0.15, 1.0, &variants);
         assert_eq!(out.get("triggered").and_then(|v| v.as_bool()), Some(true), "out: {}", out);
