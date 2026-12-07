@@ -1141,3 +1141,25 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   style) and work continues with the compacted view; full history
   remains in the DB. Summary failure falls back to deterministic
   middle-dropping - chatting never hard-fails on context length.
+
+## Provider-only reasoning, context and loop semantics (2026-12-07)
+
+- Effort is ONLY the provider's reasoning knob now: OpenAI-compat
+  `reasoning_effort` name (direct), Anthropic thinking budget, Ollama
+  `think`, and Rig's portable `GenerationOptions::reasoning` (Ignore
+  policy) on the agent path. Removed from EffortConfig: max_turns,
+  verify_passes, local_num_ctx. Effort-gated self-verification deleted;
+  quality comes from the provider reasoning level the user picks.
+- No agent loop budgets: harness_budget deleted; Rig runs with
+  max_turns = usize::MAX (Rig's unset default is 1/no-tool-loop), no
+  wall-clock caps. Only safeguards left: stuck detection + evidence
+  synthesis, and a 600s pure-silence dead-connection guard.
+- Context windows come ONLY from providers: known_context_length
+  table deleted. settings_get_models + a background startup prefetch
+  (prefetch_all_provider_meta) capture every model's advertised window
+  (OpenRouter/LM Studio/vLLM fields, Ollama /api/show context_length,
+  Google native inputTokenLimit, Anthropic objects if ever advertised),
+  persisted in modelCtx settings + an in-memory cache hydrated at
+  startup. Direct completions omit max_tokens when no window is
+  advertised (provider decides); local num_ctx = advertised window.
+  Compaction at 80% applies only when a window is advertised.

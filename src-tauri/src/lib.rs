@@ -263,6 +263,18 @@ fn model_is_free(provider: &str, obj: &Value) -> bool {
     }
     false
 }
+/// Context window from the provider's own model metadata (field names
+/// vary by provider: OpenRouter `context_length`, LM Studio
+/// `max_context_length`, vLLM `max_model_len`, ...). None when the
+/// provider does not advertise one — callers must not guess.
+fn extract_context_length(obj: &Value) -> Option<u64> {
+    const KEYS: &[&str] = &["context_length", "max_context_length", "context_window", "max_model_len", "input_token_limit", "max_input_tokens"];
+    for k in KEYS {
+        if let Some(n) = obj.get(*k).and_then(|v| v.as_u64()) { if n > 0 { return Some(n); } }
+    }
+    if let Some(n) = obj.get("top_provider").and_then(|pp| pp.get("context_length")).and_then(|v| v.as_u64()) { if n > 0 { return Some(n); } }
+    None
+}
 fn efforts_for_model_obj(provider: &str, obj: &Value) -> Vec<Value> {
     let opt = |id: &str, label: &str| json!({"id": id, "label": label});
     // Provider-advertised effort ladder, verbatim (e.g. OpenRouter
@@ -301,26 +313,32 @@ pub(crate) fn efforts_for_ollama_caps(caps: &[String]) -> Vec<Value> {
 }
 
 /// Probe Ollama /api/show per model for thinking capability (capped count).
-async fn ollama_model_efforts(base_url: &str, ids: &[String]) -> Vec<(String, Vec<Value>)> {
+async fn ollama_model_efforts(base_url: &str, ids: &[String]) -> Vec<(String, Vec<Value>, Option<u64>)> {
     let native = base_url.trim_end_matches('/').trim_end_matches("/v1");
-    let client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(1500)).build();
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(1000)).build();
     let Ok(client) = client else { return Vec::new() };
-    let mut out: Vec<(String, Vec<Value>)> = Vec::new();
-    for id in ids.iter().take(25) {
+    let mut out: Vec<(String, Vec<Value>, Option<u64>)> = Vec::new();
+    for id in ids.iter().take(64) {
         let mut efforts = vec![json!({"id": "default", "label": "Default"})];
+        let mut ctx: Option<u64> = None;
         if let Ok(resp) = client.post(format!("{}/api/show", native)).json(&json!({"name": id})).send().await {
             if resp.status().is_success() {
                 if let Ok(v) = resp.json::<Value>().await {
                     let caps: Vec<String> = v.get("capabilities").and_then(|c| c.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
                     efforts = efforts_for_ollama_caps(&caps);
+                    // Provider-reported context window: /api/show carries
+                    // it top-level on newer servers and under
+                    // model_info as e.g. `llama.context_length` /
+                    // `general.context_length` on others.
+                    ctx = v.get("context_length").and_then(|x| x.as_u64())
+                        .or_else(|| v.get("model_info").and_then(|m| m.as_object()).and_then(|o| o.iter().find(|(k, _)| k.ends_with("context_length")).and_then(|(_, val)| val.as_u64())));
                 }
             }
         }
-        out.push((id.clone(), efforts));
+        out.push((id.clone(), efforts, ctx));
     }
     out
 }
-
 fn persist_model_efforts(conn: &Connection, provider: &str, list: &[(String, Vec<Value>)]) {
     for (model_id, efforts) in list {
         let _ = conn.execute(
@@ -338,7 +356,7 @@ async fn fetch_model_ids(base_url: &str, api_key: &str) -> Result<Vec<String>, S
     }
     Ok(ids)
 }
-async fn anthropic_model_ids(base_url: &str, api_key: &str) -> Result<Vec<String>, String> {
+async fn anthropic_model_objs(base_url: &str, api_key: &str) -> Result<Vec<Value>, String> {
     let base = base_url.trim_end_matches('/');
     if base.is_empty() {
         return Err("Missing base URL".to_string());
@@ -358,13 +376,38 @@ async fn anthropic_model_ids(base_url: &str, api_key: &str) -> Result<Vec<String
         return Err(format!("HTTP {}", resp.status().as_u16()));
     }
     let body: Value = resp.json().await.map_err(|e| e.to_string())?;
-    let items = body.get("data").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    Ok(items
-        .iter()
+    Ok(body.get("data").and_then(|v| v.as_array()).cloned().unwrap_or_default())
+}
+
+#[allow(dead_code)]
+async fn anthropic_model_ids(base_url: &str, api_key: &str) -> Result<Vec<String>, String> {
+    Ok(anthropic_model_objs(base_url, api_key).await?.iter()
         .filter_map(|it| it.get("id").and_then(|v| v.as_str()).map(|x| x.to_string()))
         .collect())
 }
 
+/// Google's native models endpoint reports inputTokenLimit per model
+/// (the OpenAI-compatible listing does not). Best-effort merge source
+/// for provider-advertised context windows.
+async fn google_native_contexts(base_url: &str, api_key: &str) -> Vec<(String, u64)> {
+    if api_key.is_empty() { return Vec::new(); }
+    let root = base_url.trim_end_matches('/').trim_end_matches("/openai");
+    let Ok(client) = reqwest::Client::builder().timeout(std::time::Duration::from_secs(15)).build() else { return Vec::new() };
+    let Ok(resp) = client.get(format!("{}/models", root)).header("x-goog-api-key", api_key).send().await else { return Vec::new() };
+    if !resp.status().is_success() { return Vec::new(); }
+    let Ok(body) = resp.json::<Value>().await else { return Vec::new() };
+    let mut out = Vec::new();
+    if let Some(models) = body.get("models").and_then(|v| v.as_array()) {
+        for m in models {
+            let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let id = name.strip_prefix("models/").unwrap_or(name);
+            if let Some(n) = m.get("inputTokenLimit").and_then(|v| v.as_u64()) {
+                if n > 0 && !id.is_empty() { out.push((id.to_string(), n)); }
+            }
+        }
+    }
+    out
+}
 pub(crate) fn provider_base_url(conn: &Connection, provider_id: &str) -> String {
     match conn.query_row("SELECT base_url FROM providers WHERE id = ?1", params![provider_id], |r| r.get::<_, String>(0)).optional() {
         Ok(Some(url)) if !url.is_empty() => return url,
@@ -1020,34 +1063,28 @@ async fn settings_validate_key(state: tauri::State<'_, DbState>, payload: Option
     Ok(!ids.is_empty())
 }
 
-#[tauri::command]
-async fn settings_get_models(state: tauri::State<'_, DbState>, payload: Option<Value>) -> Result<Value, String> {
-    let provider = payload_str(&payload, "provider").unwrap_or_default();
+/// Fetch one provider's full model metadata (ids, effort ladders, free
+/// flags, provider-advertised context windows). Used by the interactive
+/// model picker AND the startup prefetch, so context sizes are captured
+/// for every provider/model up front instead of guessed locally.
+async fn fetch_provider_model_meta(provider: &str, base: &str, api_key: &str) -> (Vec<String>, Vec<(String, Vec<Value>)>, Vec<(String, bool)>, Vec<(String, u64)>) {
     if provider == "anthropic" {
-        let (base, api_key) = {
-            let conn = state.0.lock().map_err(|e| e.to_string())?;
-            let base = provider_base_url(&conn, &provider);
-            let user_id = session_user_id(&conn);
-            let api_key = keychain_get(&provider, user_id.as_deref()).unwrap_or_default();
-            (base, api_key)
-        };
-        let ids = anthropic_model_ids(&base, &api_key).await.unwrap_or_default();
-        if !ids.is_empty() {
-            let efforts_map: Vec<(String, Vec<Value>)> = ids.iter().map(|id| (id.clone(), efforts_for_model_obj(&provider, &json!({"id": id})))).collect();
-            let conn = state.0.lock().map_err(|e| e.to_string())?;
-            let _ = conn.execute("UPDATE providers SET models = ?1 WHERE id = ?2", params![json!(ids).to_string(), provider]);
-            persist_model_efforts(&conn, &provider, &efforts_map);
+        let objs = anthropic_model_objs(base, api_key).await.unwrap_or_default();
+        let mut ids = Vec::new();
+        let mut efforts_map = Vec::new();
+        let mut free_map = Vec::new();
+        let mut ctx_map = Vec::new();
+        for obj in &objs {
+            if let Some(id) = obj.get("id").and_then(|v| v.as_str()) {
+                ids.push(id.to_string());
+                efforts_map.push((id.to_string(), efforts_for_model_obj(provider, obj)));
+                free_map.push((id.to_string(), false));
+                if let Some(n) = extract_context_length(obj) { ctx_map.push((id.to_string(), n)); }
+            }
         }
-        return Ok(json!(ids.iter().map(|id| json!({"id": id, "name": id, "description": "", "efforts": efforts_for_model_obj(&provider, &json!({"id": id})), "free": false})).collect::<Vec<_>>()));
+        return (ids, efforts_map, free_map, ctx_map);
     }
-    let (base, api_key) = {
-        let conn = state.0.lock().map_err(|e| e.to_string())?;
-        let base = provider_base_url(&conn, &provider);
-        let user_id = session_user_id(&conn);
-        let api_key = keychain_get(&provider, user_id.as_deref()).unwrap_or_default();
-        (base, api_key)
-    };
-    let raw_items = fetch_models_raw(&base, &api_key).await.unwrap_or_default();
+    let raw_items = fetch_models_raw(base, api_key).await.unwrap_or_default();
     let mut ids: Vec<String> = Vec::new();
     let mut efforts_map: Vec<(String, Vec<Value>)> = Vec::new();
     let mut free_map: Vec<(String, bool)> = Vec::new();
@@ -1057,43 +1094,106 @@ async fn settings_get_models(state: tauri::State<'_, DbState>, payload: Option<V
             if let Some(id) = item.get("id").and_then(|v| v.as_str()) { ids.push(id.to_string()); }
             else if let Some(s) = item.as_str() { ids.push(s.to_string()); }
         }
-        if !ids.is_empty() { efforts_map = ollama_model_efforts(&base, &ids).await; }
+        if !ids.is_empty() {
+            for (id, effs, ctx) in ollama_model_efforts(base, &ids).await {
+                if let Some(n) = ctx { ctx_map.push((id.clone(), n)); }
+                efforts_map.push((id, effs));
+            }
+        }
         free_map = ids.iter().map(|id| (id.clone(), true)).collect();
     } else {
         for item in &raw_items {
             if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
                 ids.push(id.to_string());
-                efforts_map.push((id.to_string(), efforts_for_model_obj(&provider, item)));
-                free_map.push((id.to_string(), model_is_free(&provider, item)));
-                if let Some(n) = item.get("context_length").or_else(|| item.get("context_window")).or_else(|| item.get("max_context_length")).and_then(|v| v.as_u64()) { ctx_map.push((id.to_string(), n)); }
+                efforts_map.push((id.to_string(), efforts_for_model_obj(provider, item)));
+                free_map.push((id.to_string(), model_is_free(provider, item)));
+                if let Some(n) = extract_context_length(item) { ctx_map.push((id.to_string(), n)); }
             } else if let Some(s) = item.as_str() {
                 ids.push(s.to_string());
-                efforts_map.push((s.to_string(), efforts_for_model_obj(&provider, &json!({"id": s}))));
-                free_map.push((s.to_string(), model_is_free(&provider, &json!({"id": s}))));
+                efforts_map.push((s.to_string(), efforts_for_model_obj(provider, &json!({"id": s}))));
+                free_map.push((s.to_string(), model_is_free(provider, &json!({"id": s}))));
+            }
+        }
+        if provider == "google" {
+            // Native endpoint reports inputTokenLimit — overwrite/extend.
+            for (id, n) in google_native_contexts(base, api_key).await {
+                match ctx_map.iter_mut().find(|(k, _)| *k == id) { Some(e) => e.1 = n, None => ctx_map.push((id, n)) }
             }
         }
     }
-    if !ids.is_empty() {
-        // Persist the key's actually-available models so the provider's
-        // dropdown (and model fallback resolution) reflects reality, plus
-        // each model's provider-supplied effort levels alongside them.
-        let conn = state.0.lock().map_err(|e| e.to_string())?;
-        let _ = conn.execute("UPDATE providers SET models = ?1 WHERE id = ?2", params![json!(ids).to_string(), provider]);
-        persist_model_efforts(&conn, &provider, &efforts_map);
-        if !ctx_map.is_empty() {
-            let key = match session_user_id(&conn) { Some(u) => format!("user:{}:modelCtx:{}", u, provider), None => format!("modelCtx:{}", provider) };
-            let mut merged = db_setting(&conn, &key).and_then(|raw| serde_json::from_str::<Value>(&raw).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default();
-            for (mid, n) in &ctx_map { merged.insert(mid.clone(), json!(n)); }
-            let _ = db_set_setting(&conn, &key, &Value::Object(merged).to_string());
+    (ids, efforts_map, free_map, ctx_map)
+}
+
+/// Persist one provider's fetched metadata (models list, effort ladders,
+/// context windows) to the DB and the in-memory context cache.
+fn persist_provider_model_meta(conn: &Connection, provider: &str, ids: &[String], efforts_map: &[(String, Vec<Value>)], ctx_map: &[(String, u64)]) {
+    if ids.is_empty() { return; }
+    let _ = conn.execute("UPDATE providers SET models = ?1 WHERE id = ?2", params![json!(ids).to_string(), provider]);
+    persist_model_efforts(conn, provider, efforts_map);
+    if !ctx_map.is_empty() {
+        let key = match session_user_id(conn) { Some(u) => format!("user:{}:modelCtx:{}", u, provider), None => format!("modelCtx:{}", provider) };
+        let mut merged = db_setting(conn, &key).and_then(|raw| serde_json::from_str::<Value>(&raw).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        for (mid, n) in ctx_map {
+            merged.insert(mid.clone(), json!(n));
+            crate::llm::set_provider_context(provider, mid, *n as u32);
         }
+        let _ = db_set_setting(conn, &key, &Value::Object(merged).to_string());
+    }
+}
+
+/// Background startup prefetch: for every configured provider, fetch
+/// model metadata (ids, efforts, provider-advertised context windows)
+/// and persist it, so context sizes are provider-sourced before the
+/// first chat. Errors are ignored per provider (offline/no key simply
+/// leaves that provider unprefetched until fetched interactively).
+async fn prefetch_all_provider_meta(app: tauri::AppHandle) {
+    use tauri::Manager;
+    let Some(state) = app.try_state::<DbState>() else { return };
+    let provider_ids: Vec<String> = {
+        let Ok(conn) = state.0.lock() else { return };
+        let Ok(mut stmt) = conn.prepare("SELECT id FROM providers") else { return };
+        let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else { return };
+        rows.flatten().collect()
+    };
+    for pid in provider_ids {
+        let (base, api_key) = {
+            let Ok(conn) = state.0.lock() else { continue };
+            let base = provider_base_url(&conn, &pid);
+            let user_id = session_user_id(&conn);
+            let api_key = keychain_get(&pid, user_id.as_deref()).unwrap_or_default();
+            (base, api_key)
+        };
+        if base.is_empty() { continue; }
+        let (ids, efforts_map, _free, ctx_map) = fetch_provider_model_meta(&pid, &base, &api_key).await;
+        if ids.is_empty() { continue; }
+        if let Ok(conn) = state.0.lock() {
+            persist_provider_model_meta(&conn, &pid, &ids, &efforts_map, &ctx_map);
+        }
+    }
+}
+
+#[tauri::command]
+async fn settings_get_models(state: tauri::State<'_, DbState>, payload: Option<Value>) -> Result<Value, String> {
+    let provider = payload_str(&payload, "provider").unwrap_or_default();
+    let (base, api_key) = {
+        let conn = state.0.lock().map_err(|e| e.to_string())?;
+        let base = provider_base_url(&conn, &provider);
+        let user_id = session_user_id(&conn);
+        let api_key = keychain_get(&provider, user_id.as_deref()).unwrap_or_default();
+        (base, api_key)
+    };
+    let (ids, efforts_map, free_map, ctx_map) = fetch_provider_model_meta(&provider, &base, &api_key).await;
+    if !ids.is_empty() {
+        let conn = state.0.lock().map_err(|e| e.to_string())?;
+        persist_provider_model_meta(&conn, &provider, &ids, &efforts_map, &ctx_map);
     }
     Ok(json!(ids.iter().map(|id| {
         let eff = efforts_map.iter().find(|(k, _)| k == id).map(|(_, v)| v.clone()).unwrap_or_else(|| vec![json!({"id": "default", "label": "Default"})]);
         let free = free_map.iter().find(|(k, _)| k == id).map(|(_, v)| *v).unwrap_or(false);
-        json!({"id": id, "name": id, "description": "", "efforts": eff, "free": free})
+        let ctx = ctx_map.iter().find(|(k, _)| k == id).map(|(_, v)| *v);
+        json!({"id": id, "name": id, "description": "", "efforts": eff, "free": free, "context_length": ctx})
     }).collect::<Vec<_>>()))
 }
-
 #[tauri::command]
 async fn settings_test_connection(state: tauri::State<'_, DbState>, payload: Option<Value>) -> Result<Value, String> {
     let provider = payload_str(&payload, "provider").unwrap_or_default();
@@ -1704,6 +1804,19 @@ pub fn run() {
                     if let Some(state) = handle.try_state::<DbState>() {
                         let _ = crate::llm::run_local_autodetect(state.inner()).await;
                     }
+                });
+            }
+            {
+                // Hydrate the provider-context cache from persisted
+                // settings, then prefetch every provider's model
+                // metadata (incl. context windows) in the background so
+                // sizes are always provider-sourced, never guessed.
+                if let Ok(conn) = app.state::<DbState>().0.lock() {
+                    crate::llm::hydrate_provider_contexts(&conn);
+                }
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    prefetch_all_provider_meta(handle).await;
                 });
             }
             app.manage(ConfirmState(std::sync::Mutex::new(std::collections::HashMap::new())));

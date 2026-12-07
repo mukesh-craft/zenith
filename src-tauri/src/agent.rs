@@ -1,7 +1,8 @@
 // Agentic harness on Rig (rig-core): typed tools, streaming agent loop,
-// multi-model cascade fallback. Loop termination and depth are the model's
-// choices (max_turns is a safety bound, not a work budget); no artificial
-// per-answer token cap is imposed.
+// multi-model cascade fallback. There are no turn/token/wall budgets:
+// the loop runs until the model stops calling tools, effort is only the
+// provider's own reasoning knob, and termination safeguards are stuck
+// detection (repeated calls/errors, narration) plus evidence synthesis.
 
 use futures::StreamExt;
 use rig::agent::MultiTurnStreamItem;
@@ -13,7 +14,7 @@ use rig::{AgentBuilder, DynModel};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 pub(crate) mod extra_tools;
 
@@ -1662,13 +1663,14 @@ impl Tool for ResearchSymbolTool {
 // Rig agent run with model cascade
 // ---------------------------------------------------------------------------
 
-/// Explicit local budget route for the Rig path: Rig 0.47's typed OpenAI
-/// options expose no num_ctx/think/reasoning_effort setter for chat
-/// completions, so for local endpoints (Ollama/LM Studio) we run a tiny
-/// per-run localhost proxy that injects the tier's options.num_ctx (and
-/// Ollama think level) into Rig's JSON bodies and splices responses back
-/// verbatim (streaming preserved). Returns (proxy_base_url, stop_flag).
-fn start_budget_proxy(upstream_base: &str, effort: &crate::llm::EffortConfig, include_think: bool) -> Option<(String, std::sync::Arc<std::sync::atomic::AtomicBool>)> {
+/// Local proxy for the Rig path: Rig's typed options expose no num_ctx
+/// setter for the local OpenAI-compatible chat route, so for Ollama/LM
+/// Studio we run a tiny per-run localhost proxy that injects the
+/// provider-advertised options.num_ctx (the model's full window,
+/// prefetched) and the effort tier's Ollama think level into Rig's JSON
+/// bodies and splices responses back verbatim (streaming preserved).
+/// Returns (proxy_base_url, stop_flag).
+fn start_budget_proxy(upstream_base: &str, provider_ctx: Option<u32>, think_level: &str, include_think: bool) -> Option<(String, std::sync::Arc<std::sync::atomic::AtomicBool>)> {
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1684,8 +1686,8 @@ fn start_budget_proxy(upstream_base: &str, effort: &crate::llm::EffortConfig, in
     let stop = Arc::new(AtomicBool::new(false));
     let stop2 = stop.clone();
     let upstream_hostport = hostport.to_string();
-    let num_ctx = effort.local_num_ctx;
-    let think = effort.local_think.to_string();
+    let num_ctx = provider_ctx;
+    let think = think_level.to_string();
     std::thread::spawn(move || {
         while !stop2.load(Ordering::SeqCst) {
             match listener.accept() {
@@ -1729,17 +1731,13 @@ fn start_budget_proxy(upstream_base: &str, effort: &crate::llm::EffortConfig, in
                             if let Ok(text) = std::str::from_utf8(body) {
                                 let trimmed = text.trim_end();
                                 if trimmed.starts_with('{') && trimmed.ends_with('}') {
-                                    let inject = if is_responses {
-                                        if include_think {
-                                            format!(",\"options\":{{\"num_ctx\":{}}},\"reasoning\":{{\"effort\":\"{}\"}}", num_ctx, think_c)
-                                        } else {
-                                            format!(",\"options\":{{\"num_ctx\":{}}}", num_ctx)
-                                        }
-                                    } else if include_think {
-                                        format!(",\"options\":{{\"num_ctx\":{}}},\"think\":\"{}\"", num_ctx, think_c)
-                                    } else {
-                                        format!(",\"options\":{{\"num_ctx\":{}}}", num_ctx)
-                                    };
+                                    let mut parts: Vec<String> = Vec::new();
+                                    if let Some(n) = num_ctx { parts.push(format!("\"options\":{{\"num_ctx\":{}}}", n)); }
+                                    if include_think {
+                                        if is_responses { parts.push(format!("\"reasoning\":{{\"effort\":\"{}\"}}", think_c)); }
+                                        else { parts.push(format!("\"think\":\"{}\"", think_c)); }
+                                    }
+                                    let inject = if parts.is_empty() { String::new() } else { format!(",{}", parts.join(",")) };
                                     let mut nb = trimmed[..trimmed.len() - 1].to_string();
                                     nb.push_str(&inject);
                                     nb.push('}');
@@ -1843,23 +1841,40 @@ fn collect_texts(v: &Value, out: &mut Vec<String>) {
 }
 
 /// Run the Rig agent with streaming. Tries candidate models in order until
-/// one produces a completed answer. No artificial token budget is set —
-/// the provider/model decides its output limit, and the agent loop runs
-/// until the model stops calling tools (bounded by max_turns as a safety net).
-/// Agent-loop budgets by effort tier only - identical for every model
-/// size. No model gets capped below its full turn allowance; loops
-/// are handled by stuck detection + evidence salvage + compaction
-/// (at the services layer), not by shrinking budgets.
-fn harness_budget(_model: &str, effort: &crate::llm::EffortConfig) -> (usize, u64, u64) {
-    let _ = _model;
-    match effort.tier {
-        "low" => (10, 180, 30),
-        "medium" => (25, 300, 30),
-        "high" => (35, 600, 30),
-        "deep" | "xhigh" => (50, 900, 30),
-        "max" => (50, 1200, 30),
-        _ => (25, 300, 30),
-    }
+/// one produces a completed answer. No artificial token or turn budget
+/// is set — the provider/model decides its output limit, and the agent
+/// loop runs until the model stops calling tools.
+/// No turn budget (Rig's own default when unset is 1 — no tool loop at
+/// all — so the budget is explicitly disabled instead): the loop ends
+/// when the model stops calling tools or stuck detection fires.
+const NO_TURN_BUDGET: usize = usize::MAX;
+
+/// Dead-connection guard only: how long the stream may stay completely
+/// silent (no reasoning/text/tool item) before it is treated as dead and
+/// the run salvages from gathered evidence. Active runs never hit this.
+const STREAM_SILENCE_SECS: u64 = 600;
+
+/// Portable reasoning options for the Rig path: the effort tier maps to
+/// Rig's provider-neutral reasoning level and each provider wire applies
+/// its own knob (OpenAI `reasoning_effort`, Anthropic thinking budget,
+/// Gemini thinking level, ...). Providers/models that cannot honour it
+/// skip the option (Ignore) instead of failing. Local endpoints
+/// (Ollama/LM Studio) are excluded — their think level + provider window
+/// are injected by the local proxy above. Tier "default" sets nothing:
+/// the provider's own default reasoning applies.
+fn rig_reasoning_options(effort: &crate::llm::EffortConfig) -> Option<rig::completion::GenerationOptions> {
+    use rig::completion::{Effort, GenerationOptions, OnUnsupported, Reasoning};
+    let level = match effort.tier {
+        "low" => Effort::Low,
+        "high" => Effort::High,
+        "deep" | "xhigh" => Effort::XHigh,
+        "max" => Effort::Max,
+        "default" => return None,
+        _ => Effort::Medium,
+    };
+    let mut opts = GenerationOptions::default().reasoning(Reasoning::Effort(level));
+    opts.on_unsupported = Some(OnUnsupported::Ignore);
+    Some(opts)
 }
 
 /// Narration-only endings ("Let me fetch live pages...", "Now let me
@@ -1969,11 +1984,13 @@ pub(crate) async fn run_rig_chat(
         if !m.is_empty() && !ordered.contains(&m) { ordered.push(m); }
     }
     ordered.truncate(5);
-    // Local budget proxy (Ollama/LM Studio): injects per-tier num_ctx/think
-    // into Rig's chat-completion bodies at the wire level (see
-    // start_budget_proxy). No-op for cloud providers.
+    // Local proxy (Ollama/LM Studio): injects the provider-advertised
+    // num_ctx (full window) and the effort tier's think level into Rig's
+    // chat-completion bodies at the wire level (see start_budget_proxy).
+    // No-op for cloud providers.
     let (proxy_base, proxy_stop) = if matches!(provider_id, "ollama" | "lmstudio") {
-        match start_budget_proxy(base_url, &effort, provider_id == "ollama") {
+        let pctx = crate::llm::provider_context(provider_id, first_model);
+        match start_budget_proxy(base_url, pctx, effort.local_think, provider_id == "ollama") {
             Some((b, s)) => (Some(b), Some(s)),
             None => (None, None),
         }
@@ -2027,13 +2044,16 @@ pub(crate) async fn run_rig_chat(
             let include_thoughts = effort.thinking_budget.map(|b| b > 0).unwrap_or(true);
             builder = builder.provider_option(rig::providers::gemini::extension::GeminiOptions::new().include_thoughts(include_thoughts));
         }
-        // Note: Rig 0.47 typed OpenAI options expose no chat-route
-        // reasoning_effort setter; OpenAI effort applies via the direct
-        // completion path plus max_turns / verification passes here.
-        let (turn_budget, wall_budget_secs, idle_secs) = harness_budget(model_name, &effort);
+        // Effort reaches the provider as its own reasoning knob via
+        // Rig's portable reasoning option; there is no turn budget.
+        if !matches!(provider_id, "ollama" | "lmstudio") {
+            if let Some(opts) = rig_reasoning_options(&effort) {
+                builder = builder.options(opts);
+            }
+        }
         let agent = builder.build();
         emit_status(&app, "thinking", "Thinking…", conv_tag.as_deref());
-        let mut stream = agent.prompt(prompt).history(&history).max_turns(turn_budget).stream();
+        let mut stream = agent.prompt(prompt).history(&history).max_turns(NO_TURN_BUDGET).stream();
         let mut final_text = String::new();
         let mut emitted_any_text = false;
         let mut stream_err: Option<String> = None;
@@ -2056,23 +2076,18 @@ pub(crate) async fn run_rig_chat(
         let mut evidence_texts: Vec<String> = Vec::new();
         loop {
             // Finish only at batch boundaries: never abort mid-batch (that
-            // leaves tool rows spinning and corrupts the turn). Hard stop
-            // only if a single batch itself overruns by 30s past budget.
+            // leaves tool rows spinning and corrupts the turn). There is
+            // no wall-clock budget: the run ends when the model stops, a
+            // stuck/narration condition fires at a batch boundary, or the
+            // stream dies. The timeout is a dead-connection guard only
+            // (STREAM_SILENCE_SECS of pure silence); active runs that keep
+            // emitting reasoning/text/tool events never approach it.
             if pending_tools == 0 && finish_after_batch { break; }
-            if run_start.elapsed().as_secs() >= wall_budget_secs + 30 {
-                stuck_reason = stuck_reason.or_else(|| Some(format!("time budget ({}s) reached", wall_budget_secs)));
-                break;
-            }
-            if run_start.elapsed().as_secs() >= wall_budget_secs {
-                stuck_reason = stuck_reason.or_else(|| Some(format!("time budget ({}s) reached", wall_budget_secs)));
-                finish_after_batch = true;
-            }
-            let remaining_secs = wall_budget_secs.saturating_sub(run_start.elapsed().as_secs()).max(1);
-            let item = match tokio::time::timeout(std::time::Duration::from_secs(idle_secs.min(remaining_secs.max(1))), stream.next()).await {
+            let item = match tokio::time::timeout(std::time::Duration::from_secs(STREAM_SILENCE_SECS), stream.next()).await {
                 Ok(Some(it)) => it,
                 Ok(None) => break,
                 Err(_) => {
-                    stream_err = Some(format!("model stopped responding ({}s idle); trying next candidate", idle_secs));
+                    stream_err = Some(format!("model stopped responding ({}s silence); trying next candidate", STREAM_SILENCE_SECS));
                     break;
                 }
             };
@@ -2283,7 +2298,7 @@ pub(crate) async fn run_rig_chat(
         // Retry once non-streaming on the same agent before giving up on
         // this candidate; emit the text as one chunk so the UI shows it.
         if final_text.trim().is_empty() {
-            if stuck_reason.is_none() { if let Ok(Ok(resp)) = tokio::time::timeout(std::time::Duration::from_secs(60), agent.prompt(prompt).history(&history).max_turns(turn_budget)).await {
+            if stuck_reason.is_none() { if let Ok(Ok(resp)) = tokio::time::timeout(std::time::Duration::from_secs(180), agent.prompt(prompt).history(&history).max_turns(NO_TURN_BUDGET)).await {
                 let text = resp.output().to_string();
                 if !text.trim().is_empty() {
                     emit_chat_text(&app, conv_tag.as_deref(), &text);
@@ -2456,18 +2471,21 @@ mod tests_budget_proxy {
         tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(f)
     }
 
-    /// The Rig path for local providers carries per-tier budgets on the wire:
-    /// Low vs Deep must arrive at the (mock) local server with different
-    /// num_ctx/think values injected by the budget proxy.
+    /// The Rig path for local providers carries the provider-advertised
+    /// window + per-tier think on the wire: Low vs Deep must arrive at the
+    /// (mock) local server with the same prefetched num_ctx but different
+    /// think levels injected by the local proxy.
     #[test]
     fn rig_local_budget_proxy_injects_tier_budgets_on_wire() {
         let (port, bodies) = crate::llm::test_support::start_mock(|_path, _body| {
             json!({"id": "chatcmpl-test", "object": "chat.completion", "model": "llama3.1", "choices": [{"index": 0, "message": {"role": "assistant", "content": "Local SIP future value is **232,339**."}, "finish_reason": "stop"}]}).to_string()
         });
         let upstream = format!("http://127.0.0.1:{}/v1", port);
-        for (tier_name, expect_ctx, expect_think) in [("low", "8192", "low"), ("deep", "32768", "high")] {
+        crate::llm::set_provider_context("ollama", "llama3.1", 32768);
+        for (tier_name, expect_think) in [("low", "low"), ("deep", "high")] {
             let eff = crate::llm::effort_from_str(tier_name);
-            let (proxy_base, stop) = start_budget_proxy(&upstream, &eff, true).expect("budget proxy must start");
+            let (proxy_base, stop) = start_budget_proxy(&upstream, crate::llm::provider_context("ollama", "llama3.1"), eff.local_think, true).expect("local proxy must start");
+            let expect_ctx = "32768";
             let model = build_model("ollama", "llama3.1", &proxy_base, "").unwrap();
             let agent = AgentBuilder::new(model).preamble("You are Zenith, a finance assistant.").build();
             let dbg = run_async(async {
@@ -2492,7 +2510,7 @@ mod tests_local_proxy_real {
     }
 
     /// Real local Ollama through Rig + budget proxy: Low and Deep tiers both
-    /// complete through build_model with per-tier num_ctx/think injected at
+    /// complete through build_model with provider-window num_ctx and per-tier think injected at
     /// the wire level by start_budget_proxy. Ignored by default; run with:
     ///   cargo test rig_local_proxy_real_ollama_tiers -- --ignored --nocapture
     #[test]
@@ -2503,7 +2521,7 @@ mod tests_local_proxy_real {
         let model_name = std::env::var("ZENITH_OLLAMA_MODEL").unwrap_or_else(|_| "qwen2.5:0.5b".to_string());
         for tier_name in ["low", "deep"] {
             let eff = crate::llm::effort_from_str(tier_name);
-            let (proxy_base, stop) = start_budget_proxy(&base, &eff, true).expect("budget proxy must start");
+            let (proxy_base, stop) = start_budget_proxy(&base, crate::llm::provider_context("ollama", &model_name), eff.local_think, true).expect("local proxy must start");
             let model = build_model("ollama", &model_name, &proxy_base, "").unwrap();
             let agent = AgentBuilder::new(model).preamble("You are Zenith, a finance assistant. Answer concisely with concrete numbers.").build();
             let dbg = run_async(async {
@@ -2512,7 +2530,7 @@ mod tests_local_proxy_real {
             });
             stop.store(true, std::sync::atomic::Ordering::SeqCst);
             assert!(dbg.chars().any(|c| c.is_ascii_digit()) && dbg.len() > 100, "tier {} via proxy must reply substantively: {}", tier_name, &dbg[..dbg.len().min(300)]);
-            eprintln!("OLLAMA-PROXY-TIER {} ok num_ctx={}", tier_name, eff.local_num_ctx);
+            eprintln!("OLLAMA-PROXY-TIER {} ok provider_ctx={:?}", tier_name, crate::llm::provider_context("ollama", &model_name));
         }
     }
 }
@@ -2640,23 +2658,22 @@ mod tests_browser_panel {
 }
 
 #[cfg(test)]
-mod tests_harness_budget {
+mod tests_harness_semantics {
     use super::*;
 
     #[test]
-    fn small_models_get_tight_leash_big_models_keep_depth() {
+    fn no_budgets_effort_is_provider_reasoning_only() {
+        use rig::completion::{Effort, Reasoning};
         let low = crate::llm::effort_from_str("low");
-        let (t, w, i) = harness_budget("qwen2.5:0.5b", &low);
-        assert!(t == 10 && w == 180 && i == 30, "low budget same for all models: {} {} {}", t, w, i);
-        let deep = crate::llm::effort_from_str("deep");
-        let (t2, w2, _) = harness_budget("qwen2.5:0.5b", &deep);
-        let (bt2, bw2, _) = harness_budget("claude-sonnet-4-5", &deep);
-        assert_eq!((t2, w2), (bt2, bw2), "no size-based caps: small and big share deep budget");
-        let (bt, bw, bi) = harness_budget("claude-sonnet-4-5", &deep);
-        assert!(bt == 50 && bw == 900 && bi == 30, "deep budget: {} {} {}", bt, bw, bi);
-        assert_eq!(crate::llm::known_context_length("claude-sonnet-4-5"), 1_000_000);
-        assert_eq!(crate::llm::known_context_length("gpt-4.1-mini"), 1_047_576);
-        assert!(crate::llm::known_context_length("unknown-model-x") == 131_072);
+        let opts = rig_reasoning_options(&low).expect("low tier sets provider reasoning");
+        assert_eq!(opts.reasoning, Some(Reasoning::Effort(Effort::Low)));
+        assert!(opts.on_unsupported.is_some(), "unsupported providers skip reasoning instead of failing");
+        assert_eq!(crate::llm::effort_from_str("xhigh").tier, "xhigh");
+        let xopts = rig_reasoning_options(&crate::llm::effort_from_str("xhigh")).expect("xhigh sets reasoning");
+        assert_eq!(xopts.reasoning, Some(Reasoning::Effort(Effort::XHigh)));
+        let def = crate::llm::effort_from_str("default");
+        assert!(rig_reasoning_options(&def).is_none(), "default tier leaves provider reasoning untouched");
+        assert_eq!(NO_TURN_BUDGET, usize::MAX, "no turn budget: the loop ends when the model stops");
         assert_eq!(symbol_variants("TATAMOTORS.NS"), vec!["TATAMOTORS.NS".to_string(), "TMPV.NS".to_string(), "TMCV.NS".to_string(), "TATAMOTORS".to_string()]);
         assert!(symbol_variants("RELIANCE").contains(&"RELIANCE.NS".to_string()));
         assert_eq!(symbol_variants("NIFTY"), vec!["^NSEI".to_string()]);

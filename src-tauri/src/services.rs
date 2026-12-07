@@ -19,12 +19,13 @@ async fn maybe_compact_messages(app: &AppHandle, pid: &str, mdl: &str, base: &st
     let ctx_len: u32 = {
         let stored = (|| -> Option<u32> {
             let conn = state.0.lock().ok()?;
-            let k = format!("modelCtx:{}", pid);
-            let raw = crate::llm::scoped_setting(&conn, &k)?;
-            let v: Value = serde_json::from_str(&raw).ok()?;
-            v.get(mdl).and_then(|x| x.as_u64()).map(|n| n as u32)
+            crate::llm::provider_context_conn(&conn, pid, mdl)
         })();
-        stored.unwrap_or_else(|| crate::llm::known_context_length(mdl))
+        // Context windows come from the provider (prefetched at
+        // model-fetch/startup). With no advertised window there is
+        // nothing to compact against: pass messages through unchanged
+        // and let the provider enforce its own window.
+        match stored { Some(n) => n, None => return messages }
     };
     let est = crate::llm::estimate_tokens(&messages);
     if (est as u64) < (ctx_len as u64 * 4 / 5) { return messages; }
@@ -697,7 +698,7 @@ pub(crate) async fn agent_run(app: AppHandle, state: State<'_, crate::DbState>, 
     let conv_tag = ps(&payload, "conversationId");
     let rig_result = crate::agent::run_rig_chat(app.clone(), &pid, &base, &key, &mdl, &cands, &system_prompt, Vec::new(), &command_text, allowed_tools.as_deref(), (!conv_tag.trim().is_empty()).then_some(conv_tag.clone()), effort).await;
     let result = match rig_result {
-        Ok((content, _sources, used_model, reasoning, activities, thinking_ms)) if !content.trim().is_empty() => { rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; let verified = verify_and_revise(&pid, &base, &key, &mdl, &cands, effort, &command_text, content).await; Ok((verified, pid.clone(), used_model)) }
+        Ok((content, _sources, used_model, reasoning, activities, thinking_ms)) if !content.trim().is_empty() => { rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; Ok((content, pid.clone(), used_model)) }
         Err(e) if mdl.is_empty() && cands.is_empty() => Err("No model selected, and no models are loaded for this provider yet. Add your API key in Settings and pick a model.".to_string()),
         _ => llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, vec![json!({"role": "system", "content": system_prompt}), json!({"role": "user", "content": command_text.clone()})], 0.4, crate::llm::CHAT_MAX_TOKENS).await,
     };
@@ -1176,10 +1177,6 @@ pub(crate) async fn market_ai_search(state: State<'_, crate::DbState>, payload: 
     Ok(crate::yahoo::resolve_ticker(&query).await.unwrap_or(Value::Null))
 }
 
-/// Recursive self-verification for High/Deep effort tiers: the model
-/// re-checks its own answer (numbers, claims, completeness) and either
-/// confirms it unchanged or returns a corrected final answer. Any failure
-/// keeps the current answer - verification can only improve, never break.
 /// Today's date/time for prompt grounding, so the model treats stored
 /// memory prices as historical and knows what 'today' means. Local time
 /// via /bin/date on macOS, UTC fallback otherwise.
@@ -1193,21 +1190,6 @@ fn current_datetime_label() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     format!("{} UTC", &crate::yahoo::iso_from_ts(secs)[..16])
 }
-async fn verify_and_revise(pid: &str, base: &str, key: &str, mdl: &str, cands: &[String], effort: crate::llm::EffortConfig, user_prompt: &str, answer: String) -> String {
-    let mut current = answer;
-    for _ in 0..effort.verify_passes {
-        let messages = vec![
-            json!({"role": "system", "content": "You are a rigorous verifier for a finance research assistant. Check the proposed answer against the original request: every number, date, percentage and factual claim must be internally consistent and supported by the request context. If the answer is correct and complete, return it unchanged. If there are errors, return only the corrected final answer (same structure and style), with no commentary about the check."}),
-            json!({"role": "user", "content": format!("Original request:\n\n{}\n\nProposed answer:\n{}", user_prompt, current)}),
-        ];
-        match llm::chat_complete_cascade_with_effort(pid, base, key, mdl, cands, messages, 0.2, crate::llm::CHAT_MAX_TOKENS, Some(effort)).await {
-            Ok((revised, _, _)) if !revised.trim().is_empty() => { current = revised; }
-            _ => break,
-        }
-    }
-    current
-}
-
 #[tauri::command]
 pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
     let message = ps(&payload, "message");
@@ -1348,7 +1330,6 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
     };
 
     let full_response = strip_tool_call_markup(&strip_leading_narration(&strip_svg_blocks(&full_response)));
-    let full_response = verify_and_revise(&pid, &base, &key, &mdl, &cands, effort, &prompt_text, full_response).await;
     {
         let tool_names: Vec<String> = rig_activities.iter().filter_map(|a| a.get("name").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
         let outcome = if full_response.starts_with("API Error") { "failure" } else { "success" };
@@ -1442,14 +1423,13 @@ mod tests_e2e_local {
     /// the wire unit test) and a Deep-tier recursive verification pass that
     /// re-checks a wrong answer. Ignored by default; run explicitly with a
     /// local server up:
-    ///   cargo test real_ollama_tiers_and_verification -- --ignored --nocapture
+    ///   cargo test real_ollama_tiers_e2e -- --ignored --nocapture
     #[test]
     #[ignore = "requires a running local Ollama server with a pulled model"]
-    fn real_ollama_tiers_and_verification_e2e() {
+    fn real_ollama_tiers_e2e() {
         let _ollama_guard = crate::llm::real_ollama_gate::lock();
         let base = std::env::var("ZENITH_OLLAMA_BASE").unwrap_or_else(|_| "http://127.0.0.1:11434/v1".to_string());
         let model = std::env::var("ZENITH_OLLAMA_MODEL").unwrap_or_else(|_| "qwen2.5:0.5b".to_string());
-        let cands = vec![model.clone()];
 
         let low = llm::effort_from_str("low");
         let msgs = vec![
@@ -1465,15 +1445,6 @@ mod tests_e2e_local {
             eprintln!("OLLAMA-TIER {} reply[:120]={}", tier_name, &o[..o.len().min(120)]);
         }
 
-        let deep = llm::effort_from_str("deep");
-        assert_eq!(deep.verify_passes, 2);
-        let revised = run_async(verify_and_revise(
-            "ollama", &base, "", &model, &cands, deep,
-            "SIP 10000 monthly for 10 years at 12% annual return: future value?",
-            "The future value is 500,000.".to_string(),
-        ));
-        assert!(!revised.trim().is_empty(), "verification pass must return an answer");
-        eprintln!("OLLAMA-VERIFY revised[:200]={}", &revised[..revised.len().min(200)]);
     }
 }
 

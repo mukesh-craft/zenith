@@ -111,50 +111,88 @@ pub(crate) fn resolve_provider(conn: &Connection, provider_override: Option<&str
     (provider_id, model, base_url, api_key)
 }
 
-/// User-selected reasoning effort tier (TopBar segmented control, persisted
-/// as the reasoningEffort setting). Maps to provider-native knobs where
-/// they exist: on the DIRECT completion path, OpenAI-compatible
-/// reasoning_effort and Anthropic thinking budgets; on the Rig agent path,
-/// Gemini thought inclusion plus harness-side limits (Rig 0.47 exposes no
-/// chat-route reasoning_effort setter for OpenAI providers, so that path
-/// applies the tier via max_turns and verification passes only).
-/// Local endpoints (Ollama/LM Studio) instead receive per-tier
-/// options.num_ctx + Ollama think level on the direct path; cloud
-/// reasoning_effort is never sent to them.
+/// User-selected reasoning effort tier (composer control, persisted as
+/// the reasoningEffort setting). Effort is ONLY the provider's own
+/// reasoning knob: OpenAI-compatible `reasoning_effort` name, Anthropic
+/// thinking budget tokens, Ollama `think` level, and Rig's portable
+/// `GenerationOptions::reasoning` on the agent path. It sets NO turn,
+/// token, context or verification budgets anywhere — output and
+/// context limits come from the provider's own advertised window, and
+/// the agent loop runs until the model stops calling tools.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct EffortConfig {
     pub tier: &'static str,
     pub thinking_budget: Option<i64>,
     pub openai_effort: &'static str,
-    pub max_turns: usize,
-    pub verify_passes: usize,
-    /// Local-endpoint budget (direct path): Ollama/LM Studio context size.
-    pub local_num_ctx: u32,
-    /// Local-endpoint thinking level sent as Ollama think (direct path).
+    /// Ollama thinking level (provider reasoning knob for local models).
     pub local_think: &'static str,
 }
 
-/// Chat output ceiling for direct completions (fallbacks, verification,
-/// forced finish). The Rig primary path sets no token cap at all -
-/// providers decide - this only bounds direct calls, generously.
+/// Sentinel for direct completions: requests at/above this value mean
+/// "spend the provider's full remaining context window" (omit
+/// max_tokens entirely when the provider has advertised no window, so
+/// the provider itself decides). Smaller explicit requests (titles,
+/// benchmark grading answers) pass through unchanged. The Rig primary
+/// path sets no token cap at all.
 pub(crate) const CHAT_MAX_TOKENS: u32 = 32768;
 
-/// Known context window by model family (longest-match first). Used to
-/// spend the model's FULL window: direct completions get
-/// context-minus-input tokens, and chat compaction triggers at 80%.
-pub(crate) fn known_context_length(model: &str) -> u32 {
+/// Provider-advertised context windows, prefetched at model-fetch time
+/// (and at startup for every configured provider) and persisted in the
+/// `modelCtx:{provider}` settings. Keyed by (provider, model). This is
+/// the ONLY source of context sizes — no local/guessed tables.
+fn provider_contexts() -> &'static std::sync::RwLock<std::collections::HashMap<(String, String), u32>> {
+    static MAP: std::sync::OnceLock<std::sync::RwLock<std::collections::HashMap<(String, String), u32>>> = std::sync::OnceLock::new();
+    MAP.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()))
+}
+
+pub(crate) fn set_provider_context(provider: &str, model: &str, ctx: u32) {
+    if ctx == 0 || model.is_empty() { return; }
+    if let Ok(mut g) = provider_contexts().write() {
+        g.insert((provider.to_lowercase(), model.to_string()), ctx);
+    }
+}
+
+/// Context window the provider itself advertised for (provider, model).
+pub(crate) fn provider_context(provider: &str, model: &str) -> Option<u32> {
+    let key = (provider.to_lowercase(), model.to_string());
+    if let Ok(g) = provider_contexts().read() {
+        if let Some(v) = g.get(&key) { return Some(*v); }
+    }
+    None
+}
+
+/// Cache-first, then the persisted `modelCtx` setting (user-scoped).
+pub(crate) fn provider_context_conn(conn: &Connection, provider: &str, model: &str) -> Option<u32> {
+    if let Some(v) = provider_context(provider, model) { return Some(v); }
+    let raw = scoped_setting(conn, &format!("modelCtx:{}", provider))?;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    let n = v.get(model).and_then(|x| x.as_u64()).map(|n| n as u32)?;
+    set_provider_context(provider, model, n);
+    Some(n)
+}
+
+/// Load every persisted `modelCtx:*` setting into the in-memory cache
+/// (startup hydration so paths work before/without a fresh prefetch).
+pub(crate) fn hydrate_provider_contexts(conn: &Connection) {
+    let mut stmt = match conn.prepare("SELECT key, value FROM settings WHERE key LIKE '%modelCtx:%'") { Ok(s) => s, Err(_) => return };
+    let rows = match stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) { Ok(r) => r, Err(_) => return };
+    for row in rows.flatten() {
+        let (k, raw) = row;
+        let Some(idx) = k.rfind("modelCtx:") else { continue };
+        let provider = &k[idx + "modelCtx:".len()..];
+        let Ok(v) = serde_json::from_str::<Value>(&raw) else { continue };
+        if let Some(obj) = v.as_object() {
+            for (model, n) in obj { if let Some(n) = n.as_u64() { set_provider_context(provider, model, n as u32); } }
+        }
+    }
+}
+
+/// Anthropic's API REQUIRES an explicit max_tokens and rejects values
+/// above the model's output ceiling; this is that provider ceiling
+/// (not a budget we chose): 64k on Sonnet/Opus-4-class, 8k elsewhere.
+fn anthropic_output_ceiling(model: &str) -> u32 {
     let m = model.to_lowercase();
-    const TABLE: &[(&str, u32)] = &[
-        ("claude-sonnet-4-5", 1_000_000), ("claude-opus-4-5", 1_000_000), ("claude-opus-4-1", 1_000_000), ("claude", 200_000),
-        ("gpt-5", 400_000), ("gpt-4.1", 1_047_576), ("gpt-4o", 128_000), ("o4-mini", 200_000), ("o3", 200_000), ("o1", 200_000),
-        ("gemini", 1_048_576),
-        ("deepseek-v4", 1_000_000), ("deepseek", 131_072),
-        ("grok-4", 1_000_000), ("grok", 256_000),
-        ("llama-4", 1_048_576), ("llama", 131_072),
-        ("qwen", 131_072), ("codestral", 256_000), ("mistral", 131_072),
-    ];
-    for (k, v) in TABLE { if m.contains(k) { return *v; } }
-    131_072
+    if m.contains("sonnet-4") || m.contains("opus-4") { 64_000 } else { 8192 }
 }
 
 /// Rough token estimate (chars/4 + per-message overhead), sufficient
@@ -167,34 +205,41 @@ pub(crate) fn estimate_tokens(messages: &[Value]) -> u32 {
     total
 }
 
-/// Effective output ceiling for a direct completion. Requests at or
-/// above CHAT_MAX_TOKENS mean "use the full remaining window"; smaller
-/// explicit requests pass through. Anthropic clamps to its supported
-/// output ceilings; Google clamps to its 65k output max.
-fn effective_max_tokens(provider: &str, model: &str, requested: u32, est_input: u32) -> u32 {
-    if requested < CHAT_MAX_TOKENS { return requested; }
-    let ctx = known_context_length(model);
-    let avail = ctx.saturating_sub(est_input).saturating_sub(1024);
-    let want = avail.max(8192);
-    match provider {
-        "anthropic" => {
-            let m = model.to_lowercase();
-            if m.contains("sonnet-4") || m.contains("opus-4") { want.min(64_000) } else { want.min(8192) }
+/// Effective output ceiling for a direct completion.
+/// - Explicit small requests (< CHAT_MAX_TOKENS) pass through.
+/// - Chat requests spend the provider's full remaining window when the
+///   provider advertised one (context - estimated input, clamped only
+///   to the provider API's own output maxima so requests cannot 400).
+/// - With no advertised window, omit max_tokens (None) and let the
+///   provider use its full window — except Anthropic, whose API
+///   requires the field.
+fn effective_max_tokens(provider: &str, model: &str, requested: u32, est_input: u32) -> Option<u32> {
+    if requested < CHAT_MAX_TOKENS { return Some(requested); }
+    match provider_context(provider, model) {
+        Some(ctx) => {
+            let avail = ctx.saturating_sub(est_input).saturating_sub(1024).max(1024);
+            Some(match provider {
+                "anthropic" => avail.min(anthropic_output_ceiling(model)),
+                "google" => avail.min(65_536),
+                _ => avail,
+            })
         }
-        "google" => want.min(65_536),
-        _ => want,
+        None => match provider {
+            "anthropic" => Some(anthropic_output_ceiling(model)),
+            _ => None,
+        },
     }
 }
 
 pub(crate) fn effort_from_str(s: &str) -> EffortConfig {
     match s.trim().to_lowercase().as_str() {
-        "low" => EffortConfig { tier: "low", thinking_budget: Some(1024), openai_effort: "low", max_turns: 10, verify_passes: 0, local_num_ctx: 8192, local_think: "low" },
-        "high" => EffortConfig { tier: "high", thinking_budget: Some(8192), openai_effort: "high", max_turns: 35, verify_passes: 1, local_num_ctx: 24576, local_think: "high" },
-        "deep" => EffortConfig { tier: "deep", thinking_budget: Some(16384), openai_effort: "high", max_turns: 50, verify_passes: 2, local_num_ctx: 32768, local_think: "high" },
-        "xhigh" => EffortConfig { tier: "xhigh", thinking_budget: Some(16384), openai_effort: "xhigh", max_turns: 50, verify_passes: 2, local_num_ctx: 32768, local_think: "high" },
-        "max" => EffortConfig { tier: "max", thinking_budget: Some(32000), openai_effort: "xhigh", max_turns: 50, verify_passes: 2, local_num_ctx: 32768, local_think: "high" },
-        "default" => EffortConfig { tier: "default", thinking_budget: None, openai_effort: "", max_turns: 25, verify_passes: 0, local_num_ctx: 16384, local_think: "medium" },
-        _ => EffortConfig { tier: "medium", thinking_budget: Some(4096), openai_effort: "medium", max_turns: 25, verify_passes: 0, local_num_ctx: 16384, local_think: "medium" },
+        "low" => EffortConfig { tier: "low", thinking_budget: Some(1024), openai_effort: "low", local_think: "low" },
+        "high" => EffortConfig { tier: "high", thinking_budget: Some(8192), openai_effort: "high", local_think: "high" },
+        "deep" => EffortConfig { tier: "deep", thinking_budget: Some(16384), openai_effort: "high", local_think: "high" },
+        "xhigh" => EffortConfig { tier: "xhigh", thinking_budget: Some(16384), openai_effort: "xhigh", local_think: "high" },
+        "max" => EffortConfig { tier: "max", thinking_budget: Some(32000), openai_effort: "xhigh", local_think: "high" },
+        "default" => EffortConfig { tier: "default", thinking_budget: None, openai_effort: "", local_think: "medium" },
+        _ => EffortConfig { tier: "medium", thinking_budget: Some(4096), openai_effort: "medium", local_think: "medium" },
     }
 }
 
@@ -480,7 +525,7 @@ pub(crate) async fn chat_complete_with_effort(
         // Anthropic rejects max_tokens above the model's output ceiling;
         // clamp to their common 8192 max (thinking budgets above raise it
         // again below only where the selected model supports them).
-        let anthropic_cap = effective_max;
+        let anthropic_cap = effective_max.unwrap_or_else(|| anthropic_output_ceiling(model));
         let mut body = json!({
             "model": model,
             "messages": convo,
@@ -515,8 +560,18 @@ pub(crate) async fn chat_complete_with_effort(
         "messages": messages,
         "temperature": temperature,
         "stream": false,
-        "max_tokens": effective_max,
     });
+    // No cap unless the provider advertised a window to spend (or the
+    // caller asked for an explicit small budget): omit max_tokens and
+    // let the provider use its full remaining window.
+    if let Some(m) = effective_max { body["max_tokens"] = json!(m); }
+    // Local endpoints: context size is the provider-advertised window
+    // (prefetched), never an effort-tier guess.
+    if matches!(provider_id, "ollama" | "lmstudio") {
+        if let Some(ctx) = provider_context(provider_id, model) {
+            body["options"] = json!({"num_ctx": ctx});
+        }
+    }
     if let Some(cfg) = effort {
         if cfg.tier != "default" {
         match provider_id {
@@ -524,12 +579,9 @@ pub(crate) async fn chat_complete_with_effort(
                 body["reasoning_effort"] = json!(cfg.openai_effort);
             }
             "ollama" => {
-                body["options"] = json!({"num_ctx": cfg.local_num_ctx});
                 body["think"] = json!(cfg.local_think);
             }
-            "lmstudio" => {
-                body["options"] = json!({"num_ctx": cfg.local_num_ctx});
-            }
+            "lmstudio" => {}
             _ => {}
         }
         }
@@ -558,18 +610,24 @@ mod tests {
         let low = effort_from_str("low");
         let med = effort_from_str("medium");
         let high = effort_from_str("high");
-        let deep = effort_from_str("deep");
-        assert!(low.max_turns < med.max_turns && med.max_turns < high.max_turns && high.max_turns < deep.max_turns);
-        assert_eq!(low.verify_passes, 0);
-        assert_eq!(med.verify_passes, 0);
-        assert_eq!(high.verify_passes, 1);
-        assert_eq!(deep.verify_passes, 2);
-        assert_eq!(deep.openai_effort, "high");
+        assert!(low.thinking_budget.unwrap() < med.thinking_budget.unwrap());
+        assert!(med.thinking_budget.unwrap() < high.thinking_budget.unwrap());
+        assert_eq!(low.openai_effort, "low");
+        assert_eq!(med.openai_effort, "medium");
+        assert_eq!(high.openai_effort, "high");
+        assert_eq!(effort_from_str("deep").openai_effort, "high");
         assert_eq!(effort_from_str("nonsense").tier, "medium");
         assert_eq!(effort_from_str("DEEP").tier, "deep");
-        assert!(low.local_num_ctx < med.local_num_ctx && med.local_num_ctx < high.local_num_ctx && high.local_num_ctx < deep.local_num_ctx);
         assert_eq!(low.local_think, "low");
-        assert_eq!(deep.local_num_ctx, 32768);
+        assert!(effort_from_str("default").thinking_budget.is_none());
+        // Context sizes come from the provider store only — an
+        // unprefetched model has NO known window (no guessed table).
+        assert!(provider_context("openai", "test-ctx-model-xyz").is_none());
+        set_provider_context("openai", "test-ctx-model-xyz", 123_456);
+        assert_eq!(provider_context("openai", "test-ctx-model-xyz"), Some(123_456));
+        assert_eq!(effective_max_tokens("openai", "test-ctx-model-xyz", 512, 100), Some(512), "explicit small budgets pass through");
+        assert_eq!(effective_max_tokens("openai", "test-ctx-model-xyz", CHAT_MAX_TOKENS, 100), Some(123_456 - 100 - 1024), "chat spends the full provider window");
+        assert_eq!(effective_max_tokens("openai", "never-prefetched-xyz", CHAT_MAX_TOKENS, 100), None, "unknown window: omit max_tokens, provider decides");
     }
 }
 
@@ -646,13 +704,14 @@ mod tests_mock {
             json!({"role": "system", "content": "Learned skill: use the calculate tool for SIP numbers."}),
             json!({"role": "user", "content": "Compute SIP"}),
         ];
+        set_provider_context("ollama", "llama3", 32768);
         let eff = effort_from_str("high");
         let out = run_async(chat_complete_with_effort("ollama", "llama3", &base, "", msgs.clone(), 0.3, 512, Some(eff))).unwrap();
         assert_eq!(out, "local answer 42");
         let captured = bodies.lock().unwrap()[0].clone();
         assert!(captured.contains("calculate tool for SIP"), "skill text must reach the local provider: {}", captured);
         assert!(!captured.contains("reasoning_effort"), "local endpoint must not receive reasoning_effort: {}", captured);
-        assert!(captured.contains("num_ctx") && captured.contains("24576"), "ollama high tier must send num_ctx 24576: {}", captured);
+        assert!(captured.contains("num_ctx") && captured.contains("32768"), "ollama must send the provider-advertised num_ctx 32768: {}", captured);
         assert!(captured.contains("think") && captured.contains("high"), "ollama high tier must send think=high");
         let _ = run_async(chat_complete_with_effort("openai", "gpt-x", &base, "", msgs, 0.3, 512, Some(eff))).unwrap();
         let captured2 = bodies.lock().unwrap()[1].clone();
