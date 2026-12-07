@@ -713,7 +713,8 @@ pub(crate) async fn agent_run(app: AppHandle, state: State<'_, crate::DbState>, 
             {
                 let tool_names: Vec<String> = rig_activities.iter().filter_map(|a| a.get("name").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
                 let uid = crate::session_user_id(&conn);
-                let _ = crate::memory::record_episode(&conn, uid.as_deref(), &command_text, &tool_names, "success", "", &content);
+                let window = if conv_tag.trim().is_empty() { String::new() } else { crate::memory::recent_transcript(&conn, &conv_tag, crate::memory::LEARNING_WINDOW_MESSAGES) };
+                let _ = crate::memory::record_episode_window(&conn, uid.as_deref(), &command_text, &tool_names, "success", "", &content, &window);
             }
             let _ = system_prompt;
             Ok(json!({"content": content, "toolCalls": rig_activities, "reasoning": rig_reasoning, "thinkingMs": rig_thinking_ms, "model": model.clone(), "provider": provider_id.clone()}))
@@ -722,7 +723,8 @@ pub(crate) async fn agent_run(app: AppHandle, state: State<'_, crate::DbState>, 
             // Record every run, including failures, so memory learns from errors too.
             if let Ok(conn) = lock_conn(&state) {
                 let uid = crate::session_user_id(&conn);
-                let _ = crate::memory::record_episode(&conn, uid.as_deref(), &command_text, &[], "failure", &e, "");
+                let window = if conv_tag.trim().is_empty() { String::new() } else { crate::memory::recent_transcript(&conn, &conv_tag, crate::memory::LEARNING_WINDOW_MESSAGES) };
+                let _ = crate::memory::record_episode_window(&conn, uid.as_deref(), &command_text, &[], "failure", &e, "", &window);
             }
             Ok(json!({"content": "", "toolCalls": [], "error": e}))
         }
@@ -1274,7 +1276,17 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
         let extra = {
             let conn = lock_conn(&state)?;
             let uid = crate::session_user_id(&conn);
-            let skills = crate::memory::recall_skills(&conn, uid.as_deref(), &prompt_text, 3);
+            // Recall matches the recent trajectory (last 10 user turns),
+            // so short follow-ups still surface the right learned skills.
+            let recent_user: Vec<String> = convo.iter().rev()
+                .filter(|m| m.get("role").and_then(|v| v.as_str()) == Some("user"))
+                .take(10)
+                .filter_map(|m| m.get("content").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                .collect();
+            let mut rq = recent_user.join(" ");
+            if !rq.trim().is_empty() { rq.push(' '); }
+            rq.push_str(&prompt_text);
+            let skills = crate::memory::recall_skills(&conn, uid.as_deref(), &rq, 3);
             crate::memory::format_skills_for_prompt(&skills)
         };
         let mut p = preamble;
@@ -1336,7 +1348,8 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
         let lesson = if outcome == "failure" { full_response.chars().take(200).collect::<String>() } else { String::new() };
         if let Ok(conn) = lock_conn(&state) {
             let uid = crate::session_user_id(&conn);
-            let _ = crate::memory::record_episode(&conn, uid.as_deref(), &prompt_text, &tool_names, outcome, &lesson, &full_response);
+            let window = crate::memory::recent_transcript(&conn, &conversation_id, crate::memory::LEARNING_WINDOW_MESSAGES);
+            let _ = crate::memory::record_episode_window(&conn, uid.as_deref(), &prompt_text, &tool_names, outcome, &lesson, &full_response, &window);
         }
     }
     if !rig_streamed {

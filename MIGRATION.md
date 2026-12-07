@@ -1177,3 +1177,17 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   forced synthesis; trivial stubs (<160 chars, e.g. a frozen heading)
   are replaced rather than appended to. Healthy productive runs are
   unaffected — there are still no turn/wall budgets.
+
+## Harness² learns from the last 50 messages (2026-12-07)
+
+- Self-update distillation now covers a 50-message transcript window
+  (LEARNING_WINDOW_MESSAGES) on every recorded chat/agent turn, not
+  just the latest exchange: window tickers/facts merge into the
+  matching finance skill (deduped bullets, newest 12 kept, counts
+  reinforced), so skills compound over the recent trajectory.
+- Recall widened on the chat path: skills match keywords from the
+  last 10 user turns + current prompt, so short follow-ups still
+  surface the right learned knowledge.
+- Bug fixed en route: finance_facts sentence splitting broke decimal
+  figures (28.5 -> 28 + 5); splitter now respects digit.digit and
+  strips transcript role prefixes.

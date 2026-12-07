@@ -50,29 +50,82 @@ fn extract_tickers(text: &str) -> Vec<String> {
 
 /// Concrete finance facts from an answer: sentences/bullets carrying a
 /// number plus a finance signal - the knowledge worth remembering.
-fn finance_facts(answer: &str) -> Vec<String> {
+fn finance_facts(answer: &str, max_facts: usize) -> Vec<String> {
     let mut facts: Vec<String> = Vec::new();
     let has_finance_word = |s: &str| {
         let low = s.to_lowercase();
         FINANCE_TERMS.iter().any(|t| low.contains(t)) || low.contains("p/e") || low.contains('%') || low.contains('$') || low.contains('₹')
     };
-    for chunk in answer.split(|c: char| c == '\n' || c == '.') {
-        let s = chunk.trim().trim_start_matches(['-', '*', '#', ' ']);
+    // Split into sentences on newlines and '. ' boundaries, but never
+    // inside a decimal number (28.5, ₹260.65) — stored figures must
+    // survive distillation intact.
+    let mut sentences: Vec<String> = Vec::new();
+    for line in answer.lines() {
+        let mut cur = String::new();
+        let chars: Vec<char> = line.chars().collect();
+        for i in 0..chars.len() {
+            let c = chars[i];
+            if c == '.' {
+                let prev_digit = i > 0 && chars[i - 1].is_ascii_digit();
+                let next_digit = i + 1 < chars.len() && chars[i + 1].is_ascii_digit();
+                if !(prev_digit && next_digit) {
+                    sentences.push(std::mem::take(&mut cur));
+                    continue;
+                }
+            }
+            cur.push(c);
+        }
+        sentences.push(cur);
+    }
+    for chunk in &sentences {
+        let mut s = chunk.trim().trim_start_matches(['-', '*', '#', ' ']);
+        for pfx in ["user: ", "assistant: ", "system: "] {
+            if let Some(r) = s.strip_prefix(pfx) { s = r.trim_start(); }
+        }
         if s.len() < 25 || s.len() > 220 { continue; }
         let has_digit = s.chars().any(|c| c.is_ascii_digit());
         if has_digit && has_finance_word(s) && !facts.contains(&s.to_string()) {
             facts.push(s.to_string());
-            if facts.len() >= 4 { break; }
+            if facts.len() >= max_facts { break; }
         }
     }
     facts
 }
+/// How many recent conversation messages the harness self-update
+/// (distillation into skills) covers on every recorded turn.
+pub(crate) const LEARNING_WINDOW_MESSAGES: usize = 50;
 
+/// Last `limit` messages of a conversation as a labelled transcript
+/// (chronological), feeding harness self-update distillation so skills
+/// learn from the whole recent trajectory — not just the latest turn.
+/// Per-message content is truncated to keep distillation cheap.
+pub(crate) fn recent_transcript(conn: &Connection, conversation_id: &str, limit: usize) -> String {
+    let mut stmt = match conn.prepare("SELECT role, content FROM messages WHERE conversation_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT ?2") { Ok(s) => s, Err(_) => return String::new() };
+    let rows = stmt.query_map(params![conversation_id, limit as i64], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)));
+    let Ok(rows) = rows else { return String::new() };
+    let mut msgs: Vec<(String, String)> = rows.flatten().collect();
+    msgs.reverse();
+    let mut out = String::new();
+    for (role, content) in msgs {
+        let snippet: String = content.chars().take(600).collect();
+        out.push_str(&format!("{}: {}\n", role, snippet.trim()));
+        if out.len() > 20000 { break; }
+    }
+    out
+}
 /// Record one episode and distill/update the matching FINANCE skill.
 /// Finance app rule: skills store finance knowledge (tickers, figures,
 /// conclusions from the answer), never generic tool choreography. Sessions
 /// with no finance signal record an episode but create no skill.
 pub(crate) fn record_episode(conn: &Connection, user_id: Option<&str>, task: &str, tools: &[String], outcome: &str, lesson: &str, answer: &str) -> Result<(), String> {
+    record_episode_window(conn, user_id, task, tools, outcome, lesson, answer, "")
+}
+
+/// Same as record_episode, plus a transcript window of the last ~50
+/// conversation messages that distillation also learns from. Window
+/// tickers/facts merge into the matching skill (deduped, newest findings
+/// kept), so self-updates compound over the recent trajectory.
+pub(crate) fn record_episode_window(conn: &Connection, user_id: Option<&str>, task: &str, tools: &[String], outcome: &str, lesson: &str, answer: &str, window_context: &str) -> Result<(), String> {
     let episode_id = uuid::Uuid::new_v4().to_string();
     let workflow = tools.join(" -> ");
     conn.execute(
@@ -82,7 +135,9 @@ pub(crate) fn record_episode(conn: &Connection, user_id: Option<&str>, task: &st
 
     let mut tickers = extract_tickers(task);
     for t in extract_tickers(answer) { if !tickers.contains(&t) { tickers.push(t); } }
-    let facts = finance_facts(answer);
+    for t in extract_tickers(window_context) { if !tickers.contains(&t) { tickers.push(t); } }
+    let mut facts = finance_facts(answer, 4);
+    for f in finance_facts(window_context, 8) { if !facts.contains(&f) { facts.push(f); } }
     let task_low = task.to_lowercase();
     let finance_relevant = !tickers.is_empty()
         || FINANCE_TERMS.iter().any(|t| task_low.contains(t))
@@ -111,7 +166,7 @@ pub(crate) fn record_episode(conn: &Connection, user_id: Option<&str>, task: &st
         procedure.push_str("No concrete figures were captured in that session. Re-research the topic live before relying on any past conclusion; market figures go stale.");
     } else {
         procedure.push_str("Key findings from a past session (verify live figures before reuse):");
-        for f in &facts {
+        for f in facts.iter().take(10) {
             procedure.push_str(&format!("\n- {}", f));
         }
     }
@@ -123,29 +178,48 @@ pub(crate) fn record_episode(conn: &Connection, user_id: Option<&str>, task: &st
     // Dedup key: the same ticker/topic reinforces ONE skill across phrasings
     // (merged trigger), so repeated chats on a topic compound its strength
     // instead of proliferating near-identical skills.
-    let existing: Option<(String, String)> = if !tickers.is_empty() {
+    let existing: Option<(String, String, String)> = if !tickers.is_empty() {
         conn.query_row(
-            "SELECT id, trigger FROM skills WHERE user_id IS ?1 AND instr(trigger, ?2) > 0 ORDER BY success_count DESC, updated_at DESC LIMIT 1",
+            "SELECT id, trigger, procedure FROM skills WHERE user_id IS ?1 AND instr(trigger, ?2) > 0 ORDER BY success_count DESC, updated_at DESC LIMIT 1",
             params![user_id, tickers[0]],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
         ).optional().map_err(|e| e.to_string())?
     } else {
         conn.query_row(
-            "SELECT id, trigger FROM skills WHERE name = ?1 AND trigger = ?2 AND user_id IS ?3",
+            "SELECT id, trigger, procedure FROM skills WHERE name = ?1 AND trigger = ?2 AND user_id IS ?3",
             params![name, trigger, user_id],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
         ).optional().map_err(|e| e.to_string())?
     };
     match existing {
-        Some((id, existing_trigger)) => {
+        Some((id, existing_trigger, existing_procedure)) => {
             let mut merged: Vec<String> = existing_trigger.split_whitespace().map(|s| s.to_string()).collect();
             for w in trigger.split_whitespace() {
                 if !merged.iter().any(|m| m.eq_ignore_ascii_case(w)) { merged.push(w.to_string()); }
             }
             let merged_trigger = merged.iter().take(16).cloned().collect::<Vec<_>>().join(" ");
+            // Merge findings across the learning window: prior bullets
+            // survive, new facts append (deduped), newest 12 kept —
+            // skills compound over the last-50-messages horizon instead
+            // of being overwritten by the latest turn alone.
+            let mut bullets: Vec<String> = existing_procedure.lines()
+                .filter_map(|l| l.trim().strip_prefix("- ").map(|s| s.to_string()))
+                .collect();
+            for f in &facts { if !bullets.contains(f) { bullets.push(f.clone()); } }
+            if bullets.len() > 12 { bullets = bullets.split_off(bullets.len() - 12); }
+            let mut merged_procedure = String::new();
+            if bullets.is_empty() {
+                merged_procedure.push_str("No concrete figures were captured in that session. Re-research the topic live before relying on any past conclusion; market figures go stale.");
+            } else {
+                merged_procedure.push_str("Key findings from a past session (verify live figures before reuse):");
+                for b in &bullets { merged_procedure.push_str(&format!("\n- {}", b)); }
+            }
+            if outcome != "success" && !lesson.trim().is_empty() {
+                merged_procedure.push_str(&format!("\nAvoid: {}", lesson.trim().chars().take(200).collect::<String>()));
+            }
             conn.execute(
-                "UPDATE skills SET trigger = ?6, success_count = success_count + ?1, failure_count = failure_count + ?2, procedure = CASE WHEN length(?3) > length(procedure) THEN ?3 ELSE procedure END, tools = ?4, updated_at = datetime('now') WHERE id = ?5",
-                params![if success { 1 } else { 0 }, if success { 0 } else { 1 }, procedure, tools_json, id, merged_trigger],
+                "UPDATE skills SET trigger = ?6, success_count = success_count + ?1, failure_count = failure_count + ?2, procedure = ?3, tools = ?4, updated_at = datetime('now') WHERE id = ?5",
+                params![if success { 1 } else { 0 }, if success { 0 } else { 1 }, merged_procedure, tools_json, id, merged_trigger],
             ).map_err(|e| e.to_string())?;
         }
         None => {
@@ -285,6 +359,31 @@ mod tests {
         assert_eq!(eps, 3);
     }
 
+    #[test]
+    fn window_distillation_learns_from_last_50_messages() {
+        let conn = temp_db();
+        conn.execute("INSERT INTO conversations (id, title, mode, user_id) VALUES ('c1', 'T', 'byok', 'u1')", []).unwrap();
+        for i in 0..55 {
+            let (role, content) = if i == 10 {
+                ("assistant", "RELIANCE trades at P/E 28.5 with revenue growth of 11% year on year.")
+            } else if i % 2 == 0 {
+                ("user", "tell me more about the outlook")
+            } else {
+                ("assistant", "Sure, here is more context on the sector trend.")
+            };
+            conn.execute("INSERT INTO messages (id, conversation_id, role, content) VALUES (?1, 'c1', ?2, ?3)", params![format!("m{}", i), role, content]).unwrap();
+        }
+        let window = recent_transcript(&conn, "c1", LEARNING_WINDOW_MESSAGES);
+        assert_eq!(window.lines().count(), 50, "window must cover the last 50 messages");
+        record_episode_window(&conn, Some("u1"), "continue", &["web_search".to_string()], "success", "", "Here is more context.", &window).unwrap();
+        let procedure: String = conn.query_row("SELECT procedure FROM skills ORDER BY updated_at DESC LIMIT 1", [], |r| r.get(0)).unwrap_or_default();
+        assert!(procedure.contains("28.5"), "window finding must be distilled into the skill: {}", procedure);
+        // A later window accumulates: new fact merges, old fact survives.
+        record_episode_window(&conn, Some("u1"), "RELIANCE peers?", &["web_search".to_string()], "success", "", "RELIANCE peers trade at EV/EBITDA 14.2 while RELIANCE earnings yield implies 18.9 today.", "").unwrap();
+        let (n, procedure2): (i64, String) = conn.query_row("SELECT COUNT(*), COALESCE(MAX(procedure), '') FROM skills", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(n, 1, "same topic must keep reinforcing one skill");
+        assert!(procedure2.contains("28.5") && procedure2.contains("14.2"), "skills must compound across windows: {}", procedure2);
+    }
     #[test]
     fn non_finance_episode_creates_no_skill() {
         let conn = temp_db();
