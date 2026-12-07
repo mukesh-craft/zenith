@@ -975,3 +975,15 @@ back to id heuristics (:free / free/ prefixes) for stored lists.
   with a ping halo in the sidebar (per conversation, multiple chats
   can show it at once) and in History rows (replacing the static dot
   while running).
+
+## Chat $-pair math misfire + sidebar descender clipping (2026-12-07)
+
+- Chat randomly highlighted mid-sentence fragments as mint pills:
+  the inline-math regex treated pairs of currency $ signs as LaTeX
+  delimiters ($285.39, down $6.32 ...). Math spans now require real
+  math syntax (TeX commands, ^/_/braces, or a pure numeric
+  expression); currency prose renders plain. Inline code pills are
+  subtler (neutral surface, no mint text). Prompts also tell the
+  model never to backtick figures/phrases.
+- Sidebar descenders (g in Agent Creator, p in Options Lab) clipped
+  by leading-none at 14px; rows now use leading-snug.

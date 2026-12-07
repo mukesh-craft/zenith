@@ -260,7 +260,12 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
     }
 
     const mathInlineMatch = /\$([^\$]+?)\$/.exec(remaining)
-    if (mathInlineMatch && (earliest === -1 || mathInlineMatch.index < earliest)) {
+    // Currency amounts use $...$ pairs all over finance prose - only treat
+    // a $-span as math when it actually looks like math (TeX commands,
+    // ^/_/braces, or a pure numeric expression). Everything else is text.
+    const mathContent = mathInlineMatch ? mathInlineMatch[1] : ''
+    const looksMath = !!mathInlineMatch && (/\\/.test(mathContent) || /[\^_{}]/.test(mathContent) || /^[\d\s.+\-*/()=]+$/.test(mathContent.trim()))
+    if (looksMath && mathInlineMatch && (earliest === -1 || mathInlineMatch.index < earliest)) {
       earliest = mathInlineMatch.index
       matchType = 'math-inline'
       matchData = mathInlineMatch
@@ -347,7 +352,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
         break
       case 'code':
         parts.push(
-          <code key={`${keyPrefix}-c-${keyIdx++}`} className="px-1.5 py-0.5 rounded bg-surface-container-high text-primary text-[13px] font-mono">
+          <code key={`${keyPrefix}-c-${keyIdx++}`} className="px-1 py-0.5 rounded bg-white/[0.07] text-ivory/90 text-[13px] font-mono">
             {matchData[1]}
           </code>
         )
