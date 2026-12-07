@@ -964,3 +964,14 @@ back to id heuristics (:free / free/ prefixes) for stored lists.
   created during a session never appeared. sendMessage now registers
   the conversation in the sessions list immediately (newest first),
   and the History page reloads whenever it becomes active.
+
+## Instant session registration + running indicators (2026-12-07)
+
+- New sessions (sidebar New session, Cmd+N, Chat new-session) now
+  register in the sidebar/History list the moment the chat starts,
+  before the first message; the backend row is created on first send
+  as before, so abandoned empty chats leave no DB rows.
+- Running indicator: sessions with an active stream show a mint dot
+  with a ping halo in the sidebar (per conversation, multiple chats
+  can show it at once) and in History rows (replacing the static dot
+  while running).

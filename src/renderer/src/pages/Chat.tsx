@@ -524,7 +524,12 @@ export default function Chat() {
   }, [currentConvId, uploadFilesAction])
 
   const newSession = useCallback(() => {
-    useChatStore.setState({ currentConversation: null })
+    // Register the chat in the sidebar/History list the moment it starts
+    // (persisted to the DB on first send; empty abandoned chats vanish on reload).
+    const id = crypto.randomUUID()
+    const now = new Date()
+    const conv = { id, title: '', messages: [], createdAt: now, updatedAt: now }
+    useChatStore.setState((s: any) => ({ currentConversation: conv, conversations: [conv, ...(s.conversations || []).filter((c: any) => c.id !== id)] }))
     setInput('')
     textareaRef.current?.focus()
   }, [])

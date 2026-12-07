@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useChatStore } from '@/state/useChatStore'
 
 export default function History() {
-  const { conversations, loadConversations, deleteConversationAction, currentPage } = useChatStore() as any
+  const { conversations, loadConversations, deleteConversationAction, currentPage, streamingByConv } = useChatStore() as any
   const [searchQuery, setSearchQuery] = useState('')
   const [isSearching, setIsSearching] = useState(false)
   const [isInputFocused, setIsInputFocused] = useState(false)
@@ -129,7 +129,14 @@ export default function History() {
                   className="flex items-center gap-4 py-3 border-b border-hairline hover:bg-white/[0.02] transition-colors group cursor-pointer"
                 >
                   <div className="flex flex-col items-center flex-shrink-0 w-3">
-                    <div className="w-[6px] h-[6px] rounded-full bg-brass/60" />
+                    {(streamingByConv as any)?.[conv.id] ? (
+                      <span className="relative flex h-2 w-2" role="img" aria-label="Running" title="Running">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#3CD1C6] opacity-60" />
+                        <span className="relative inline-flex rounded-full h-2 w-2 bg-[#3CD1C6]" />
+                      </span>
+                    ) : (
+                      <div className="w-[6px] h-[6px] rounded-full bg-brass/60" />
+                    )}
                   </div>
 
                   <span className="text-[12px] text-ash font-mono w-20 flex-shrink-0 font-tabular">
