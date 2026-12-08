@@ -1544,3 +1544,23 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   tool-choreography sentences.
 - cargo 68/68 (incl. capture-filter test), renderer typecheck
   clean, frontend 7/7.
+
+
+## Browser panel fixes + single Settings sidebar (2026-12-08)
+
+- Address-bar overlap: the native panel webview could drift out of
+  sync with its container (dragging, sidebar toggles, window resize)
+  and paint over the address row. Panel bounds now also sync via a
+  ResizeObserver on the panel body (rAF-throttled set-rect only, never
+  navigates), covering every layout change path.
+- Recent on new tabs: the start page Recent list is injected by the
+  renderer, but deduped by a stale key across tab switches, so a new
+  tab kept the hardcoded defaults. Injection now re-fires on tab
+  change and on arrival at the start page, plus direct timed evals
+  after new-tab / tab-switch / home (350ms + 1100ms retries).
+- Suggestions removed: the Markets/Business news/Indices cards are
+  gone from browser-start.html (markup and CSS).
+- One sidebar in Settings: the app sidebar is hidden while the
+  Settings page is active; its section rail (now with Zenith
+  branding and a Back to app button) is the only sidebar.
+- typecheck clean, frontend 7/7.

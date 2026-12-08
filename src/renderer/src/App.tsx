@@ -67,6 +67,8 @@ function App() {
   const panelHistoryRef = useRef(panelHistory)
   const lastPanelUrlRef = useRef('')
   const lastInjectRef = useRef('')
+  const lastInjectLabelRef = useRef('')
+  const lastPolledUrlRef = useRef('')
   const [panelTabs, setPanelTabs] = useState<{ label: string; url: string }[]>([])
   const [activePanelTab, setActivePanelTab] = useState('')
   const prevPanelOpenRef = useRef(false)
@@ -182,13 +184,18 @@ function App() {
         if (!u) return
         if (u.includes('browser-start.html')) {
           const key = JSON.stringify(panelHistoryRef.current)
-          if (key !== lastInjectRef.current) {
+          const arrivedAtStart = lastPolledUrlRef.current !== u && !lastPolledUrlRef.current.includes('browser-start.html')
+          const tabChanged = lastInjectLabelRef.current !== (st.active || '')
+          if (key !== lastInjectRef.current || tabChanged || arrivedAtStart) {
             lastInjectRef.current = key
+            lastInjectLabelRef.current = st.active || ''
             const script = 'try{window.__zenithSetRecent&&window.__zenithSetRecent(' + key + ')}catch(e){}'
             ;(window as any).api?.browserPanelEval?.(script)?.catch?.(() => {})
           }
+          lastPolledUrlRef.current = u
           return
         }
+        lastPolledUrlRef.current = u
         if (u.startsWith('http') && u !== lastPanelUrlRef.current) {
           lastPanelUrlRef.current = u
           let domain = u
@@ -253,6 +260,19 @@ function App() {
     return () => window.removeEventListener('resize', onResize)
   }, [panelOpen, panelWidth])
 
+  useEffect(() => {
+    if (!panelOpen) return
+    const el = panelBodyRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    let raf = 0
+    const ro = new ResizeObserver(() => {
+      if (raf) return
+      raf = window.requestAnimationFrame(() => { raf = 0; syncPanelRect(false) })
+    })
+    ro.observe(el)
+    return () => { ro.disconnect(); if (raf) window.cancelAnimationFrame(raf) }
+  }, [panelOpen])
+
   // Keep the panel within its cap when the window itself shrinks.
   useEffect(() => {
     if (!panelOpen) return
@@ -276,6 +296,12 @@ function App() {
     window.addEventListener('pointerup', up)
   }
 
+  const injectRecentSoon = () => {
+    const key = JSON.stringify(panelHistoryRef.current)
+    const script = 'try{window.__zenithSetRecent&&window.__zenithSetRecent(' + key + ')}catch(e){}'
+    window.setTimeout(() => { (window as any).api?.browserPanelEval?.(script)?.catch?.(() => {}) }, 350)
+    window.setTimeout(() => { (window as any).api?.browserPanelEval?.(script)?.catch?.(() => {}) }, 1100)
+  }
   const tabTitle = (url: string) => {
     if (!url || url.includes('browser-start.html')) return 'New tab'
     try { return new URL(url).hostname.replace(/^www\./, '') } catch { return 'New tab' }
@@ -292,6 +318,7 @@ function App() {
         setPanelTabs((prev) => prev.some((t) => t.label === res.label) ? prev : [...prev, { label: res.label, url: typeof res.url === 'string' ? res.url : '' }])
         setActivePanelTab(res.label)
         setPanelUrl('')
+        injectRecentSoon()
       }
     }).catch((e: any) => {
       console.error('browserPanelNewTab failed:', e)
@@ -304,7 +331,7 @@ function App() {
   const switchPanelTab = (label: string) => {
     window.api?.browserPanelSwitch?.({ label, ...panelRectNow() }).then((res: any) => {
       if (res?.url && res.url.startsWith('http')) setPanelUrl(res.url)
-      else if (res?.url && res.url.includes('browser-start')) setPanelUrl('')
+      else if (res?.url && res.url.includes('browser-start')) { setPanelUrl(''); injectRecentSoon() }
     }).catch(() => {})
   }
   const closePanelTab = (label: string) => {
@@ -315,6 +342,7 @@ function App() {
     setPanelUrl('')
     lastPanelUrlRef.current = ''
     window.api?.browserPanelNavigate?.('__home__').catch(() => {})
+    injectRecentSoon()
   }
 
   const navigatePanel = () => {
@@ -395,7 +423,7 @@ function App() {
 
   return (
     <div className="flex h-screen overflow-hidden bg-black text-ivory">
-      <Sidebar />
+      {currentPage !== 'settings' && <Sidebar />}
       <div className="zenith-page flex min-w-0 flex-1 flex-col">
         <TopBar />
         <main className="relative flex-1 overflow-y-auto overflow-x-hidden" aria-label="Content">

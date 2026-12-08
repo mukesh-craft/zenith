@@ -13,6 +13,7 @@ export default function Settings() {
     saveApiKeyAction,
     validateApiKeyAction,
     loadModelsAction,
+    setCurrentPage,
     currentUser,
     changePasswordAction,
     updateDisplayNameAction,
@@ -219,6 +220,10 @@ export default function Settings() {
       <h2 className="font-display text-[22px] font-semibold text-ivory tracking-tight mb-5">Settings</h2>
       <div className="resp-stack-12 grid grid-cols-1 gap-5 lg:grid-cols-[208px_minmax(0,1fr)]">
         <nav className="self-start lg:sticky lg:top-0" aria-label="Settings sections">
+          <div className="mb-3 hidden items-center gap-2 px-2 lg:flex">
+            <img src="/logo.png" alt="" className="h-[22px] w-[22px] shrink-0" />
+            <span className="truncate text-[14px] font-semibold text-ivory font-body">Zenith Finance</span>
+          </div>
           <div className="flex gap-1 overflow-x-auto pb-1 lg:flex-col lg:overflow-visible lg:pb-0">
             {SETTINGS_NAV.map((item) => (
               <button
@@ -232,6 +237,10 @@ export default function Settings() {
               </button>
             ))}
           </div>
+          <button onClick={() => setCurrentPage('chat')} className="mt-3 hidden w-full items-center gap-2 rounded-[8px] px-3 py-2 text-left text-[13px] font-body text-fog transition-colors hover:bg-white/[0.04] hover:text-ivory lg:flex">
+            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">arrow_back</span>
+            Back to app
+          </button>
         </nav>
         <div className="min-w-0">
 
