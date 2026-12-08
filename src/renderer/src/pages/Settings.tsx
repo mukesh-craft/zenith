@@ -50,20 +50,12 @@ export default function Settings() {
   const [modelQueryText, setModelQueryText] = useState('')
   const [showModelList, setShowModelList] = useState(false)
   const [localOnly, setLocalOnly] = useState(false)
-  const [browserAdBlock, setBrowserAdBlock] = useState(true)
-  const [agentRuntime, setAgentRuntime] = useState('auto')
 
   const refreshBrokerStatus = async () => {
     try { setBrokerStatus(await window.api.brokerStatus()) } catch {}
   }
   useEffect(() => { refreshBrokerStatus() }, [])
   useEffect(() => { window.api?.getSetting?.('localOnlyMode').then((v: any) => setLocalOnly(v === 'true' || v === '1')).catch(() => {}) }, [])
-  useEffect(() => { window.api?.getSetting?.('browserAdBlock').then((v: any) => setBrowserAdBlock(v !== 'false' && v !== '0')).catch(() => {}) }, [])
-  useEffect(() => { window.api?.getSetting?.('agentRuntime').then((v: any) => setAgentRuntime(typeof v === 'string' && v ? v : 'auto')).catch(() => {}) }, [])
-  const toggleBrowserAdBlock = async (on: boolean) => {
-    setBrowserAdBlock(on)
-    try { await window.api.setSetting('browserAdBlock', on ? 'true' : 'false') } catch {}
-  }
   const toggleLocalOnly = async (on: boolean) => {
     setLocalOnly(on)
     try {
@@ -158,6 +150,54 @@ export default function Settings() {
     setCustomModelInput('')
   }
 
+  const [memBusy, setMemBusy] = useState(false)
+  const [memMsg, setMemMsg] = useState('')
+  const [memBackupId, setMemBackupId] = useState<number | null>(null)
+  const [activeSection, setActiveSection] = useState('settings-provider')
+  const gotoSection = (id: string) => {
+    setActiveSection(id)
+    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+  const consolidateMemory = async () => {
+    setMemBusy(true); setMemMsg('')
+    try {
+      const r: any = await window.api.memoryConsolidate()
+      setMemBackupId(typeof r?.backupId === 'number' ? r.backupId : null)
+      setMemMsg('Summarized ' + (r?.before ?? 0) + ' memories into ' + (r?.after ?? 0) + ' — removed ' + (r?.dropped ?? 0) + ' unwanted or duplicate entries.')
+      setSkills(await window.api.memoryListSkills())
+    } catch (e: any) {
+      setMemMsg(e?.message || 'Summarize failed — memory unchanged.')
+    } finally { setMemBusy(false) }
+  }
+  const restoreMemory = async () => {
+    if (memBackupId == null) return
+    setMemBusy(true); setMemMsg('')
+    try {
+      await window.api.memoryRestoreBackup(memBackupId)
+      setMemBackupId(null)
+      setMemMsg('Previous memory restored.')
+      setSkills(await window.api.memoryListSkills())
+    } catch (e: any) {
+      setMemMsg(e?.message || 'Restore failed')
+    } finally { setMemBusy(false) }
+  }
+  const exportHistory = async () => {
+    try {
+      const convs: any[] = (await window.api.getConversations()) || []
+      const out: any[] = []
+      for (const c of convs) {
+        const messages = await window.api.getMessages(c.id)
+        out.push({ id: c.id, title: c.title, created_at: c.created_at, messages })
+      }
+      const blob = new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' })
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(blob)
+      a.download = 'zenith-history.json'
+      a.click()
+      URL.revokeObjectURL(a.href)
+    } catch {}
+  }
+
   const handleClearAll = async () => {
     if (confirm('This will delete all conversations, API keys, and memory. Are you sure?')) {
       await window.api.clearAllData()
@@ -165,48 +205,52 @@ export default function Settings() {
     }
   }
 
+  const SETTINGS_NAV = [
+    { id: 'settings-provider', label: 'AI Provider', icon: 'smart_toy' },
+    { id: 'settings-scheduled', label: 'Scheduled Jobs', icon: 'schedule' },
+    { id: 'settings-broker', label: 'Broker', icon: 'account_balance' },
+    { id: 'settings-memory', label: 'Agent Memory', icon: 'psychology' },
+    { id: 'settings-account', label: 'Account', icon: 'person' },
+    { id: 'settings-data', label: 'Data', icon: 'database' },
+  ]
+
   return (
-    <div className="max-w-4xl mx-auto pb-20 md:pb-0">
-      <h2 className="font-display text-[22px] font-semibold text-ivory tracking-tight mb-6">Settings</h2>
+    <div className="mx-auto w-full max-w-6xl pb-20 md:pb-0">
+      <h2 className="font-display text-[22px] font-semibold text-ivory tracking-tight mb-5">Settings</h2>
+      <div className="resp-stack-12 grid grid-cols-1 gap-5 lg:grid-cols-[208px_minmax(0,1fr)]">
+        <nav className="self-start lg:sticky lg:top-0" aria-label="Settings sections">
+          <div className="flex gap-1 overflow-x-auto pb-1 lg:flex-col lg:overflow-visible lg:pb-0">
+            {SETTINGS_NAV.map((item) => (
+              <button
+                key={item.id}
+                onClick={() => gotoSection(item.id)}
+                aria-current={activeSection === item.id ? 'true' : undefined}
+                className={'flex shrink-0 items-center gap-2 rounded-[8px] px-3 py-2 text-left text-[13px] font-body transition-colors ' + (activeSection === item.id ? 'bg-white/[0.07] font-medium text-ivory' : 'text-fog hover:bg-white/[0.04] hover:text-ivory')}
+              >
+                <span className="material-symbols-outlined text-[16px]" aria-hidden="true">{item.icon}</span>
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </nav>
+        <div className="min-w-0">
 
       {/* Provider Selection */}
-      <div className="bg-slate border border-hairline rounded-lg p-5 mb-5">
+      <div id="settings-provider" className="scroll-mt-4 rounded-[12px] border border-white/[0.08] bg-white/[0.02] p-5 mb-5">
         <h3 className="text-[14px] font-semibold text-ivory font-body mb-1">Select Provider</h3>
         <p className="text-[13px] text-fog font-body mb-4">Save your API key, then select a model</p>
         <div className="flex items-center gap-3 mb-4 flex-wrap">
-          <button onClick={async () => { try { const r: any = await window.api.localAutodetect(); if (r?.detected) window.location.reload(); else setFetchError('No local Ollama or LM Studio server found on this Mac.') } catch (e: any) { setFetchError(e?.message || 'Local detection failed') } }} className="px-3 py-1.5 rounded-[6px] text-[12px] font-body border border-brass/40 text-brass hover:bg-brass/10 transition-colors">
+          <button onClick={async () => { try { const r: any = await window.api.localAutodetect(); if (r?.detected) window.location.reload(); else setFetchError('No local Ollama or LM Studio server found on this Mac.') } catch (e: any) { setFetchError(e?.message || 'Local detection failed') } }} className="px-3 py-1.5 rounded-[6px] text-[12px] font-body border border-accent/40 text-accent hover:bg-accent/10 transition-colors">
             Detect local AI (Ollama / LM Studio)
           </button>
           <span className="text-[11px] text-ash font-body">Local models run 100% on-device — no API key needed. Cloud providers are opt-in.</span>
         </div>
         <label className="flex items-center gap-2.5 mb-4 cursor-pointer select-none">
-          <input type="checkbox" checked={localOnly} onChange={(e) => toggleLocalOnly(e.target.checked)} className="accent-brass h-4 w-4" />
+          <input type="checkbox" checked={localOnly} onChange={(e) => toggleLocalOnly(e.target.checked)} className="accent-[#3CD1C6] h-4 w-4" />
           <span>
             <span className="text-[13px] text-ivory font-body font-medium block">Local-Only Mode</span>
             <span className="text-[11px] text-ash font-body block">Only Ollama / LM Studio on this Mac. Cloud providers and Yahoo market data are disabled.</span>
           </span>
-        </label>
-        <label className="flex items-center gap-2.5 mb-4 cursor-pointer select-none">
-          <input type="checkbox" checked={browserAdBlock} onChange={(e) => toggleBrowserAdBlock(e.target.checked)} className="accent-[#3CD1C6] h-4 w-4" />
-          <span>
-            <span className="text-[13px] text-ivory font-body font-medium block">Zenith Browser ad &amp; tracker blocking</span>
-            <span className="text-[11px] text-ash font-body block">Blocks ad networks, analytics/trackers, ad slots and popups in the right-side browser. Applies to tabs opened after toggling.</span>
-          </span>
-        </label>
-        <label className="flex items-start gap-2.5 mb-4 cursor-pointer select-none">
-          <span className="flex-1">
-            <span className="text-[13px] text-ivory font-body font-medium block">Agent Runtime</span>
-            <span className="text-[11px] text-ash font-body block">Agent mode runs the full tool loop (learning, recovery, skills, finance tools). Direct mode answers without tools.</span>
-          </span>
-          <select
-            value={agentRuntime}
-            onChange={async (e) => { setAgentRuntime(e.target.value); try { await window.api.setSetting('agentRuntime', e.target.value) } catch {} }}
-            className="text-[12px] font-body bg-ink border border-hairline rounded-[6px] px-2 py-1.5 text-ivory shrink-0"
-          >
-            <option value="auto">Auto (agent mode preferred)</option>
-            <option value="hermes">Agent mode</option>
-            <option value="direct">Direct answers only</option>
-          </select>
         </label>
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2">
           {customProviders.map((p) => (
@@ -215,7 +259,7 @@ export default function Settings() {
               onClick={() => setSelectedProvider(p.id)}
               className={`p-3 rounded-[6px] border transition-colors text-left ${
                 selectedProviderId === p.id
-                  ? 'border-brass bg-brass/10'
+                  ? 'border-accent/60 bg-accent/10'
                   : 'border-hairline hover:bg-slateRaised'
               }`}
             >
@@ -230,7 +274,7 @@ export default function Settings() {
 
       {/* Provider Config */}
       {currentProvider && (
-        <div className="bg-slate border border-hairline rounded-lg p-5 mb-5">
+        <div className="rounded-[12px] border border-white/[0.08] bg-white/[0.02] p-5 mb-5">
           <h3 className="text-[14px] font-semibold text-ivory font-body mb-4">{currentProvider.name} Configuration</h3>
 
           {currentProvider.id === 'custom' && (
@@ -242,12 +286,12 @@ export default function Settings() {
                   value={customBaseUrl}
                   onChange={(e) => setCustomBaseUrl(e.target.value)}
                   placeholder="http://localhost:11434/v1"
-                  className="flex-1 bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-mono focus:border-brass focus:outline-none"
+                  className="flex-1 bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-mono focus:border-accent/70 focus:outline-none"
                 />
                 <button
                   onClick={handleFetchRemoteModels}
                   disabled={fetchingModels || !customBaseUrl.trim()}
-                  className="btn-brass px-4 py-2.5 rounded-[6px] text-[13px] font-body font-medium disabled:opacity-40"
+                  className="rounded-[8px] bg-accent font-semibold text-[#04211E] transition hover:brightness-110 px-4 py-2.5 rounded-[6px] text-[13px] font-body font-medium disabled:opacity-40"
                 >
                   {fetchingModels ? 'Fetching...' : 'Fetch'}
                 </button>
@@ -265,7 +309,7 @@ export default function Settings() {
                     value={keyInputs[currentProvider.id] || ''}
                     onChange={(e) => setKeyInputs((prev) => ({ ...prev, [currentProvider.id]: e.target.value }))}
                     placeholder="Enter your API key"
-                    className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-mono focus:border-brass focus:outline-none pr-10"
+                    className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-mono focus:border-accent/70 focus:outline-none pr-10"
                   />
                   <button type="button" onClick={() => toggleKeyVisibility(currentProvider.id)} className="absolute right-3 top-1/2 -translate-y-1/2 text-fog hover:text-ivory">
                     <span className="material-symbols-outlined text-[18px]">{showKey[currentProvider.id] ? 'visibility_off' : 'visibility'}</span>
@@ -274,7 +318,7 @@ export default function Settings() {
                 <button
                   onClick={() => handleSaveKey(currentProvider.id)}
                   disabled={!keyInputs[currentProvider.id]?.trim() || keyStatus[currentProvider.id] === 'saving'}
-                  className="btn-brass px-4 py-2.5 rounded-[6px] text-[13px] font-body font-medium disabled:opacity-40"
+                  className="rounded-[8px] bg-accent font-semibold text-[#04211E] transition hover:brightness-110 px-4 py-2.5 rounded-[6px] text-[13px] font-body font-medium disabled:opacity-40"
                 >
                   {keyStatus[currentProvider.id] === 'valid' ? 'Saved' : 'Save'}
                 </button>
@@ -293,7 +337,7 @@ export default function Settings() {
                 onFocus={() => setShowModelList(true)}
                 onBlur={() => setTimeout(() => setShowModelList(false), 150)}
                 placeholder="Search models — try free"
-                className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory font-body focus:border-brass focus:outline-none"
+                className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory font-body focus:border-accent/70 focus:outline-none"
               />
               {showModelList && (
                 <div className="mac-menu-popover absolute left-0 right-0 top-full z-50 mt-1 max-h-56 overflow-y-auto p-1">
@@ -323,9 +367,9 @@ export default function Settings() {
                 onChange={(e) => setCustomModelInput(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter') handleAddCustomModel() }}
                 placeholder="e.g. gpt-5.5, claude-fable-5"
-                className="flex-1 bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-mono focus:border-brass focus:outline-none"
+                className="flex-1 bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-mono focus:border-accent/70 focus:outline-none"
               />
-              <button onClick={handleAddCustomModel} disabled={!customModelInput.trim()} className="btn-brass px-4 py-2.5 rounded-[6px] text-[13px] font-body font-medium disabled:opacity-40">
+              <button onClick={handleAddCustomModel} disabled={!customModelInput.trim()} className="rounded-[8px] bg-accent font-semibold text-[#04211E] transition hover:brightness-110 px-4 py-2.5 rounded-[6px] text-[13px] font-body font-medium disabled:opacity-40">
                 Add
               </button>
             </div>
@@ -334,7 +378,7 @@ export default function Settings() {
           {selectedModel && (
             <div className="p-3 bg-ink rounded-[6px] border border-hairline flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <span className="material-symbols-outlined text-brass text-[18px]">smart_toy</span>
+                <span className="material-symbols-outlined text-accent text-[18px]">smart_toy</span>
                 <span className="text-[12px] text-ash font-body">Active:</span>
                 <span className="text-[13px] text-ivory font-mono font-medium">{selectedModel}</span>
               </div>
@@ -357,7 +401,7 @@ export default function Settings() {
       )}
 
       {/* Scheduled Jobs */}
-      <div className="bg-slate border border-hairline rounded-lg p-5 mb-5">
+      <div id="settings-scheduled" className="scroll-mt-4 rounded-[12px] border border-white/[0.08] bg-white/[0.02] p-5 mb-5">
         <h3 className="text-[14px] font-semibold text-ivory font-body mb-1">Scheduled Jobs</h3>
         <p className="text-[12px] text-ash font-body mb-4 leading-relaxed">Scheduled jobs run prompts on a schedule while Zenith is open (e.g. <span className="font-mono">0 9 * * *</span> daily 9:00, <span className="font-mono">every 2h</span>, <span className="font-mono">30m</span>). Outputs land in your chat history.</p>
         <div className="space-y-2 mb-4">
@@ -385,7 +429,7 @@ export default function Settings() {
       </div>
 
       {/* Data Management */}
-      <div className="bg-slate border border-hairline rounded-lg p-5 mb-5">
+      <div id="settings-data" className="scroll-mt-4 rounded-[12px] border border-white/[0.08] bg-white/[0.02] p-5 mb-5">
         <h3 className="text-[14px] font-semibold text-ivory font-body mb-4">Data Management</h3>
         <div className="space-y-2">
           <div className="flex items-center justify-between p-3 bg-ink rounded-[6px] border border-hairline">
@@ -393,7 +437,7 @@ export default function Settings() {
               <p className="text-[13px] text-ivory font-body">Export History</p>
               <p className="text-[11px] text-ash font-body">Download your conversation history</p>
             </div>
-            <button className="px-3 py-1.5 rounded-[6px] border border-hairline text-fog hover:text-ivory text-[12px] font-body">
+            <button onClick={exportHistory} className="px-3 py-1.5 rounded-[6px] border border-hairline text-fog hover:text-ivory text-[12px] font-body">
               Export
             </button>
           </div>
@@ -410,7 +454,7 @@ export default function Settings() {
       </div>
 
       {/* Account */}
-      <div className="bg-slate border border-hairline rounded-lg p-5 mb-5">
+      <div id="settings-account" className="scroll-mt-4 rounded-[12px] border border-white/[0.08] bg-white/[0.02] p-5 mb-5">
         <h3 className="text-[14px] font-semibold text-ivory font-body mb-4">Account</h3>
         <div className="mac-segmented mb-4 flex w-full" role="tablist" aria-label="Account">
           <button
@@ -436,7 +480,7 @@ export default function Settings() {
             <div>
               <label className="block text-[13px] text-fog font-body mb-1.5">Display Name</label>
               <div className="flex gap-2">
-                <input type="text" value={newDisplayName} onChange={(e) => setNewDisplayName(e.target.value)} className="flex-1 bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory font-body focus:border-brass focus:outline-none" />
+                <input type="text" value={newDisplayName} onChange={(e) => setNewDisplayName(e.target.value)} className="flex-1 bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory font-body focus:border-accent/70 focus:outline-none" />
                 <button
                   onClick={async () => {
                     setAccountMessage(''); setAccountError('')
@@ -444,7 +488,7 @@ export default function Settings() {
                     if (result.success) setAccountMessage('Display name updated')
                     else setAccountError(result.error || 'Failed to update')
                   }}
-                  className="btn-brass px-4 py-2.5 rounded-[6px] text-[13px] font-body font-medium"
+                  className="rounded-[8px] bg-accent font-semibold text-[#04211E] transition hover:brightness-110 px-4 py-2.5 rounded-[6px] text-[13px] font-body font-medium"
                 >
                   Save
                 </button>
@@ -461,15 +505,15 @@ export default function Settings() {
           <div className="space-y-3">
             <div>
               <label className="block text-[13px] text-fog font-body mb-1.5">Current Password</label>
-              <input type="password" value={oldPassword} onChange={(e) => setOldPassword(e.target.value)} placeholder="Enter current password" className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-mono focus:border-brass focus:outline-none" />
+              <input type="password" value={oldPassword} onChange={(e) => setOldPassword(e.target.value)} placeholder="Enter current password" className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-mono focus:border-accent/70 focus:outline-none" />
             </div>
             <div>
               <label className="block text-[13px] text-fog font-body mb-1.5">New Password</label>
-              <input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="Enter new password" className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-mono focus:border-brass focus:outline-none" />
+              <input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="Enter new password" className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-mono focus:border-accent/70 focus:outline-none" />
             </div>
             <div>
               <label className="block text-[13px] text-fog font-body mb-1.5">Confirm New Password</label>
-              <input type="password" value={confirmNewPassword} onChange={(e) => setConfirmNewPassword(e.target.value)} placeholder="Confirm new password" className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-mono focus:border-brass focus:outline-none" />
+              <input type="password" value={confirmNewPassword} onChange={(e) => setConfirmNewPassword(e.target.value)} placeholder="Confirm new password" className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-mono focus:border-accent/70 focus:outline-none" />
             </div>
             <button
               onClick={async () => {
@@ -483,7 +527,7 @@ export default function Settings() {
                   setAccountError(result.error || 'Failed to change password')
                 }
               }}
-              className="btn-brass px-4 py-2.5 rounded-[6px] text-[13px] font-body font-medium w-full"
+              className="rounded-[8px] bg-accent font-semibold text-[#04211E] transition hover:brightness-110 px-4 py-2.5 rounded-[6px] text-[13px] font-body font-medium w-full"
             >
               Change Password
             </button>
@@ -492,9 +536,23 @@ export default function Settings() {
       </div>
 
       {/* Agent Memory */}
-      <div className="bg-slate border border-hairline rounded-lg p-5 mb-5">
-        <h3 className="text-[14px] font-semibold text-ivory font-body mb-1">Agent Memory — Learned Finance Knowledge</h3>
-        <p className="text-[12px] text-ash font-body mb-4 leading-relaxed">Finance findings from past research chats — tickers, figures, valuations and conclusions — are distilled into local skills (SQLite FTS5) and recalled into future answers. Market figures can go stale, so the agent re-verifies live data. Everything stays on this Mac.</p>
+      <div id="settings-memory" className="scroll-mt-4 rounded-[12px] border border-white/[0.08] bg-white/[0.02] p-5 mb-5">
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-[14px] font-semibold text-ivory font-body">Agent Memory</h3>
+          {skills.length > 0 && (
+            <div className="flex items-center gap-2">
+              {memBackupId != null && (
+                <button onClick={restoreMemory} disabled={memBusy} className="rounded-[8px] px-2.5 py-1.5 text-[12px] font-body text-fog transition-colors hover:bg-white/[0.04] hover:text-ivory disabled:opacity-40">Undo</button>
+              )}
+              <button onClick={consolidateMemory} disabled={memBusy} className="rounded-[8px] border border-accent/40 px-3 py-1.5 text-[12px] font-medium text-accent font-body transition-colors hover:bg-accent/10 disabled:opacity-40">
+                {memBusy ? 'Summarizing…' : 'Summarize & clean'}
+              </button>
+            </div>
+          )}
+        </div>
+        <p className="text-[12px] text-ash font-body mb-1 leading-relaxed">Durable finance facts learned from past chats — tickers, dated figures, valuations and conclusions — recalled into future answers. Summarize & clean merges duplicates and deletes tool-flow noise and stale undated prices.</p>
+        <p className="text-[11px] text-fog font-body mb-3">{skills.length} memorized {skills.length === 1 ? 'skill' : 'skills'} · figures are re-verified live before reuse · everything stays on this Mac.</p>
+        {memMsg && <p className="mb-3 rounded-[8px] border border-accent/30 bg-accent/10 px-3 py-2 text-[12px] text-accent font-body">{memMsg}</p>}
         {skills.length === 0 ? (
           <p className="text-[12px] text-fog/60 font-body">No learned finance knowledge yet. Ask research questions (valuations, SIP/returns, results) and the key findings will be remembered here for future chats.</p>
         ) : (
@@ -516,7 +574,7 @@ export default function Settings() {
         )}
       </div>
       {/* Broker Connection (Zerodha Kite, read-only) */}
-      <div className="bg-slate border border-hairline rounded-lg p-5 mb-5">
+      <div id="settings-broker" className="scroll-mt-4 rounded-[12px] border border-white/[0.08] bg-white/[0.02] p-5 mb-5">
         <h3 className="text-[14px] font-semibold text-ivory font-body mb-1">Broker Connection — Zerodha Kite (read-only)</h3>
         <p className="text-[12px] text-ash font-body mb-4 leading-relaxed">
           Connect your Kite account to sync holdings into the Portfolio for on-device analysis. Credentials and tokens live only in your macOS Keychain — never in the app database — and the connection is read-only: Zenith cannot place orders. Kite access tokens expire daily, so reconnect each morning before syncing.
@@ -526,33 +584,35 @@ export default function Settings() {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
           <div>
             <label className="block text-[13px] text-fog font-body mb-1.5">Kite API Key</label>
-            <input value={brokerKey} onChange={(e) => setBrokerKey(e.target.value)} placeholder="Stored in Keychain" className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory font-mono focus:border-brass focus:outline-none" />
+            <input value={brokerKey} onChange={(e) => setBrokerKey(e.target.value)} placeholder="Stored in Keychain" className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory font-mono focus:border-accent/70 focus:outline-none" />
           </div>
           <div>
             <label className="block text-[13px] text-fog font-body mb-1.5">Kite API Secret</label>
-            <input type="password" value={brokerSecret} onChange={(e) => setBrokerSecret(e.target.value)} placeholder="Stored in Keychain" className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory font-mono focus:border-brass focus:outline-none" />
+            <input type="password" value={brokerSecret} onChange={(e) => setBrokerSecret(e.target.value)} placeholder="Stored in Keychain" className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory font-mono focus:border-accent/70 focus:outline-none" />
           </div>
         </div>
         <div className="flex flex-wrap gap-2 mb-4">
-          <button disabled={brokerBusy} onClick={async () => { setBrokerBusy(true); setBrokerMsg(''); setBrokerError(''); try { await window.api.brokerSetCredentials(brokerKey.trim(), brokerSecret); setBrokerSecret(''); setBrokerMsg('Credentials saved to Keychain'); await refreshBrokerStatus() } catch (e: any) { setBrokerError(e?.message || 'Could not save credentials') } finally { setBrokerBusy(false) } }} className="btn-brass px-4 py-2 rounded-[6px] text-[13px] font-body font-medium disabled:opacity-40">Save to Keychain</button>
+          <button disabled={brokerBusy} onClick={async () => { setBrokerBusy(true); setBrokerMsg(''); setBrokerError(''); try { await window.api.brokerSetCredentials(brokerKey.trim(), brokerSecret); setBrokerSecret(''); setBrokerMsg('Credentials saved to Keychain'); await refreshBrokerStatus() } catch (e: any) { setBrokerError(e?.message || 'Could not save credentials') } finally { setBrokerBusy(false) } }} className="rounded-[8px] bg-accent font-semibold text-[#04211E] transition hover:brightness-110 px-4 py-2 rounded-[6px] text-[13px] font-body font-medium disabled:opacity-40">Save to Keychain</button>
           <button disabled={brokerBusy || !brokerStatus?.configured} onClick={async () => { setBrokerBusy(true); setBrokerError(''); try { const url = await window.api.brokerLoginUrl(); await window.api.openBrowser(url) } catch (e: any) { setBrokerError(e?.message || 'Could not open Kite login') } finally { setBrokerBusy(false) } }} className="border border-hairline text-fog font-body text-[13px] rounded-md px-4 py-2 hover:bg-white/[0.04] disabled:opacity-40">Open Kite login</button>
-          <button disabled={brokerBusy || !brokerStatus?.connected} onClick={async () => { setBrokerBusy(true); setBrokerMsg(''); setBrokerError(''); try { const r: any = await window.api.brokerSync(); setBrokerMsg('Synced ' + (r?.holdings ?? 0) + ' holdings, ' + (r?.trades ?? 0) + ' trades and ' + (r?.positions ?? 0) + ' open positions into your Portfolio') } catch (e: any) { setBrokerError(e?.message || 'Sync failed') } finally { setBrokerBusy(false) } }} className="border border-brass/50 text-brass font-body text-[13px] rounded-md px-4 py-2 hover:bg-brass/10 disabled:opacity-40">Sync holdings now</button>
+          <button disabled={brokerBusy || !brokerStatus?.connected} onClick={async () => { setBrokerBusy(true); setBrokerMsg(''); setBrokerError(''); try { const r: any = await window.api.brokerSync(); setBrokerMsg('Synced ' + (r?.holdings ?? 0) + ' holdings, ' + (r?.trades ?? 0) + ' trades and ' + (r?.positions ?? 0) + ' open positions into your Portfolio') } catch (e: any) { setBrokerError(e?.message || 'Sync failed') } finally { setBrokerBusy(false) } }} className="border border-accent/50 text-accent font-body text-[13px] rounded-md px-4 py-2 hover:bg-accent/10 disabled:opacity-40">Sync holdings now</button>
           {(brokerStatus?.configured || brokerStatus?.connected) && <button disabled={brokerBusy} onClick={async () => { setBrokerBusy(true); setBrokerMsg(''); setBrokerError(''); try { await window.api.brokerDisconnect(); setBrokerMsg('Broker disconnected — credentials removed from Keychain'); await refreshBrokerStatus() } catch (e: any) { setBrokerError(e?.message || 'Disconnect failed') } finally { setBrokerBusy(false) } }} className="border border-loss/50 text-loss font-body text-[13px] rounded-md px-4 py-2 hover:bg-loss/10 disabled:opacity-40">Disconnect</button>}
         </div>
         <div>
           <label className="block text-[13px] text-fog font-body mb-1.5">Request token — paste it (or the full redirect URL) after login</label>
           <div className="flex gap-2">
-            <input value={brokerReqToken} onChange={(e) => setBrokerReqToken(e.target.value)} placeholder="request_token from the redirect URL" className="flex-1 bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory font-mono focus:border-brass focus:outline-none" />
-            <button disabled={brokerBusy || !brokerReqToken.trim()} onClick={async () => { setBrokerBusy(true); setBrokerMsg(''); setBrokerError(''); try { await window.api.brokerExchangeToken(brokerReqToken.trim()); setBrokerReqToken(''); setBrokerMsg('Connected. You can sync holdings now.'); await refreshBrokerStatus() } catch (e: any) { setBrokerError(e?.message || 'Connection failed') } finally { setBrokerBusy(false) } }} className="btn-brass px-4 py-2.5 rounded-[6px] text-[13px] font-body font-medium disabled:opacity-40">Connect</button>
+            <input value={brokerReqToken} onChange={(e) => setBrokerReqToken(e.target.value)} placeholder="request_token from the redirect URL" className="flex-1 bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory font-mono focus:border-accent/70 focus:outline-none" />
+            <button disabled={brokerBusy || !brokerReqToken.trim()} onClick={async () => { setBrokerBusy(true); setBrokerMsg(''); setBrokerError(''); try { await window.api.brokerExchangeToken(brokerReqToken.trim()); setBrokerReqToken(''); setBrokerMsg('Connected. You can sync holdings now.'); await refreshBrokerStatus() } catch (e: any) { setBrokerError(e?.message || 'Connection failed') } finally { setBrokerBusy(false) } }} className="rounded-[8px] bg-accent font-semibold text-[#04211E] transition hover:brightness-110 px-4 py-2.5 rounded-[6px] text-[13px] font-body font-medium disabled:opacity-40">Connect</button>
           </div>
           <p className="text-[11px] text-ash font-body mt-2">Status: {brokerStatus?.connected ? 'Connected — sync enabled' : brokerStatus?.configured ? 'Credentials saved — complete the login to connect' : 'Not set up'}</p>
         </div>
       </div>
       {/* Disclaimer */}
-      <div className="bg-slate border border-hairline rounded-lg p-5 mb-5">
+      <div className="rounded-[12px] border border-white/[0.08] bg-white/[0.02] p-5 mb-5">
         <p className="text-[11px] text-ash font-body leading-relaxed">
           <strong className="text-fog">Disclaimer:</strong> This application provides informational content only and should not be considered licensed financial advice. Always consult with a qualified financial advisor before making investment decisions.
         </p>
+      </div>
+        </div>
       </div>
     </div>
   )

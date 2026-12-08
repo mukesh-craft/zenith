@@ -112,6 +112,8 @@ interface Api {
   memoryListSkills: () => Promise<any>
   memoryDeleteSkill: (id: string) => Promise<any>
   memoryClearSkills: () => Promise<any>
+  memoryConsolidate: () => Promise<any>
+  memoryRestoreBackup: (id: number) => Promise<any>
   cronList: () => Promise<any>
   cronCreate: (payload: any) => Promise<any>
   cronRemove: (id: string) => Promise<any>

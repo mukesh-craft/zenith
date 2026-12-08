@@ -1518,3 +1518,29 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   removed); self-improvement card moved below the editor; test
   panel renamed and restyled. Responsive stacking retained.
 - cargo 67/67, renderer typecheck clean, frontend 7/7.
+
+
+## Native Settings redesign, memory consolidation, always-on ad blocking (2026-12-08)
+
+- Settings rebuilt as a native macOS two-column layout: sticky
+  section rail (AI Provider / Scheduled Jobs / Broker / Agent
+  Memory / Account / Data) with smooth-scroll anchors, grouped
+  cards, divided rows, mint-only accents (brass removed), and
+  properly-stacking narrow layouts. All handlers/fields preserved;
+  the previously dead Export History button is now wired (JSON
+  download of conversations + messages).
+- Agent Runtime selector and the ad-block toggle are removed from
+  the UI. Ad/tracker blocking is native and always on in the panel
+  builder. The runtime dropdown never had a backend reader (which
+  is why Direct answers still used tools); the setting is now
+  ignored and the agent runtime is the sole mode.
+- Agent Memory: new "Summarize & clean" button runs a Hermes-style
+  review pass (memory_consolidate): one model call merges duplicate
+  skills, deletes tool choreography/narration and undated price
+  levels, keeps only durable dated finance facts (max 40). The
+  previous set is snapshotted to memory_backups with one-click Undo
+  (memory_restore_backup). Capture is also tightened at record time:
+  facts now require a ticker or a strong finance signal and reject
+  tool-choreography sentences.
+- cargo 68/68 (incl. capture-filter test), renderer typecheck
+  clean, frontend 7/7.

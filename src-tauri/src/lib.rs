@@ -564,6 +564,10 @@ fn init_db(conn: &Connection) -> Result<(), String> {
             workflow TEXT NOT NULL DEFAULT '', outcome TEXT NOT NULL DEFAULT 'success',
             lesson TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
+        CREATE TABLE IF NOT EXISTS memory_backups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, payload TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
         CREATE TABLE IF NOT EXISTS skills (
             id TEXT PRIMARY KEY, user_id TEXT, name TEXT NOT NULL DEFAULT '',
             trigger TEXT NOT NULL DEFAULT '', procedure TEXT NOT NULL DEFAULT '',
@@ -1365,28 +1369,9 @@ const clean=()=>{try{document.querySelectorAll(SEL).forEach(e=>e.remove());docum
 if(document.documentElement){clean();new MutationObserver(clean).observe(document.documentElement,{childList:true,subtree:true});}
 }catch(e){}})()"##;
 
-pub(crate) fn adblock_enabled_for<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
-    use tauri::Manager as _;
-    let Some(state) = app.try_state::<DbState>() else { return true };
-    // Never block (potentially the main thread) on the DB lock: a chat or
-    // sync holding it briefly must not stall webview creation. Retry a
-    // few times, then default to enabled rather than hanging.
-    let mut conn_opt = None;
-    for _ in 0..10 {
-        match state.0.try_lock() {
-            Ok(g) => { conn_opt = Some(g); break; }
-            Err(_) => std::thread::sleep(std::time::Duration::from_millis(25)),
-        }
-    }
-    let Some(conn) = conn_opt else { return true };
-    let key = match session_user_id(&conn) {
-        Some(u) => format!("user:{}:browserAdBlock", u),
-        None => "browserAdBlock".to_string(),
-    };
-    match db_setting(&conn, &key) {
-        Some(v) => !(v == "false" || v == "0"),
-        None => true,
-    }
+pub(crate) fn adblock_enabled_for<R: tauri::Runtime>(_app: &tauri::AppHandle<R>) -> bool {
+    // Ad/tracker blocking is native and always on; there is no toggle.
+    true
 }
 
 fn panel_domain_of(url: &str) -> String {
@@ -2083,6 +2068,8 @@ pub fn run() {
             memory::memory_list_skills,
             memory::memory_delete_skill,
             memory::memory_clear_skills,
+            memory::memory_consolidate,
+            memory::memory_restore_backup,
             harness::harness_optimize,
             acp::acp_status,
             acp::chat_cancel,

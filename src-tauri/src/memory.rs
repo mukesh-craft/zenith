@@ -54,7 +54,13 @@ fn finance_facts(answer: &str, max_facts: usize) -> Vec<String> {
     let mut facts: Vec<String> = Vec::new();
     let has_finance_word = |s: &str| {
         let low = s.to_lowercase();
-        FINANCE_TERMS.iter().any(|t| low.contains(t)) || low.contains("p/e") || low.contains('%') || low.contains('$') || low.contains('₹')
+        const STRONG: &[&str] = &["p/e", "market cap", "dividend", "eps", "nifty", "sensex", "yield", "margin", "index", "valuation", "revenue", "profit", "book value", "cagr", "sip", "emi", "interest", "corpus", "compounded"];
+        STRONG.iter().any(|t| low.contains(t)) || !extract_tickers(s).is_empty()
+    };
+    let is_choreography = |s: &str| {
+        let low = s.to_lowercase();
+        const CHOREO: &[&str] = &["browser_read", "browser_navigate", "market_quote", "fetch_page", "web_search", "research_symbol", "tool_call", "let me fetch", "let me check", "let me verify", "calling the tool", "used the tool", "via the tool"];
+        CHOREO.iter().any(|t| low.contains(t))
     };
     // Split into sentences on newlines and '. ' boundaries, but never
     // inside a decimal number (28.5, ₹260.65) — stored figures must
@@ -84,7 +90,7 @@ fn finance_facts(answer: &str, max_facts: usize) -> Vec<String> {
         }
         if s.len() < 25 || s.len() > 220 { continue; }
         let has_digit = s.chars().any(|c| c.is_ascii_digit());
-        if has_digit && has_finance_word(s) && !facts.contains(&s.to_string()) {
+        if has_digit && has_finance_word(s) && !is_choreography(s) && !facts.contains(&s.to_string()) {
             facts.push(s.to_string());
             if facts.len() >= max_facts { break; }
         }
@@ -318,9 +324,123 @@ pub(crate) fn memory_clear_skills(state: State<'_, crate::DbState>) -> Result<bo
     Ok(true)
 }
 
+
+fn load_user_skills(conn: &Connection, user_id: Option<&str>) -> Result<Vec<Value>, String> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, trigger, procedure, tools, success_count, failure_count, updated_at FROM skills WHERE user_id IS ?1 ORDER BY success_count DESC, updated_at DESC LIMIT 100",
+    ).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(params![user_id], |r| {
+        Ok(json!({
+            "id": r.get::<_, String>(0)?,
+            "name": r.get::<_, String>(1)?,
+            "trigger": r.get::<_, String>(2)?,
+            "procedure": r.get::<_, String>(3)?,
+            "tools": r.get::<_, String>(4)?,
+            "success_count": r.get::<_, i64>(5)?,
+            "failure_count": r.get::<_, i64>(6)?,
+            "updated_at": r.get::<_, String>(7)?,
+        }))
+    }).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+    Ok(out)
+}
+
+fn replace_user_skills(conn: &Connection, user_id: Option<&str>, rows: &[Value]) -> Result<(), String> {
+    conn.execute("DELETE FROM skills WHERE user_id IS ?1", params![user_id]).map_err(|e| e.to_string())?;
+    for r in rows {
+        let get_s = |k: &str| r.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let id = { let v = get_s("id"); if v.is_empty() { uuid::Uuid::new_v4().to_string() } else { v } };
+        conn.execute(
+            "INSERT INTO skills (id, user_id, name, trigger, procedure, tools, success_count, failure_count) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id, user_id, get_s("name"), get_s("trigger"), get_s("procedure"), get_s("tools"), r.get("success_count").and_then(|v| v.as_i64()).unwrap_or(1), r.get("failure_count").and_then(|v| v.as_i64()).unwrap_or(0)],
+        ).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn backup_user_skills(conn: &Connection, user_id: Option<&str>, rows: &[Value]) -> Result<i64, String> {
+    conn.execute("INSERT INTO memory_backups (user_id, payload) VALUES (?1, ?2)", params![user_id, json!(rows).to_string()]).map_err(|e| e.to_string())?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// Hermes-style memory review: one model pass over every learned skill
+/// merges duplicates, drops tool choreography/narration and undated
+/// price levels, and keeps only durable finance facts. The previous
+/// set is snapshotted to memory_backups so the user can undo.
+#[tauri::command]
+pub(crate) async fn memory_consolidate(state: State<'_, crate::DbState>) -> Result<Value, String> {
+    let (skills, user_id) = {
+        let conn = lock_conn(&state)?;
+        let uid = crate::session_user_id(&conn);
+        let rows = load_user_skills(&conn, uid.as_deref())?;
+        (rows, uid)
+    };
+    let before = skills.len();
+    if before <= 1 { return Ok(json!({"before": before, "after": before, "dropped": 0, "backupId": Value::Null})); }
+    let (pid, mdl, base, key) = {
+        let conn = lock_conn(&state)?;
+        crate::llm::resolve_provider(&conn, None, None)
+    };
+    if mdl.is_empty() { return Err("No model available to summarize memory. Pick a provider/model first.".to_string()); }
+    let compact: Vec<Value> = skills.iter().take(60).map(|s| json!({
+        "name": s.get("name").cloned().unwrap_or(Value::Null),
+        "trigger": s.get("trigger").cloned().unwrap_or(Value::Null),
+        "procedure": s.get("procedure").and_then(|v| v.as_str()).map(|p| Value::String(p.chars().take(1200).collect::<String>())).unwrap_or(Value::Null),
+    })).collect();
+    let prompt = format!("You are consolidating an agent memory store. Merge these learned skills into at most 40 clean skills. Keep ONLY durable finance facts: tickers with dated findings, ratio/valuation conclusions, strategies, and user preferences. DELETE tool workflows and choreography, progress narration, duplicates, generic filler, and undated price levels (keep a price only together with its date). Each skill: name short (e.g. 'RELIANCE - key findings'), trigger = ticker + lowercase keywords separated by spaces, procedure = bullet lines each starting with '- '. Output ONLY a JSON array of objects with keys name, trigger, procedure. No prose outside the JSON.
+
+Skills:
+{}", json!(compact));
+    let msgs = vec![
+        json!({"role": "system", "content": "You consolidate memory stores. Reply with only the JSON array."}),
+        json!({"role": "user", "content": prompt}),
+    ];
+    let raw = crate::llm::chat_complete_with(&pid, &mdl, &base, &key, msgs, 0.2, crate::llm::CHAT_MAX_TOKENS).await?;
+    let start = raw.find('[').ok_or_else(|| "consolidation reply had no JSON array".to_string())?;
+    let end = raw.rfind(']').ok_or_else(|| "consolidation reply had no JSON array".to_string())?;
+    let parsed: Vec<Value> = serde_json::from_str(&raw[start..=end]).map_err(|e| format!("consolidation reply was not valid JSON: {}", e))?;
+    let mut cleaned: Vec<Value> = Vec::new();
+    for item in parsed {
+        let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let procedure = item.get("procedure").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if name.is_empty() || procedure.len() < 20 { continue; }
+        let trigger = { let t = item.get("trigger").and_then(|v| v.as_str()).unwrap_or("").trim().to_string(); if t.is_empty() { name.clone() } else { t } };
+        let prev_success = skills.iter().filter(|s| s.get("name").and_then(|v| v.as_str()).map(|n| n.eq_ignore_ascii_case(&name)).unwrap_or(false)).map(|s| s.get("success_count").and_then(|v| v.as_i64()).unwrap_or(0)).max().unwrap_or(1);
+        cleaned.push(json!({"name": name.chars().take(80).collect::<String>(), "trigger": trigger.chars().take(200).collect::<String>(), "procedure": procedure.chars().take(3000).collect::<String>(), "tools": "[]", "success_count": prev_success.max(1), "failure_count": 0}));
+        if cleaned.len() >= 40 { break; }
+    }
+    if cleaned.is_empty() { return Err("consolidation produced no valid skills; memory unchanged".to_string()); }
+    let after = cleaned.len();
+    let conn = lock_conn(&state)?;
+    let backup_id = backup_user_skills(&conn, user_id.as_deref(), &skills)?;
+    replace_user_skills(&conn, user_id.as_deref(), &cleaned)?;
+    Ok(json!({"before": before, "after": after, "dropped": before.saturating_sub(after), "backupId": backup_id}))
+}
+
+#[tauri::command]
+pub(crate) fn memory_restore_backup(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<bool, String> {
+    let id = payload.as_ref().and_then(|p| p.get("id")).and_then(|v| v.as_i64()).unwrap_or(0);
+    let conn = lock_conn(&state)?;
+    let user_id = crate::session_user_id(&conn);
+    let text: String = conn.query_row("SELECT payload FROM memory_backups WHERE id = ?1", params![id], |r| r.get(0)).optional().map_err(|e| e.to_string())?.ok_or_else(|| "backup not found".to_string())?;
+    let rows: Vec<Value> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let current = load_user_skills(&conn, user_id.as_deref())?;
+    let _ = backup_user_skills(&conn, user_id.as_deref(), &current)?;
+    replace_user_skills(&conn, user_id.as_deref(), &rows)?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finance_facts_reject_choreography_and_ungrounded() {
+        let facts = finance_facts("browser_read returned page 3 for AAPL stock price today. The market was up 2 percent in morning trade. AAPL P/E ratio is 28.5 with revenue growth of 11%.", 8);
+        assert_eq!(facts.len(), 1, "{:?}", facts);
+        assert!(facts[0].contains("P/E"));
+    }
 
     fn temp_db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
