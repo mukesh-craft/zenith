@@ -17,6 +17,7 @@ const TOOL_OPTIONS: { name: string; label: string; desc: string }[] = [
   { name: 'browser_read', label: 'Browser Read', desc: 'Read the visible browser page' },
   { name: 'browser_click', label: 'Browser Click', desc: 'Click an element in the visible browser' },
   { name: 'browser_type', label: 'Browser Type', desc: 'Type into a field in the visible browser' },
+  { name: 'save_skill', label: 'Save Skill', desc: 'Create or update a remembered skill' },
   { name: 'browser_scroll', label: 'Browser Scroll', desc: 'Scroll the visible browser page' },
   { name: 'extract_table', label: 'Extract Table', desc: 'Pull tables/data from a URL' },
   { name: 'create_chart', label: 'Create Chart', desc: 'Render a chart in chat' },
@@ -47,6 +48,7 @@ const TOOL_GROUP_MAP: Record<string, string> = {
   analyze_uploaded_file: 'Account & App', get_portfolio: 'Account & App', manage_holding: 'Account & App',
   run_benchmark: 'Account & App', manage_agent: 'Account & App', get_settings: 'Account & App',
   update_settings: 'Account & App', get_conversation_history: 'Account & App',
+  save_skill: 'Account & App',
 }
 
 // Older agents were saved with legacy UI names; map them onto the real

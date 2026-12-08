@@ -2341,6 +2341,58 @@ impl<R: tauri::Runtime> ZenithTool for AnalyzeUploadedFileTool<R> {
 #[derive(Deserialize)]
 pub(crate) struct EmptyArgs {}
 
+#[derive(Deserialize)]
+pub(crate) struct SaveSkillArgs {
+    name: String,
+    trigger: Option<String>,
+    procedure: String,
+}
+
+#[derive(Clone)]
+pub(crate) struct SaveSkillTool<R: tauri::Runtime = tauri::Wry> {
+    pub(crate) app: Option<AppHandle<R>>,
+}
+impl<R: tauri::Runtime> ZenithTool for SaveSkillTool<R> {
+    const NAME: &'static str = "save_skill";
+    type Error = AgentToolError;
+    type Args = SaveSkillArgs;
+    type Output = String;
+    fn description(&self) -> String {
+        "Save or update a remembered skill in Zenith memory (durable finance facts, conclusions, or a how-to procedure). Use when the user asks you to remember something, create a skill, or install/download a skill: fetch the source first (fetch_page for a SKILL.md URL), then save its name and body here. Skills are recalled into future chats and can be invoked by typing @skill-name.".into()
+    }
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {"name": {"type": "string"}, "trigger": {"type": "string", "description": "Optional space-separated keywords/tickers for matching"}, "procedure": {"type": "string", "description": "Skill body: durable facts/procedure bullets"}}, "required": ["name", "procedure"]})
+    }
+    async fn call(&self, _context: &mut ZenithToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+        let Some(app) = &self.app else { return Ok(json!({"error": "memory unavailable"}).to_string()) };
+        let name = args.name.trim().chars().take(80).collect::<String>();
+        let procedure = args.procedure.trim().chars().take(4000).collect::<String>();
+        if name.is_empty() || procedure.is_empty() {
+            return Ok(json!({"error": "name and procedure are required"}).to_string());
+        }
+        let trigger = args.trigger.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| crate::memory::keywords(&format!("{} {}", name, procedure), 8).join(" "));
+        let result = (|| -> Result<String, String> {
+            use rusqlite::OptionalExtension as _;
+            use tauri::Manager as _;
+            let state = app.try_state::<crate::DbState>().ok_or_else(|| "db unavailable".to_string())?;
+            let conn = state.0.lock().map_err(|e| e.to_string())?;
+            let user_id = crate::session_user_id(&conn);
+            let existing: Option<String> = conn.query_row("SELECT id FROM skills WHERE lower(name) = ?1 AND user_id IS ?2 LIMIT 1", rusqlite::params![name.to_lowercase(), user_id], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
+            match existing {
+                Some(id) => {
+                    conn.execute("UPDATE skills SET trigger = ?1, procedure = ?2, updated_at = datetime('now') WHERE id = ?3", rusqlite::params![trigger, procedure, id]).map_err(|e| e.to_string())?;
+                    Ok(json!({"ok": true, "action": "updated", "name": name}).to_string())
+                }
+                None => {
+                    conn.execute("INSERT INTO skills (id, user_id, name, trigger, procedure, tools, success_count, failure_count) VALUES (?1, ?2, ?3, ?4, ?5, '[]', 1, 0)", rusqlite::params![uuid::Uuid::new_v4().to_string(), user_id, name, trigger, procedure]).map_err(|e| e.to_string())?;
+                    Ok(json!({"ok": true, "action": "created", "name": name}).to_string())
+                }
+            }
+        })();
+        Ok(match result { Ok(s) => s, Err(e) => json!({"error": e}).to_string() })
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct GetSettingsTool<R: tauri::Runtime = tauri::Wry> {
     pub(crate) app: Option<AppHandle<R>>,

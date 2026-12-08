@@ -384,6 +384,8 @@ export default function Chat() {
     loadProviders,
     saveApiKeyAction,
     cancelStreaming,
+    queuedMessages,
+    removeQueuedMessage,
     regenerateLast,
   } = useChatStore() as any
 
@@ -437,6 +439,7 @@ export default function Chat() {
   const streamingReasoning = activeStream?.reasoning || ''
   const streamingToolCalls = activeStream?.toolCalls || EMPTY_TOOL_CALLS
   const streamingSegments = activeStream?.segments
+  const queuedForConv = (currentConvId && queuedMessages?.[currentConvId]) || []
   const currentConvIdRef = useRef(currentConvId)
   currentConvIdRef.current = currentConvId
 
@@ -560,9 +563,23 @@ export default function Chat() {
     }
   }, [keyEntryProvider, keyInput, keyBusy, saveApiKeyAction, loadProviders])
 
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null)
+  const [skillOptions, setSkillOptions] = useState<any[]>([])
+  useEffect(() => {
+    if (mentionQuery === null) return
+    let live = true
+    ;(window as any).api?.memoryListSkills?.().then((s: any) => { if (live) setSkillOptions(Array.isArray(s) ? s : []) }).catch(() => {})
+    return () => { live = false }
+  }, [mentionQuery !== null])
+  const insertMention = (name: string) => {
+    setInput((prev) => prev.replace(/@([\w-]*)$/, '@' + name + ' '))
+    setMentionQuery(null)
+    textareaRef.current?.focus()
+  }
+
   const handleSubmit = useCallback(async (e?: React.FormEvent) => {
     if (e) e.preventDefault()
-    if (!input.trim() || isStreaming) return
+    if (!input.trim()) return
     const trimmedCmd = input.trim().toLowerCase()
     if (trimmedCmd === '/provider') { setShowProviderMenu(true); return }
     if (trimmedCmd === '/model') { setInput(''); setShowModelMenu(true); return }
@@ -572,7 +589,7 @@ export default function Chat() {
     stickToBottomRef.current = true
     setShowJumpDown(false)
     await sendMessage(userMessage, analysisMode)
-  }, [input, isStreaming, sendMessage, analysisMode])
+  }, [input, sendMessage, analysisMode])
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (slashOpen && e.key === 'Escape') {
@@ -789,16 +806,28 @@ export default function Chat() {
                       })}
                     </div>
                   )}
+                  {mentionQuery !== null && skillOptions.some((s: any) => !mentionQuery || (s.name || '').toLowerCase().includes(mentionQuery.toLowerCase())) && (
+                    <div className="mac-menu-popover absolute bottom-full left-3 right-3 z-50 mb-2 max-h-[220px] overflow-y-auto p-1" role="listbox" aria-label="Skills">
+                      {skillOptions
+                        .filter((s: any) => !mentionQuery || (s.name || '').toLowerCase().includes(mentionQuery.toLowerCase()))
+                        .slice(0, 6)
+                        .map((s: any) => (
+                          <button key={s.id} type="button" onMouseDown={(e) => { e.preventDefault(); insertMention(s.name) }} className="mac-menu-item" role="option" aria-selected="false">
+                            <span className="material-symbols-outlined text-[15px] text-accent shrink-0" aria-hidden="true">auto_awesome</span>
+                            <span className="flex-1 truncate text-left">{s.name}</span>
+                          </button>
+                        ))}
+                    </div>
+                  )}
                   <textarea
                     ref={textareaRef}
                     autoFocus
                     value={input}
-                    onChange={handleInput}
+                    onChange={(e) => { handleInput(e); const m = e.target.value.match(/@([\w-]*)$/); setMentionQuery(m ? m[1] : null) }}
                     onKeyDown={handleKeyDown}
                     rows={1}
                     className="chatbox-textarea max-h-[200px] min-h-[44px] w-full resize-none px-1.5 text-[14px] text-ivory outline-none placeholder:text-ash font-body"
-                    placeholder={attachedFileIds.length > 0 ? 'Ask about your data…' : 'Ask anything, / for commands…'}
-                    disabled={isStreaming}
+                    placeholder={isStreaming ? 'Type to queue your next message…' : attachedFileIds.length > 0 ? 'Ask about your data…' : 'Ask anything, / for commands…'}
                   />
                   <div className="flex items-center gap-1 pt-1">
                     <button
@@ -974,12 +1003,6 @@ export default function Chat() {
                 zenith
               </div>
               <div className="w-full max-w-[720px]">
-                <div className="mb-3 flex justify-end">
-                  <button onClick={newSession} className="flex items-center gap-1.5 rounded-[8px] border border-white/[0.08] bg-white/[0.03] px-3 py-1.5 text-[12px] font-body text-fog transition-colors hover:text-ivory">
-                    <span className="material-symbols-outlined text-[15px]" aria-hidden="true">add</span>
-                    New chat
-                  </button>
-                </div>
                 {composerForm}
                 <div className="mt-3 flex items-center justify-between px-1">
                   <span className="flex items-center gap-2 text-[12px] text-ash font-body">
@@ -1026,6 +1049,20 @@ export default function Chat() {
           {(hasMessages || isStreaming) && (
           <div className="shrink-0 px-3 pb-3 pt-1 md:px-4">
             <div className="mx-auto w-full max-w-[760px]">
+              {queuedForConv.length > 0 && (
+                <div className="mb-2 flex flex-col gap-1.5">
+                  {queuedForConv.map((q: any, i: number) => (
+                    <div key={i} className="flex items-center gap-2 rounded-[8px] border border-white/[0.08] bg-white/[0.03] px-3 py-1.5">
+                      <span className="material-symbols-outlined text-[14px] text-ash shrink-0" aria-hidden="true">schedule</span>
+                      <span className="min-w-0 flex-1 truncate text-[12px] text-fog font-body">{q.content}</span>
+                      <span className="shrink-0 text-[10px] uppercase tracking-wide text-ash font-body">Queued</span>
+                      <button onClick={() => currentConvId && removeQueuedMessage(currentConvId, i)} aria-label="Remove queued message" className="shrink-0 text-ash transition-colors hover:text-loss">
+                        <span className="material-symbols-outlined text-[15px]" aria-hidden="true">close</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
               {composerForm}
               <div className="resp-hint-row mt-2 flex items-center justify-between gap-3 px-1 text-[11px] text-ash">
                 <span className="resp-hide-narrow min-w-0">Enter to send · Shift+Enter for a new line</span>

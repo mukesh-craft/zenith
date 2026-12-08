@@ -423,7 +423,7 @@ fn emit_chat_reasoning<R: Runtime>(app: &AppHandle<R>, conv: Option<&str>, text:
 fn emit_activity<R: Runtime>(app: &AppHandle<R>, call_id: &str, name: &str, arguments: &Value, status: &str, duration_ms: i64, preview: &str, conv: Option<&str>) {
     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
     let mut payload = json!({"callId": call_id, "name": name, "arguments": arguments, "status": status, "durationMs": duration_ms, "ts": ts});
-    if !preview.is_empty() { payload["resultPreview"] = json!(preview.chars().take(2000).collect::<String>()); }
+    if !preview.is_empty() { payload["resultPreview"] = json!(pretty_preview(preview).chars().take(2000).collect::<String>()); }
     if let Some(c) = conv { payload["conversationId"] = json!(c); }
     let _ = app.emit("chat-tool-activity", payload);
 }
@@ -440,6 +440,30 @@ fn content_text(content: &Value) -> String {
     }
 }
 
+/// Human-readable tool output preview: strip the untrusted envelope
+/// and pretty-print JSON payloads so the Output block shows real
+/// multi-line structure instead of one compact escaped line.
+fn pretty_preview(s: &str) -> String {
+    let mut t = s.trim();
+    if t.starts_with("<untrusted_") {
+        if let Some(nl) = t.find('\n') {
+            let body = &t[nl + 1..];
+            let end = body.find("\n</untrusted_").unwrap_or(body.len());
+            t = body[..end].trim();
+        }
+    }
+    match serde_json::from_str::<Value>(t) {
+        Ok(v) => serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()),
+        Err(_) => {
+            let un = t.replace("\\\"", "\"").replace("\\n", "\n");
+            match serde_json::from_str::<Value>(un.trim()) {
+                Ok(v) => serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()),
+                Err(_) => t.to_string(),
+            }
+        }
+    }
+}
+
 /// Apply one ACP tool_call / tool_call_update to the activity list.
 /// Returns the activity name for event emission. Unit-tested.
 fn apply_tool_update(activities: &mut Vec<Value>, starts: &mut HashMap<String, Instant>, id: &str, title: Option<&str>, raw_input: Option<&Value>, status: Option<&str>, preview: &str) -> String {
@@ -453,12 +477,12 @@ fn apply_tool_update(activities: &mut Vec<Value>, starts: &mut HashMap<String, I
         a["status"] = json!(status_s);
         a["durationMs"] = json!(duration_ms);
         if title.is_some() { a["name"] = json!(title.unwrap()); }
-        if !preview.is_empty() { a["resultPreview"] = json!(preview.chars().take(2000).collect::<String>()); }
+        if !preview.is_empty() { a["resultPreview"] = json!(pretty_preview(preview).chars().take(2000).collect::<String>()); }
         return a.get("name").and_then(|v| v.as_str()).unwrap_or("tool").to_string();
     }
     let name = title.unwrap_or("tool").to_string();
     let mut rec = json!({"id": id, "name": name, "arguments": raw_input.cloned().unwrap_or_else(|| json!({})), "status": status_s, "durationMs": duration_ms});
-    if !preview.is_empty() { rec["resultPreview"] = json!(preview.chars().take(2000).collect::<String>()); }
+    if !preview.is_empty() { rec["resultPreview"] = json!(pretty_preview(preview).chars().take(2000).collect::<String>()); }
     activities.push(rec);
     name
 }
@@ -505,7 +529,7 @@ fn sink_tool_finish(sink: &SessionSink, id: &str, status: &str, preview: &str) {
         if let Some(seg) = segs.iter_mut().rev().find(|s| s.get("kind").and_then(|v| v.as_str()) == Some("tool") && s.get("id").and_then(|v| v.as_str()) == Some(id)) {
             seg["status"] = json!(status);
             if !preview.is_empty() {
-                seg["resultPreview"] = json!(preview.chars().take(2000).collect::<String>());
+                seg["resultPreview"] = json!(pretty_preview(preview).chars().take(2000).collect::<String>());
             }
         }
     }
@@ -1557,6 +1581,7 @@ async fn tool_call_op<R: Runtime>(app: &AppHandle<R>, args: &Value) -> String {
         "web_search" => call_tool!(crate::agent::WebSearchTool { sources: hs, attempts }, crate::agent::QueryArgs),
         "fetch_page" => call_tool!(crate::agent::FetchPageTool { sources: hs, attempts }, crate::agent::UrlArgs),
         "run_code" => call_tool!(crate::agent::ExecuteCodeTool { app: Some(app.clone()) }, crate::agent::RunCodeArgs),
+        "save_skill" => call_tool!(crate::agent::extra_tools::SaveSkillTool { app: Some(app.clone()) }, crate::agent::extra_tools::SaveSkillArgs),
         "browser_navigate" => call_tool!(crate::agent::BrowserNavigateTool { sources: hs, app: Some(app.clone()), attempts }, crate::agent::UrlArgs),
         "browser_read" => call_tool!(crate::agent::BrowserReadTool { sources: hs, app: Some(app.clone()) }, crate::agent::extra_tools::EmptyArgs),
         "browser_snapshot" => call_tool!(crate::agent::BrowserSnapshotTool { app: Some(app.clone()) }, crate::agent::extra_tools::EmptyArgs),

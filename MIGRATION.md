@@ -1672,3 +1672,32 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
 - App sidebar is drag-resizable (190-360px, right-edge handle,
   persisted in localStorage; panel rect RO sync covers relayout).
 - cargo 68/68, typecheck clean, frontend 7/7.
+
+
+## Pretty tool outputs, message queue, skills by telling + @mention + download, single browser highlight (2026-12-08)
+
+- Tool Output blocks: previews are now pretty-printed (envelope
+  stripped, JSON indented) at every emission site (live activity,
+  persisted activities, segments), so the line count and the
+  wrapped text agree instead of "1 lines" over a one-line JSON blob.
+- Message queue: while a turn streams in this conversation you can
+  keep typing and press Enter - messages queue as removable chips
+  above the composer and auto-send in order when the turn ends
+  (attachments travel with the queued item). Stop (button or
+  /stop) cancels the turn and clears the queue. Textarea is no
+  longer disabled while streaming; placeholder switches to
+  "Type to queue your next message...".
+- Skills by telling: new save_skill tool (create/update in the
+  skills store, FTS-synced) + system-prompt rule: remember/create/
+  download-a-skill requests fetch the source (fetch_page for a
+  SKILL.md URL) and save it, then confirm. @skill-name mentions in
+  the composer open a skills palette; sending injects the named
+  skills' procedures into the prompt preamble. Agent Creator tool
+  list gains Save Skill (tool count 31).
+- The + New chat button on the empty chat screen is removed (per
+  clarification the sidebar New session path is the way to add
+  another chat from a new one; it now also clears attachments).
+- Browser top bar: hover background highlights removed from the
+  whole panel chrome (tabs, nav buttons, menu/close, resize
+  handle) - text color shifts only; active-tab pill remains.
+- cargo 68/68, typecheck clean, frontend 7/7.

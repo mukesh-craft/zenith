@@ -81,6 +81,7 @@ interface ChatState {
   currentConversation: Conversation | null
   conversations: Conversation[]
   streamingByConv: Record<string, { content: string; reasoning: string; toolCalls: ToolCallInfo[]; segments: any[] }>
+  queuedMessages: Record<string, { content: string; analysisMode?: string; fileIds?: string[] }[]>
   cancelledConvs: string[]
   mode: 'managed' | 'byok'
   selectedProviderId: string
@@ -103,6 +104,7 @@ interface ChatState {
   endStreaming: (convId: string) => void
   sendMessage: (content: string, analysisMode?: 'expert' | 'novice', opts?: { skipUserAppend?: boolean }) => Promise<void>
   cancelStreaming: () => void
+  removeQueuedMessage: (convId: string, idx: number) => void
   regenerateLast: () => Promise<void>
   loadConversations: () => Promise<void>
   loadConversation: (id: string) => Promise<void>
@@ -239,6 +241,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   currentConversation: null,
   conversations: [],
   streamingByConv: {},
+  queuedMessages: {},
   cancelledConvs: [],
   mode: 'byok',
   selectedProviderId: 'openai',
@@ -344,6 +347,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
   appendStreamingContent: (convId: string, content: string) => set((s: any) => { const cur = s.streamingByConv?.[convId] || { content: '', reasoning: '', toolCalls: [], segments: [] }; return { streamingByConv: { ...s.streamingByConv, [convId]: { ...cur, content: cur.content + content } } } }),
   endStreaming: (convId: string) => set((s: any) => { if (!s.streamingByConv?.[convId]) return s; const next = { ...s.streamingByConv }; delete next[convId]; return { streamingByConv: next } }),
 
+  removeQueuedMessage: (convId: string, idx: number) => set((s: any) => {
+    const list = [...(s.queuedMessages?.[convId] || [])]
+    list.splice(idx, 1)
+    return { queuedMessages: { ...s.queuedMessages, [convId]: list } }
+  }),
+
   cancelStreaming: () => {
     const convId = get().currentConversation?.id
     if (!convId) return
@@ -366,7 +375,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
     const current = get().currentConversation
     if (current?.id === convId) set({ currentConversation: { ...current, messages: [...current.messages, assistantMessage], updatedAt: new Date() } })
-    set((s: any) => { const next = { ...(s.streamingByConv || {}) }; delete next[convId]; return { streamingByConv: next, cancelledConvs: [...(s.cancelledConvs || []), convId] } })
+    set((s: any) => { const next = { ...(s.streamingByConv || {}) }; delete next[convId]; const q = { ...(s.queuedMessages || {}) }; delete q[convId]; return { streamingByConv: next, queuedMessages: q, cancelledConvs: [...(s.cancelledConvs || []), convId] } })
     pendingStreamEnds.delete(convId)
     get().clearAttachedFiles()
   },
@@ -387,6 +396,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
   sendMessage: async (content: string, analysisMode?: 'expert' | 'novice', opts?: { skipUserAppend?: boolean }) => {
     const { currentConversation, mode, attachedFileIds, selectedProviderId, selectedModel } = get()
     const attIds = attachedFileIds.length > 0 ? attachedFileIds.slice() : undefined
+    const earlyConvId = currentConversation?.id
+    if (earlyConvId && !opts?.skipUserAppend && (get() as any).streamingByConv?.[earlyConvId]) {
+      const item = { content, analysisMode: analysisMode || 'expert', fileIds: attIds }
+      set((s: any) => ({ queuedMessages: { ...s.queuedMessages, [earlyConvId]: [...(s.queuedMessages?.[earlyConvId] || []), item] } }))
+      return
+    }
 
     const userMessage: Message = {
       id: crypto.randomUUID(),
@@ -485,9 +500,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
       get().endStreaming(targetConvId)
       pendingStreamEnds.delete(targetConvId)
     }
+    const wasCancelled = ((get() as any).cancelledConvs || []).includes(targetConvId)
     set((s: any) => ({ cancelledConvs: (s.cancelledConvs || []).filter((c: string) => c !== targetConvId) }))
     if (attIds && attIds.length > 0) {
       set({ attachedFileIds: [] })
+    }
+    const queuedNow: any[] = (get() as any).queuedMessages?.[targetConvId] || []
+    if (!wasCancelled && queuedNow.length > 0) {
+      const [nextQ, ...restQ] = queuedNow
+      set((s: any) => ({ queuedMessages: { ...s.queuedMessages, [targetConvId]: restQ } }))
+      if (nextQ?.fileIds) set({ attachedFileIds: nextQ.fileIds })
+      void get().sendMessage(nextQ.content, nextQ.analysisMode)
     }
   },
 

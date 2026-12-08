@@ -491,7 +491,7 @@ function App() {
       {panelOpen && (
         <div className="relative shrink-0 flex flex-col border-l border-hairline bg-[#0a0a0c]" style={{ width: panelWidth }} aria-label="Browser panel">
           <div
-            className="absolute left-[-3px] top-0 bottom-0 w-[6px] cursor-col-resize z-20 hover:bg-brass/40 transition-colors"
+            className="absolute left-[-3px] top-0 bottom-0 w-[6px] cursor-col-resize z-20 transition-colors"
             onPointerDown={onPanelDragStart}
           />
           <div className="shrink-0 border-b border-hairline bg-[#0a0a0c]">
@@ -499,7 +499,7 @@ function App() {
               {panelTabs.map((t) => {
                 const active = t.label === activePanelTab
                 return (
-                  <span key={t.label} onClick={() => switchPanelTab(t.label)} title={tabTitle(t.url)} className={'flex items-center gap-2 h-[26px] px-2.5 rounded-md text-[12px] font-body shrink-0 cursor-pointer ' + (active ? 'bg-white/[0.08] text-ivory' : 'text-ash hover:bg-white/[0.05] hover:text-ivory')}>
+                  <span key={t.label} onClick={() => switchPanelTab(t.label)} title={tabTitle(t.url)} className={'flex items-center gap-2 h-[26px] px-2.5 rounded-md text-[12px] font-body shrink-0 cursor-pointer ' + (active ? 'bg-white/[0.08] text-ivory' : 'text-ash hover:text-ivory')}>
                     <span className="max-w-[140px] truncate">{tabTitle(t.url)}</span>
                     <button onClick={(e) => { e.stopPropagation(); closePanelTab(t.label) }} aria-label="Close tab" title="Close tab" className="text-ash hover:text-ivory text-[13px] leading-none">&times;</button>
                   </span>
@@ -508,7 +508,7 @@ function App() {
               {panelTabs.length === 0 && (
                 <span className="flex items-center gap-2 h-[26px] px-2.5 rounded-md bg-white/[0.08] text-[12px] text-ivory font-body shrink-0"><span>New tab</span></span>
               )}
-              <button onClick={() => newPanelTab()} aria-label="New tab" title="New tab" className="flex h-[26px] w-[26px] items-center justify-center rounded-md text-ash hover:bg-white/[0.08] hover:text-ivory shrink-0">
+              <button onClick={() => newPanelTab()} aria-label="New tab" title="New tab" className="flex h-[26px] w-[26px] items-center justify-center rounded-md text-ash hover:text-ivory shrink-0">
                 <span className="material-symbols-outlined text-[16px]" aria-hidden="true">add</span>
               </button>
               <div className="flex-1" />
@@ -520,13 +520,13 @@ function App() {
               )}
             </div>
             <div className="flex h-[46px] items-center gap-1 px-2.5 pb-2.5">
-            <button onClick={() => window.api?.browserPanelNavigate?.('__back__').catch(() => {})} aria-label="Back" title="Back" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-ash hover:bg-white/[0.08] hover:text-ivory shrink-0">
+            <button onClick={() => window.api?.browserPanelNavigate?.('__back__').catch(() => {})} aria-label="Back" title="Back" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-ash hover:text-ivory shrink-0">
               <span className="material-symbols-outlined text-[16px]" aria-hidden="true">arrow_back</span>
             </button>
-            <button onClick={() => window.api?.browserPanelNavigate?.('__forward__').catch(() => {})} aria-label="Forward" title="Forward" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-ash hover:bg-white/[0.08] hover:text-ivory shrink-0">
+            <button onClick={() => window.api?.browserPanelNavigate?.('__forward__').catch(() => {})} aria-label="Forward" title="Forward" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-ash hover:text-ivory shrink-0">
               <span className="material-symbols-outlined text-[16px]" aria-hidden="true">arrow_forward</span>
             </button>
-            <button onClick={() => window.api?.browserPanelNavigate?.('__reload__').catch(() => {})} aria-label="Reload" title="Reload" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-ash hover:bg-white/[0.08] hover:text-ivory shrink-0">
+            <button onClick={() => window.api?.browserPanelNavigate?.('__reload__').catch(() => {})} aria-label="Reload" title="Reload" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-ash hover:text-ivory shrink-0">
               <span className="material-symbols-outlined text-[16px]" aria-hidden="true">refresh</span>
             </button>
               <div className="relative flex flex-1 min-w-0 items-center h-[34px] rounded-[10px] border border-white/[0.12] bg-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] focus-within:border-[#3CD1C6]/70 transition-[border-color,box-shadow] duration-150 px-3 gap-2 ml-1">
@@ -534,7 +534,7 @@ function App() {
                 <input value={panelUrl} onChange={(e) => setPanelUrl(e.target.value)} onFocus={() => { addressFocusedRef.current = true }} onBlur={() => { addressFocusedRef.current = false }} onKeyDown={(e) => { if (e.key === 'Enter') navigatePanel() }} placeholder="Search or enter address" className="naked-input flex-1 min-w-0 bg-transparent text-[13px] text-ivory font-body" />
               </div>
               <div className="relative shrink-0" ref={panelMenuRef}>
-                <button onClick={() => setPanelMenuOpen(!showPanelMenu)} aria-label="Browser options" title="Browser options" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-ash hover:bg-white/[0.08] hover:text-ivory shrink-0">
+                <button onClick={() => setPanelMenuOpen(!showPanelMenu)} aria-label="Browser options" title="Browser options" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-ash hover:text-ivory shrink-0">
                   <span className="material-symbols-outlined text-[16px]" aria-hidden="true">more_vert</span>
                 </button>
                 {showPanelMenu && (
@@ -562,7 +562,7 @@ function App() {
                   </div>
                 )}
               </div>
-              <button onClick={() => setPanelOpen(false)} aria-label="Close browser panel" title="Close panel" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-ash hover:bg-white/[0.08] hover:text-ivory shrink-0">
+              <button onClick={() => setPanelOpen(false)} aria-label="Close browser panel" title="Close panel" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-ash hover:text-ivory shrink-0">
                 <span className="material-symbols-outlined text-[16px]" aria-hidden="true">close</span>
               </button>
             </div>
