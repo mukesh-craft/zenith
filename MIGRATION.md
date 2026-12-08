@@ -1725,3 +1725,18 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   inputs with thin mint focus, mint-family accents throughout.
   Logic, state, and handlers untouched.
 - typecheck clean, frontend 7/7.
+
+
+## Buy Price tone unified, provider grid narrow-safe (2026-12-08)
+
+- Portfolio Buy Price input now uses the exact same box as
+  Quantity/Search (rounded-8, white/8% border, black/40 fill,
+  thin mint focus; gain border only when a symbol resolved).
+  Its conditional class had kept the old lighter slate fill.
+- Settings provider grid no longer uses viewport breakpoints:
+  it is auto-fill minmax(150px, 1fr), so tiles wrap to fewer
+  columns instead of crushing when the app sidebar is dragged
+  wide and the browser panel is at max extent. Tile names and
+  captions break-words inside tiles; Local-Only checkbox aligns
+  to the top of its two-line label.
+- typecheck clean, frontend 7/7.

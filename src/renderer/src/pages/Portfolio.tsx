@@ -408,7 +408,7 @@ export default function Portfolio() {
               onChange={(e) => setNewPrice(e.target.value)}
               placeholder="Buy Price"
               type="number"
-              className={`bg-white/[0.06] border rounded-[6px] px-3 py-2 text-[13px] text-ivory font-mono placeholder:text-ash/50 outline-none w-40 ${resolvedInfo ? 'border-gain/40' : 'border-hairline'}`}
+              className={`rounded-[8px] border border-white/[0.08] bg-black/40 px-3 py-2 text-[13px] text-ivory font-mono placeholder:text-ash/50 outline-none w-40 focus:border-accent/70 ${resolvedInfo ? 'border-gain/40' : ''}`}
             />
             <button
               onClick={handleAdd}

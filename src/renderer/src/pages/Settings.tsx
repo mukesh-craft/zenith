@@ -214,26 +214,26 @@ export default function Settings() {
           </button>
           <span className="text-[11px] text-ash font-body">Local models run 100% on-device — no API key needed. Cloud providers are opt-in.</span>
         </div>
-        <label className="flex items-center gap-2.5 mb-4 cursor-pointer select-none">
-          <input type="checkbox" checked={localOnly} onChange={(e) => toggleLocalOnly(e.target.checked)} className="accent-[#3CD1C6] h-4 w-4" />
+        <label className="flex items-start gap-2.5 mb-4 cursor-pointer select-none">
+          <input type="checkbox" checked={localOnly} onChange={(e) => toggleLocalOnly(e.target.checked)} className="accent-[#3CD1C6] h-4 w-4 mt-[3px] shrink-0" />
           <span>
             <span className="text-[13px] text-ivory font-body font-medium block">Local-Only Mode</span>
             <span className="text-[11px] text-ash font-body block">Only Ollama / LM Studio on this Mac. Cloud providers and Yahoo market data are disabled.</span>
           </span>
         </label>
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2">
+        <div className="grid gap-2 [grid-template-columns:repeat(auto-fill,minmax(150px,1fr))]">
           {customProviders.map((p) => (
             <button
               key={p.id}
               onClick={() => setSelectedProvider(p.id)}
-              className={`p-3 rounded-[6px] border transition-colors text-left ${
+              className={`min-w-0 p-3 rounded-[8px] border transition-colors text-left ${
                 selectedProviderId === p.id
                   ? 'border-accent/60 bg-accent/10'
                   : 'border-hairline hover:bg-slateRaised'
               }`}
             >
-              <span className="text-[13px] font-medium text-ivory font-body block">{p.name}</span>
-              <span className="text-[11px] text-ash font-body">
+              <span className="text-[13px] font-medium leading-tight text-ivory font-body block break-words">{p.name}</span>
+              <span className="text-[11px] leading-snug text-ash font-body break-words">
                 {p.models.length > 0 ? `${p.models.length} models` : p.hasKey ? 'Key saved — fetch models' : p.requiresApiKey ? 'Enter key' : 'No key needed'}
               </span>
             </button>
