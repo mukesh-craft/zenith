@@ -2,6 +2,9 @@ name: OmniBuild Linux (portable)
 
 on:
   workflow_dispatch:
+  push:
+    branches: ["tauri-migration"]
+    paths: [".github/workflows/omnibuild-linux.yml"]
 
 permissions:
   contents: write
