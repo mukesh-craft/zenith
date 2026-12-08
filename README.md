@@ -1,212 +1,198 @@
-# Zenith Finance
+<p align="center">
+  <img src="src-tauri/icons/icon.png" width="96" height="96" alt="Zenith Finance logo" />
+</p>
 
-> A Windows desktop AI agent for finance research and options analysis — built on Electron + Vite + React + TypeScript.
+<h1 align="center">Zenith Finance</h1>
 
-Zenith is a **local-first**, privacy-respecting finance research tool. You ask it questions like "compare these two ETFs" or "what's happening in the semiconductor sector today" — it browses the live web, cross-checks multiple sources, and gives you a synthesized answer with citations and a confidence level. It never executes trades or moves money.
+<p align="center">
+  A local-first AI finance research agent for macOS, Windows, and Linux.<br/>
+  Ask questions in plain English - Zenith pulls live market data, news, and filings,
+  cross-checks sources, and answers with numbers you can verify.<br/>
+  It never executes trades or moves money.
+</p>
+
+<p align="center">
+  <a href="https://github.com/mukesh-craft/zenith/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/mukesh-craft/zenith?style=flat-square" /></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" /></a>
+</p>
 
 ---
 
 ## Features
 
-- **AI-powered research agent** — plans, browses, cross-references, and synthesizes answers from multiple live web sources before responding
-- **Bring your own key** — use OpenAI, Anthropic, Google Gemini, Groq, OpenRouter, Ollama, etc. with your own API key
-- **Local memory** — past research is stored and indexed on-device; the agent retrieves relevant context before planning new tasks, getting faster and more relevant over time without any model fine-tuning
-- **Full conversation history** — every session is saved locally in SQLite with full-text search
-- **Cross-source analysis** — for any "suggestion", the agent is required to consult at least 3 independent sources, reconcile conflicts between them, and surface disagreements rather than silently picking one side
-- **Privacy-first** — history, memory, and cached pages never leave your device; BYOK calls go directly from your machine to your chosen provider with no relay in between
-- **Informational only** — the agent has no tools to execute trades, submit forms, or log into accounts; it is architecturally incapable of irreversible financial actions
+- **Research agent, not a chatbot** - plans, browses live sources, cross-checks
+  figures, and synthesizes structured answers with named sources.
+- **31 finance tools** - live quotes, charts, fundamentals, news, web search,
+  full-page extraction, backtests, Monte Carlo simulation, portfolio access,
+  and a sandboxed code runner (see Tools below).
+- **Built-in browser panel** - a real, multi-tab WKWebView/Chromium surface on
+  the right side of the app. The agent navigates it visibly (you watch the
+  cursor move); ads, trackers, and popups are blocked natively, always on.
+- **Local memory that compounds** - durable finance facts from your chats are
+  distilled into searchable skills and recalled into future answers.
+  Summarize & clean consolidates them on demand with one-click undo.
+- **Bring your own key (or go fully local)** - OpenAI, Anthropic, Google
+  Gemini, Groq, OpenRouter, DeepSeek, Cohere, Mistral, custom OpenAI-compatible
+  endpoints, or on-device Ollama / LM Studio. Local-Only mode disables cloud
+  providers and Yahoo entirely. Selected model is never silently substituted;
+  if it rate-limits, a backup provider/model answers instead.
+- **Chat that keeps up** - streamed answers with an interleaved
+  thought/tool/output timeline, queued messages while a turn is running,
+  parallel chats, @skill mentions, and slash commands.
+- **Benchmarks & backtests** - a graded finance benchmark (107 questions),
+  a walk-forward backtester with a typed Rust strategy spec, Black-Scholes
+  options lab, and Monte Carlo simulation - all computed on-device.
+- **Scheduled jobs** - cron-style prompts that run while the app is open and
+  land in your chat history.
+- **Read-only broker sync** - connect Zerodha Kite (credentials in the macOS
+  Keychain / OS credential store, never in the database) to sync holdings.
+  The connection cannot place orders.
 
----
+## Pages
 
-## Tech Stack
-
-| Layer | Technology |
+| Page | What it does |
 |---|---|
-| Shell | Electron (latest stable) |
-| Language | TypeScript (main, preload, renderer) |
-| UI | React + Vite + Tailwind CSS |
-| Build tooling | electron-vite + electron-builder |
-| Local database | better-sqlite3 (WAL mode, FTS5) |
-| Vector memory | sqlite-vec / hnswlib-node |
-| Local embeddings | ONNX Runtime / transformers.js (on-device, no API call) |
-| Secrets at rest | Electron `safeStorage` (Windows DPAPI / AES-256) |
-| LLM calling | Vercel AI SDK (`ai` package) with multi-provider adapters |
-| Browser automation | Electron BrowserView + Chrome DevTools Protocol |
-| Content extraction | `@mozilla/readability` |
-| Updates | electron-updater + signed releases |
+| Chat | The agent: research, calculations, portfolio questions, file analysis. Persistent per-step thinking timeline with copyable reasoning and per-tool outputs. |
+| Market | Live quotes, charts, watchlist (stocks, indices, crypto, currencies) with one-tap research. |
+| News | A 3D globe of live news stories; click a point for the full article and an AI summary grounded in the source text. |
+| Portfolio | Holdings with live P&L, allocation, CSV import, and broker sync. |
+| Benchmark | Graded finance benchmark that runs your selected model and scores it. |
+| Backtester | Strategy backtests with walk-forward folds and volatility-regime guards. |
+| Options Lab | Black-Scholes pricing, live chains, Greeks, multi-leg payoffs. |
+| Agent Creator | Build custom agents with their own system prompts and tool allowlists; test them live. |
+| History | Every conversation, searchable, with running indicators. |
+| Settings | Providers/models, API keys, memory, scheduled jobs, broker, data management. |
+| Support | Help and contact. |
 
----
+## Tools (31)
 
-## Prerequisites
+The agent can call these Zenith tools (via an MCP bridge into the Rust host;
+mutating tools always ask for confirmation first):
 
-- **Node.js** v20 or later
-- **Windows** (primary target — the app uses Windows DPAPI for secret storage and targets NSIS/portable Windows builds)
-- Git
+- **Market & research:** `market_quote`, `market_chart`, `research_symbol`,
+  `get_ratios`, `get_news`, `social_sentiment`
+- **Web & browser:** `web_search`, `fetch_page`, `browser_navigate`,
+  `browser_read`, `browser_click`, `browser_type`, `browser_scroll`,
+  `browser_snapshot`, `extract_table`
+- **Analysis:** `create_chart`, `calculate`, `simulate_stock`,
+  `run_backtest`, `analyze_backtest`, `run_strategy_loop`,
+  `run_code` (sandboxed Python)
+- **Account & app:** `analyze_uploaded_file`, `get_portfolio`,
+  `manage_holding`, `run_benchmark`, `manage_agent`,
+  `get_settings`, `update_settings`, `get_conversation_history`,
+  `save_skill`
 
----
+## How it works
 
-## Getting Started
-
-### 1. Clone the repo
-
-```bash
-git clone https://github.com/shell-bay/zenith.git
-cd zenith
+```text
+React UI (streaming, timeline, approvals)
+   |
+   |  Tauri IPC + events
+   v
+Rust host (this repo, src-tauri)
+   |- SQLite (SQLCipher-encrypted) + FTS5 memory/skills
+   |- Finance tools (Yahoo data, calculations, backtests) - 31 tools
+   |- Zenith MCP sidecar (stdio) - the agent's tool surface
+   |- Browser panel control (multi-tab webviews, trusted input on macOS)
+   |- run_code sandbox (isolated Python, no network, rlimits)
+   ^
+   |  local in-process host script (managed Hermes home)
+Hermes agent runtime (bundled)
+   - reasoning/planning loop, provider transports, skills loading
 ```
 
-### 2. Install dependencies
+The Rust host owns data integrity, security, permissions, and finance
+computation. The bundled agent runtime owns reasoning and tool selection.
+Provider keys travel only to the provider you chose - there is no Zenith
+server, relay, or telemetry.
 
-```bash
-npm install
-```
+## Privacy & security
 
-> Native dependencies (`better-sqlite3`, etc.) are rebuilt for Electron automatically via the `postinstall` script.
+- **Encrypted at rest:** the app database is SQLCipher-encrypted; the key
+  lives in your OS keychain (0600 key-file fallback), never in the database.
+- **Local-first defaults:** Ollama/LM Studio are auto-detected; cloud
+  providers are strictly opt-in. Local-Only mode hard-disables cloud + Yahoo.
+- **No silent model swaps:** the model you pick is the model that answers
+  (rate-limit backup is explicit and shown in the message footer with
+  duration and tokens/sec).
+- **Confirmations:** holdings edits, settings changes, agent management,
+  strategy loops, and code execution ask first.
+- **Sandboxed code:** `run_code` executes in an isolated temp dir with a
+  scrubbed environment, CPU/memory limits, and network/subprocess blocked.
+- **Read-only broker:** Kite credentials live in the OS keychain; there is
+  no order-placement capability anywhere in the app.
 
-### 3. Run in development
+## Keyboard shortcuts
 
-```bash
-npm run dev
-```
-
-This starts the Electron app with Vite's hot-reload for the renderer process.
-
-### 4. Run tests
-
-```bash
-npm test
-```
-
-Tests use [Vitest](https://vitest.dev/) and run in a Node environment against `src/**/*.test.ts`.
-
----
-
-## Building
-
-### Development build (unpacked, for local inspection)
-
-```bash
-npm run build:unpack
-```
-
-### Windows installer (NSIS)
-
-```bash
-npm run build:win
-```
-
-### Windows portable (no install required)
-
-```bash
-npm run build:portable
-```
-
-Built artifacts are output to `dist/`. Code signing configuration (required to avoid Windows SmartScreen warnings) is set in `electron-builder.yml`.
-
----
-
-## Project Structure
-
-```
-zenith/
-├── src/
-│   ├── main/           # Electron main process (Node.js, DB, agent, IPC handlers)
-│   ├── preload/        # Preload script — typed contextBridge surface only
-│   ├── renderer/       # React UI (no direct Node access)
-│   └── shared/         # Types and constants shared across processes
-├── scripts/            # Build/utility scripts
-├── electron.vite.config.ts
-├── electron-builder.yml
-├── package.json
-├── tsconfig.json
-├── tsconfig.node.json
-├── tsconfig.web.json
-└── vitest.config.ts
-```
-
-**Key architectural rule:** the renderer process never touches Node.js, the filesystem, API keys, or the network directly. All privileged work (key storage, HTTP calls, browser automation, SQLite) happens in the main process. The preload script exposes only a narrow, typed IPC surface via `contextBridge`.
-
----
-
-## AI Model
-
-### Bring Your Own Key (BYOK)
-
-Paste an API key for any supported provider. Keys are stored with `safeStorage` (AES-256 via Windows DPAPI) — never in plain JSON. Supported providers:
-
-- OpenAI
-- Anthropic
-- Google Gemini
-- Groq
-- OpenRouter
-- Any OpenAI-compatible endpoint (Ollama, LM Studio, self-hosted endpoint)
-
-BYOK calls go directly from the device to the provider. No relay involved.
-
----
-
-## Local Memory
-
-After each completed task, the agent writes a compact memory note to a local `memory` table. That note is embedded using a small on-device ONNX model (no network call) and indexed locally. Before planning a new task, the agent queries this index and folds relevant past notes into the planning prompt.
-
-This means:
-- Similar questions reuse cached findings (within a freshness window you configure)
-- Source credibility judgments accumulate over time
-- User-specific context is remembered between sessions
-
-Memory is derived from history — deleting a conversation also removes its associated memory entries.
-
----
-
-## Privacy & Encryption
-
-| Need | Tool used |
+| Shortcut | Action |
 |---|---|
-| Secrets at rest (API keys, tokens) | `safeStorage` / AES-256 (Windows DPAPI) |
-| Content deduplication / integrity | SHA-256 (one-way hash — not encryption) |
-| Data in transit | TLS 1.2+ / HTTPS for all network calls |
+| ⌘K (Ctrl+K) | Open history search |
+| ⌘N (Ctrl+N) | New chat |
+| ⌘⇧B (Ctrl+Shift+B) | Toggle browser panel |
+| / | Slash-command palette in the chat composer (`/model`, `/provider`, `/stop`, ...) |
+| @ | Skill palette - insert `@skill-name` to invoke a remembered skill |
 
-**What we can guarantee:** nothing leaves the device unless it's needed for the current request. History, memory, and cached pages always stay local. In BYOK mode, no relay ever sees your requests.
+## Downloads
 
-**What we can't guarantee:** once a request reaches a third-party model provider, that provider's own data retention policy applies. We recommend using API tiers with zero/short-retention commitments for sensitive queries.
+Grab the latest build for your OS from the
+[Releases page](https://github.com/mukesh-craft/zenith/releases):
 
----
+| Platform | Files |
+|---|---|
+| macOS (Apple Silicon + Intel) | `.dmg` installer |
+| Windows | `.exe` (NSIS) and `.msi` installers |
+| Linux | `.AppImage` and `.deb` |
 
-## Security Hardening
+Note: the visible-cursor browser automation uses trusted OS input on macOS;
+on Linux/Windows the agent drives the same panel via page scripts instead.
 
-- `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true` on all `BrowserWindow` and `BrowserView` instances
-- Strict Content Security Policy on the renderer (`default-src 'self'`, no `unsafe-eval`, no remote scripts)
-- All browser permissions (camera, mic, geolocation, notifications, clipboard) denied by default in the agent's `BrowserView`
-- IPC message payloads validated in the main process before acting on them
-- `shell.openExternal` calls validated against an allowlist
-- The browsing agent has no `click_login`, `submit_form`, or `execute_trade` tools — these don't exist, so the model can't be tricked into calling them
+## Build from source
 
----
+### Prerequisites
 
-## Disclaimer
+- Node.js 20+, Rust (stable), and platform WebView deps
+  (macOS: Xcode Command Line Tools; Linux: `libwebkit2gtk-4.1-dev` etc.;
+  Windows: WebView2 runtime + MSVC)
+- Python 3.14 (via `uv` recommended) and a Hermes agent checkout for
+  staging the bundled runtime:
+  `git clone https://github.com/NousResearch/hermes-agent ~/.hermes/hermes-agent`
 
-Zenith outputs are **informational only and do not constitute licensed financial advice**. The agent will never submit forms, log into accounts, or move money. Always verify information with primary sources and consult a qualified financial advisor before making investment decisions.
+### Commands
 
----
+    npm install
+    bash scripts/stage_hermes.sh   # bundles the Hermes runtime + zenith-mcp sidecar (uses HERMES_CHECKOUT / HERMES_PYTHON_DIR / HERMES_UV env overrides)
+    npm run dev:tauri              # develop
+    npm run build:tauri            # release bundles for your OS
 
-## Roadmap / Build Phases
+Stage script knobs: `HERMES_CHECKOUT` (default `~/.hermes/hermes-agent`),
+`HERMES_PYTHON_DIR`, `HERMES_UV`.
 
-1. ✅ Electron-vite scaffold + secure BrowserWindow defaults + basic chat UI
-2. 🔄 BYOK provider interface — OpenAI, Anthropic, custom endpoint adapters, safeStorage key persistence
-3. ⬜ Local SQLite history — schema + migrations, FTS5 search, History UI
-4. ⬜ Browsing agent — hidden BrowserView + CDP, Readability extraction, tool set
-5. ⬜ Cross-source pipeline + local memory — gather → cross-reference → synthesize, vector index, pre-plan retrieval
-6. ✅ BYOK-only model configuration (managed/NIM mode removed — upstream model retired)
-7. ⬜ Security & privacy pass — audit IPC, CSP, sandbox, encryption, finance disclaimers
-8. ⬜ Packaging — electron-builder Windows target, code signing, electron-updater
+### Releases
 
----
+Pushing a `v*` tag (e.g. `v0.1.0`) triggers `.github/workflows/release.yml`,
+which builds macOS (arm64 + x86_64), Linux, and Windows installers on GitHub
+runners and attaches them to a GitHub Release automatically. The workflow can
+also be started manually from the Actions tab.
 
-## Contributing
+## Project structure
 
-This project is in early development. See `finance-agent-app-spec.md` for the full technical specification, architecture decisions, and open questions that need resolution before certain phases can begin.
+    src/renderer/src/     React UI (pages, store, components, utils)
+    src-tauri/src/        Rust host: services, agent tools, MCP bridge,
+                          Hermes supervisor, browser panel, memory, llm
+    src-tauri/src/bin/    zenith-mcp sidecar binary
+    scripts/              stage_hermes.sh (runtime bundling/slimming)
+    docs/                 design baselines and acceptance notes
+    MIGRATION.md          engineering log of the Tauri/Hermes migration
 
----
+## Troubleshooting
+
+- **Rate-limited model?** The agent automatically retries through a backup
+  provider/model; the footer shows which model actually answered.
+- **No local models found?** Start Ollama (`ollama serve`) or LM Studio,
+  then use "Detect local AI" in Settings.
+- **Browser panel misaligned after resizing?** It re-syncs on every layout
+  change; resizing the window or toggling the sidebar also re-syncs it.
 
 ## License
 
-MIT — see `LICENSE` for details.
+MIT - see `LICENSE`.

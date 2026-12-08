@@ -34,10 +34,12 @@ find "$DEST/.venv/lib" -name '*.pth' -path '*site-packages*' -exec grep -l "$SRC
 # ACP extra is optional upstream; install the pinned SDK into the staged venv.
 UV_BIN="${HERMES_UV:-}"
 if [ -z "$UV_BIN" ]; then UV_BIN="$(ls "$HOME"/.hermes/tools/uv-*/uv 2>/dev/null | head -n 1)"; fi
+PYVENV="$DEST/.venv/bin/python3.14"
+[ -f "$DEST/.venv/Scripts/python.exe" ] && PYVENV="$DEST/.venv/Scripts/python.exe"
 if [ -n "$UV_BIN" ]; then
-  "$UV_BIN" pip install --python "$DEST/.venv/bin/python3.14" "agent-client-protocol==0.9.0" "mcp==2.3.0"
+  "$UV_BIN" pip install --python "$PYVENV" "agent-client-protocol==0.9.0" "mcp==2.3.0"
   # Drop heavy optional provider extras Zenith never uses (image/relay stacks).
-  "$UV_BIN" pip uninstall --python "$DEST/.venv/bin/python3.14" -y nemo-relay pillow-heif || true
+  "$UV_BIN" pip uninstall --python "$PYVENV" -y nemo-relay pillow-heif || true
 else
   echo "WARN: uv not found; staged hermes acp will fail (set HERMES_UV)"
 fi
@@ -56,15 +58,25 @@ export PYTHONPATH="$DIR:$DIR/.venv/lib/python3.14/site-packages${PYTHONPATH:+:$P
 exec "$DIR/python/bin/python3.14" -m hermes_cli.main "$@"
 EOS
 chmod +x "$DEST/bin/hermes"
+cat > "$DEST/bin/hermes.cmd" <<'EOS'
+@echo off
+setlocal
+set "DIR=%~dp0.."
+if defined PYTHONPATH (set "PYTHONPATH=%DIR%;%DIR%\.venv\Lib\site-packages;%PYTHONPATH%") else (set "PYTHONPATH=%DIR%;%DIR%\.venv\Lib\site-packages")
+"%DIR%\python\python.exe" -m hermes_cli.main %*
+EOS
 
 TARGET_TRIPLE_PRE="$(rustc -vV | sed -n 's/host: //p')"
 mkdir -p src-tauri/binaries
 touch "src-tauri/binaries/zenith-mcp-\${TARGET_TRIPLE_PRE}"
+EXE_SUFFIX=""
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXE_SUFFIX=".exe" ;; esac
+touch "src-tauri/binaries/zenith-mcp-$TARGET_TRIPLE_PRE$EXE_SUFFIX"
 cargo build --release --manifest-path src-tauri/Cargo.toml --bin zenith-mcp
 TARGET_TRIPLE="$(rustc -vV | sed -n 's/host: //p')"
 mkdir -p src-tauri/binaries
-cp "src-tauri/target/release/zenith-mcp" "src-tauri/binaries/zenith-mcp-${TARGET_TRIPLE}"
-chmod +x "src-tauri/binaries/zenith-mcp-${TARGET_TRIPLE}"
+cp "src-tauri/target/release/zenith-mcp$EXE_SUFFIX" "src-tauri/binaries/zenith-mcp-$TARGET_TRIPLE$EXE_SUFFIX"
+chmod +x "src-tauri/binaries/zenith-mcp-$TARGET_TRIPLE$EXE_SUFFIX" || true
 
 echo "staged hermes runtime: $(du -sh "$DEST" | cut -f1) -> $DEST"
 echo "staged mcp sidecar: src-tauri/binaries/zenith-mcp-${TARGET_TRIPLE}"

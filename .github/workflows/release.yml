@@ -1,0 +1,91 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            args: "--target aarch64-apple-darwin"
+          - platform: macos-latest
+            target: x86_64-apple-darwin
+            args: "--target x86_64-apple-darwin"
+          - platform: ubuntu-22.04
+            target: ""
+            args: ""
+          - platform: windows-latest
+            target: ""
+            args: ""
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install rsync (Windows staging needs it)
+        if: matrix.platform == 'windows-latest'
+        run: choco install -y rsync
+
+      - name: Checkout Hermes agent runtime sources
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.hermes"
+          git clone --depth 1 https://github.com/NousResearch/hermes-agent "$HOME/.hermes/hermes-agent"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.platform == 'macos-latest'
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.platform != 'macos-latest'
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Prepare Python 3.14 + Hermes venv
+        shell: bash
+        run: |
+          uv python install 3.14
+          PYBIN=$(uv python find 3.14)
+          case "$PYBIN" in */bin/*) PYDIR=$(dirname $(dirname "$PYBIN"));; *) PYDIR=$(dirname "$PYBIN");; esac
+          echo "HERMES_PYTHON_DIR=$PYDIR" >> "$GITHUB_ENV"
+          uv venv "$HOME/.hermes/hermes-agent/.venv" --python 3.14
+          VPY="$HOME/.hermes/hermes-agent/.venv/bin/python3.14"
+          [ -f "$HOME/.hermes/hermes-agent/.venv/Scripts/python.exe" ] && VPY="$HOME/.hermes/hermes-agent/.venv/Scripts/python.exe"
+          uv pip install --python "$VPY" -e "$HOME/.hermes/hermes-agent"
+
+      - name: Install Linux build dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - name: Install frontend dependencies
+        run: npm install
+
+      - name: Stage Hermes runtime + MCP sidecar
+        shell: bash
+        run: bash scripts/stage_hermes.sh
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.1.0' }}
+          releaseName: Zenith Finance ${{ github.ref_type == 'tag' && github.ref_name || 'v0.1.0' }}
+          releaseBody: Local-first finance research agent. See the README for features, downloads, and build notes.
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}
