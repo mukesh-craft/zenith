@@ -23,7 +23,7 @@ pub(crate) fn host_connect(sock: &str) -> std::io::Result<HostStream> {
     let port_text = std::fs::read_to_string(sock)?;
     let port: u16 = port_text
         .trim()
-        .parse()
+        .parse::<u16>()
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
     std::net::TcpStream::connect(("127.0.0.1", port))
 }
