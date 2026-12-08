@@ -87,7 +87,7 @@ fn fts_query(q: &str) -> String {
     words.join(" OR ")
 }
 
-async fn tool_get_ratios(symbol: &str) -> Value {
+pub(crate) async fn tool_get_ratios(symbol: &str) -> Value {
     let aliased = match symbol.trim().to_uppercase().as_str() {
         "NIFTY" | "NIFTY50" | "NIFTY 50" => "^NSEI".to_string(),
         "BANKNIFTY" | "NIFTYBANK" | "NIFTY BANK" => "^NSEBANK".to_string(),

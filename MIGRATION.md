@@ -1364,3 +1364,24 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   namespace between the two tools). UrlArgs accepts url, urls
   (string or array) and link/href shapes.
 - cargo 63/63, renderer typecheck clean, frontend 7/7.
+
+
+## Sidebar pencil removed, continuation fast-quote, tok/s footer (2026-12-08)
+
+- Removed the pencil (edit) icon from every conversation row in the
+  sidebar; titles now stand alone (New Chat keeps its edit_square).
+- Continuation fast path: a short follow-up asking one current figure
+  (price/quote/ratio/market cap) about the ticker already discussed
+  (or named in the prompt) is answered by one live market_quote call
+  (+ get_ratios only when a ratio was asked), stamped with today's
+  date/time - no model loop, no re-research. Research-y prompts
+  (outlook/news/why/compare...) and Local-Only mode never match;
+  quote failure falls through to the normal agent path. The system
+  prompt carries the same fast-path rule for non-matching cases.
+- Message footer now shows model · turn duration · tok/s like the
+  reference screenshot. Output tokens come from Hermes session
+  counters (per-turn delta via HOST_PY done event), falling back to a
+  chars/4 estimate on gateway/direct paths; fast-quote answers carry
+  0 and hide tok/s. Persisted on messages (output_tokens, tok_per_sec,
+  turn_ms) and returned in chat payloads/history.
+- cargo 64/64, renderer typecheck clean, frontend 7/7.

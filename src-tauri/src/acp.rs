@@ -126,6 +126,7 @@ def main():
             def run():
                 try:
                     agent = get_agent(conv, cmd.get("config") or {})
+                    _base_out = int(getattr(agent, "session_output_tokens", 0) or 0)
                     result = agent.run_conversation(cmd.get("text",""), conversation_history=cmd.get("history") or [])
                     final = ""; keys = []; served = ""; reasoning = ""
                     if isinstance(result, dict):
@@ -134,7 +135,9 @@ def main():
                         served = result.get("served_model") or result.get("model") or ""
                         reasoning = result.get("last_reasoning") or ""
                     elif isinstance(result, str): final = result
-                    emit({"type":"done","conv":conv,"final":final,"reasoning":reasoning,"served_model":served,"keys":keys})
+                    _delta_out = int(getattr(agent, "session_output_tokens", 0) or 0) - _base_out
+                    if isinstance(result, dict): _delta_out = int(result.get("output_tokens") or result.get("completion_tokens") or _delta_out or 0)
+                    emit({"type":"done","conv":conv,"final":final,"reasoning":reasoning,"served_model":served,"keys":keys,"output_tokens":_delta_out})
                 except Exception as e:
                     emit({"type":"error","conv":conv,"error":repr(e)[:600]})
             threading.Thread(target=run, daemon=True).start()
@@ -1122,7 +1125,7 @@ async fn run_local_chat<R: Runtime>(
     prompt_text: &str,
     conv_tag: Option<String>,
     allowed_tools: Option<Vec<String>>,
-) -> Result<(String, Vec<Value>, String, String, Vec<Value>, i64, Vec<Value>), String> {
+) -> Result<(String, Vec<Value>, String, String, Vec<Value>, i64, Vec<Value>, i64), String> {
     let conv_key = conv_tag.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let (mapped_provider, mapped_base, _) = hermes_provider_for(pid, base);
     let toolsets: Vec<&str> = if resolve_mcp_bin(app).is_some() { vec!["hermes-cli", "mcp-zenith"] } else { vec!["hermes-cli"] };
@@ -1193,7 +1196,8 @@ async fn run_local_chat<R: Runtime>(
         .unwrap_or(mdl).to_string();
     finalize_segments(&sink, &activities);
     let segments = sink.segments.lock().map(|g| g.clone()).unwrap_or_default();
-    Ok((text, sources, used_model, reasoning, activities, thinking_ms, segments))
+    let output_tokens = done_obj.as_ref().and_then(|d| d.get("output_tokens")).and_then(|v| v.as_i64()).unwrap_or(0).max(0);
+    Ok((text, sources, used_model, reasoning, activities, thinking_ms, segments, output_tokens))
 }
 
 fn slugify(s: &str) -> String {
@@ -1248,7 +1252,7 @@ pub(crate) async fn run_acp_chat<R: Runtime>(
     conv_tag: Option<String>,
     effort: crate::llm::EffortConfig,
     allowed_tools: Option<Vec<String>>,
-) -> Result<(String, Vec<Value>, String, String, Vec<Value>, i64, Vec<Value>), String> {
+) -> Result<(String, Vec<Value>, String, String, Vec<Value>, i64, Vec<Value>, i64), String> {
     if pid == "ollama" && crate::llm::provider_context(pid, mdl).is_none() {
         prefetch_ollama_context(base, mdl).await;
     }
@@ -1361,7 +1365,7 @@ pub(crate) async fn run_acp_chat<R: Runtime>(
     }
     finalize_segments(&sink, &activities);
     let segments = sink.segments.lock().map(|g| g.clone()).unwrap_or_default();
-    Ok((text, sources, mdl.to_string(), reasoning, activities, thinking_ms, segments))
+    Ok((text, sources, mdl.to_string(), reasoning, activities, thinking_ms, segments, 0))
 }
 
 async fn new_acp_session<R: Runtime>(sup: &Arc<AcpSupervisor>, app: &AppHandle<R>, mcp_servers: Value) -> Result<String, String> {
@@ -1944,7 +1948,7 @@ mod tests_e2e {
             &hist, "What is the current price of RELIANCE.NS? Use the market quote tool.",
             Some("e2e-conv-1".to_string()), effort, None,
         ));
-        let (content, _sources, _used, _reasoning, activities, _ms, _segments) = r1.expect("ACP real-model turn must succeed");
+        let (content, _sources, _used, _reasoning, activities, _ms, _segments, _ot) = r1.expect("ACP real-model turn must succeed");
         eprintln!("E2E activities: {:?}", activities.iter().filter_map(|a| a.get("name").and_then(|v| v.as_str())).collect::<Vec<_>>());
         eprintln!("E2E content[:300]: {}", &content[..content.len().min(300)]);
         assert!(!content.trim().is_empty(), "real-model answer must be non-empty");
@@ -1961,7 +1965,7 @@ mod tests_e2e {
             &hist, "One-line summary of that price?",
             Some("e2e-conv-1".to_string()), effort, None,
         ));
-        let (content2, _s2, _u2, _r2t, _a2, _m2, _seg2) = r2.expect("resumed turn must succeed");
+        let (content2, _s2, _u2, _r2t, _a2, _m2, _seg2, _ot2) = r2.expect("resumed turn must succeed");
         assert!(!content2.trim().is_empty(), "resumed answer must be non-empty");
         assert!(!content2.contains("didn't answer") && !content2.contains("HTTP 404"), "provider error leaked as resumed answer: {:.200}", content2);
         eprintln!("E2E resume content[:200]: {}", &content2[..content2.len().min(200)]);
@@ -2178,7 +2182,7 @@ mod tests_e2e {
                 "ollama", &model, "http://127.0.0.1:11434/v1", "",
                 system, &[], &question,
                 Some(format!("bench-{}", i)), effort, None,
-            )).map(|(c, _, _, _, _, _, _)| c).unwrap_or_default();
+            )).map(|(c, _, _, _, _, _, _, _)| c).unwrap_or_default();
             hermes_ms += t1.elapsed().as_millis();
             let hermes_pct = grade_answer(&hermes_ans, &rubric);
             rig_total += rig_pct;

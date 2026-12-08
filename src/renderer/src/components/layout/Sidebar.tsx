@@ -92,7 +92,6 @@ export default function Sidebar() {
                   aria-current={active ? 'page' : undefined}
                   className={'group flex h-[32px] w-full items-center gap-2.5 rounded-lg px-2 text-left text-[14px] leading-snug transition-colors ' + (active ? 'bg-white/[0.09] text-ivory font-medium' : 'text-ivory/75 hover:bg-white/[0.05] hover:text-ivory')}
                 >
-                  <span className={iconClass(active)} aria-hidden="true">edit</span>
                   {(streamingByConv as any)?.[conv.id] && (
                     <span className="relative flex h-2 w-2 shrink-0" role="img" aria-label="Running" title="Running">
                       <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#3CD1C6] opacity-60" />

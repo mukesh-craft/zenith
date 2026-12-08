@@ -638,6 +638,9 @@ fn init_db(conn: &Connection) -> Result<(), String> {
             ("tool_calls", "TEXT NOT NULL DEFAULT '[]'"),
             ("thinking_ms", "INTEGER NOT NULL DEFAULT 0"),
             ("segments", "TEXT NOT NULL DEFAULT '[]'"),
+            ("output_tokens", "INTEGER NOT NULL DEFAULT 0"),
+            ("tok_per_sec", "REAL NOT NULL DEFAULT 0"),
+            ("turn_ms", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             if !cols.iter().any(|c| c == name) {
                 let _ = conn.execute(&format!("ALTER TABLE messages ADD COLUMN {} {}", name, ddl), []);
@@ -868,7 +871,7 @@ fn history_messages(state: tauri::State<'_, DbState>, payload: Option<Value>) ->
     let conv_id = payload_str(&payload, "conversationId").unwrap_or_default();
     let conn = state.0.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
-        .prepare("SELECT id, conversation_id, role, content, created_at, COALESCE(reasoning,''), COALESCE(tool_calls,'[]'), COALESCE(thinking_ms,0), COALESCE(segments,'[]') FROM messages WHERE conversation_id = ?1 ORDER BY created_at ASC, rowid ASC")
+        .prepare("SELECT id, conversation_id, role, content, created_at, COALESCE(reasoning,''), COALESCE(tool_calls,'[]'), COALESCE(thinking_ms,0), COALESCE(segments,'[]'), COALESCE(output_tokens,0), COALESCE(tok_per_sec,0), COALESCE(turn_ms,0) FROM messages WHERE conversation_id = ?1 ORDER BY created_at ASC, rowid ASC")
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map(params![conv_id], |row| {
@@ -882,6 +885,9 @@ fn history_messages(state: tauri::State<'_, DbState>, payload: Option<Value>) ->
                 "tool_calls": serde_json::from_str::<Value>(&row.get::<_, String>(6)?).unwrap_or(json!([])),
                 "thinking_ms": row.get::<_, i64>(7)?,
                 "segments": serde_json::from_str::<Value>(&row.get::<_, String>(8)?).unwrap_or(json!([])),
+                "output_tokens": row.get::<_, i64>(9)?,
+                "tok_per_sec": row.get::<_, f64>(10)?,
+                "turn_ms": row.get::<_, i64>(11)?,
             }))
         })
         .map_err(|e| e.to_string())?;

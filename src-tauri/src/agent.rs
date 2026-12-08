@@ -156,7 +156,7 @@ fn symbol_variants(symbol: &str) -> Vec<String> {
     out
 }
 
-async fn tool_market_quote(symbol: &str) -> Value {
+pub(crate) async fn tool_market_quote(symbol: &str) -> Value {
     let variants = symbol_variants(symbol);
     for cand in &variants {
         if let Some(mut q) = crate::yahoo::get_quote(cand).await {

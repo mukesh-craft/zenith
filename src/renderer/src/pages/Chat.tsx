@@ -352,8 +352,8 @@ const MessageItem = React.memo(({ msg, isLastAssistant, onRegenerate }: { msg: a
             Regenerate
           </button>
         )}
-        {msg.model && (
-          <span className="ml-2 max-w-[240px] truncate text-[11px] text-ash font-mono" title={msg.provider ? msg.provider + ' \u00b7 ' + msg.model : msg.model}>{msg.model}</span>
+        {(msg.model || msg.tokPerSec) && (
+          <span className="ml-2 max-w-[300px] truncate text-[11px] text-ash font-mono" title={msg.provider ? msg.provider + ' \u00b7 ' + msg.model : msg.model}>{[msg.model, (msg.turnMs || msg.thinkingMs) ? fmtDuration(msg.turnMs || msg.thinkingMs) : null, msg.tokPerSec ? msg.tokPerSec.toFixed(1) + ' tok/s' : null].filter(Boolean).join(' \u00b7 ')}</span>
         )}
       </div>
     </div>

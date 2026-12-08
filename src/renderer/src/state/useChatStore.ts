@@ -12,6 +12,9 @@ export interface Message {
   reasoning?: string
   thinkingMs?: number
   segments?: any[]
+  turnMs?: number
+  outputTokens?: number
+  tokPerSec?: number
   model?: string
   provider?: string
   timestamp: Date
@@ -161,6 +164,9 @@ function mapBackendMessage(backend: any): Message {
     toolCalls: backend.tool_calls || backend.toolCalls,
     thinkingMs: backend.thinking_ms ?? backend.thinkingMs,
     segments: backend.segments,
+    turnMs: backend.turn_ms ?? backend.turnMs,
+    outputTokens: backend.output_tokens ?? backend.outputTokens,
+    tokPerSec: backend.tok_per_sec ?? backend.tokPerSec,
     timestamp: new Date(backend.created_at),
   }
 }
@@ -406,7 +412,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
     let pendingResult: any = null
     let appended = false
-    const appendAssistant = (finalContent: string, sources?: any, confidence?: any, extra?: { reasoning?: string; toolCalls?: any[]; thinkingMs?: number; segments?: any[]; model?: string; provider?: string }) => {
+    const appendAssistant = (finalContent: string, sources?: any, confidence?: any, extra?: { reasoning?: string; toolCalls?: any[]; thinkingMs?: number; segments?: any[]; turnMs?: number; outputTokens?: number; tokPerSec?: number; model?: string; provider?: string }) => {
       if (appended) return
       const st = get() as any
       if ((st.cancelledConvs || []).includes(targetConvId)) return
@@ -423,6 +429,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
         toolCalls: extra?.toolCalls ?? (entry?.toolCalls?.length ? entry.toolCalls : undefined),
         thinkingMs: extra?.thinkingMs ?? (sendStartedAt ? Date.now() - sendStartedAt : undefined),
         segments: extra?.segments ?? (entry?.segments ? entry.segments.map((sg: any) => sg.kind === 'reasoning' && sg._startedAt ? { kind: 'reasoning', text: sg.text, ms: Date.now() - sg._startedAt } : sg) : undefined),
+        turnMs: extra?.turnMs ?? (sendStartedAt ? Date.now() - sendStartedAt : undefined),
+        outputTokens: extra?.outputTokens,
+        tokPerSec: extra?.tokPerSec,
         model: extra?.model,
         provider: extra?.provider,
         timestamp: new Date(),
@@ -438,7 +447,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     pendingStreamEnds.set(targetConvId, () => {
       const entry = (get() as any).streamingByConv?.[targetConvId]
       const fallback = 'No response received from the AI provider. Please check your API key and try again.'
-      appendAssistant(entry?.content || fallback, pendingResult?.sources, pendingResult?.confidence, { reasoning: pendingResult?.reasoning, toolCalls: pendingResult?.toolCalls, segments: pendingResult?.segments, thinkingMs: pendingResult?.thinkingMs, model: pendingResult?.model, provider: pendingResult?.provider })
+      appendAssistant(entry?.content || fallback, pendingResult?.sources, pendingResult?.confidence, { reasoning: pendingResult?.reasoning, toolCalls: pendingResult?.toolCalls, segments: pendingResult?.segments, thinkingMs: pendingResult?.thinkingMs, turnMs: pendingResult?.turnMs, outputTokens: pendingResult?.outputTokens, tokPerSec: pendingResult?.tokPerSec, model: pendingResult?.model, provider: pendingResult?.provider })
     })
     try {
       const result = await Promise.race([
@@ -451,12 +460,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
         if (curNow?.id === targetConvId) {
           const patchedMessages = curNow.messages.map((m, i) =>
             i === curNow.messages.length - 1 && m.role === 'assistant'
-              ? { ...m, sources: (result as any).sources || m.sources, confidence: (result as any).confidence ?? m.confidence, reasoning: (result as any).reasoning || m.reasoning, toolCalls: (result as any).toolCalls?.length ? (result as any).toolCalls : m.toolCalls, segments: (result as any).segments?.length ? (result as any).segments : m.segments, thinkingMs: (result as any).thinkingMs ?? m.thinkingMs, model: (result as any).model || m.model, provider: (result as any).provider || m.provider }
+              ? { ...m, sources: (result as any).sources || m.sources, confidence: (result as any).confidence ?? m.confidence, reasoning: (result as any).reasoning || m.reasoning, toolCalls: (result as any).toolCalls?.length ? (result as any).toolCalls : m.toolCalls, segments: (result as any).segments?.length ? (result as any).segments : m.segments, thinkingMs: (result as any).thinkingMs ?? m.thinkingMs, turnMs: (result as any).turnMs ?? m.turnMs, outputTokens: (result as any).outputTokens ?? m.outputTokens, tokPerSec: (result as any).tokPerSec ?? m.tokPerSec, model: (result as any).model || m.model, provider: (result as any).provider || m.provider }
               : m
           )
           set({ currentConversation: { ...curNow, messages: patchedMessages } })
         }
-        appendAssistant((result as any).content, (result as any).sources, (result as any).confidence, { reasoning: (result as any).reasoning, toolCalls: (result as any).toolCalls, segments: (result as any).segments, thinkingMs: (result as any).thinkingMs, model: (result as any).model, provider: (result as any).provider })
+        appendAssistant((result as any).content, (result as any).sources, (result as any).confidence, { reasoning: (result as any).reasoning, toolCalls: (result as any).toolCalls, segments: (result as any).segments, thinkingMs: (result as any).thinkingMs, turnMs: (result as any).turnMs, outputTokens: (result as any).outputTokens, tokPerSec: (result as any).tokPerSec, model: (result as any).model, provider: (result as any).provider })
       }
     } catch (err) {
       console.error('Failed to send message:', err)
