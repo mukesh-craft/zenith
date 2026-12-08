@@ -22,6 +22,10 @@ Created by [mukesh-craft](https://github.com/mukesh-craft)
 
 </div>
 
+<div align="center">
+<img src="./docs/ads/demo.gif" alt="Zenith Finance live demo" width="860">
+</div>
+
 > **Disclaimer:** Zenith Finance is informational research tooling, not licensed
 > financial advice. It never executes trades. Verify figures against the cited
 > sources before acting on them.
@@ -505,6 +509,8 @@ xattr -dr com.apple.quarantine "/Applications/Zenith Finance.app"
 Issues and pull requests are welcome. Please run the checks above (typecheck,
 frontend tests, cargo tests) before submitting, and keep changes scoped — the Rust
 core owns privileged operations, the renderer owns presentation.
+
+If Zenith Finance helps your research, a star on the repo helps others discover it.
 
 ## License
 
