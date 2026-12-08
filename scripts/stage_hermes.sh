@@ -16,21 +16,31 @@ if [ ! -d "$SRC/.venv" ]; then echo "Hermes venv missing at $SRC/.venv"; exit 1;
 
 rm -rf "$DEST"
 mkdir -p "$DEST"
-rsync -a \
-  --exclude=.git --exclude=node_modules --exclude=apps --exclude=website \
-  --exclude=tests --exclude=__pycache__ --exclude=.venv --exclude=.hermes \
-  --exclude=contributors --exclude=plugin-catalog --exclude=optional-skills \
-  --exclude=ui-tui --exclude=assets --exclude='README*.md' --exclude='CONTRIBUTING*.md' \
-  --exclude='SECURITY*.md' --exclude='*.egg-info' \
-  --exclude=Dockerfile --exclude='docker-compose*' --exclude=/docker --exclude=flake.nix --exclude=flake.lock --exclude=/nix \
-  --exclude=justfile --exclude=lefthook.yml --exclude=eslint.config.shared.mjs --exclude=/evals --exclude=/tests-js \
-  --exclude=setup-hermes.sh --exclude=setup-hermes.ps1 --exclude=/setup.py --exclude=pnpm-lock.yaml --exclude=pnpm-workspace.yaml \
-  --exclude=/scripts --exclude=/web --exclude=/optional-mcps \
-  --exclude=AGENTS.md --exclude=cli-config.yaml.example --exclude=ruff.toml \
-  "$SRC"/ "$DEST"/
+PYCOPY="$PYDIR/bin/python3.14"
+[ -f "$PYDIR/python.exe" ] && PYCOPY="$PYDIR/python.exe"
+[ -f "$PYCOPY" ] || PYCOPY="$(command -v python3 || command -v python)"
+"$PYCOPY" - "$SRC" "$DEST" "$PYDIR" <<'PYEOF'
+import os, shutil, sys, fnmatch
+src, dest, pydir = sys.argv[1], sys.argv[2], sys.argv[3]
+ANY_SKIP = {".git","node_modules","apps","website","tests","__pycache__",".venv",".hermes","contributors","plugin-catalog","optional-skills","ui-tui","assets","Dockerfile","flake.nix","flake.lock","justfile","lefthook.yml","eslint.config.shared.mjs","setup-hermes.sh","setup-hermes.ps1","pnpm-lock.yaml","pnpm-workspace.yaml","AGENTS.md","cli-config.yaml.example","ruff.toml"}
+ANY_GLOBS = ["README*.md","CONTRIBUTING*.md","SECURITY*.md","*.egg-info","docker-compose*"]
+TOP_SKIP = {"scripts","web","optional-mcps","docker","nix","evals","tests-js","setup.py"}
+def ignore(dirpath, names):
+    rel = os.path.relpath(dirpath, src)
+    out = []
+    for n in names:
+        if n in ANY_SKIP or any(fnmatch.fnmatch(n, pat) for pat in ANY_GLOBS):
+            out.append(n)
+        elif rel == "." and n in TOP_SKIP:
+            out.append(n)
+    return out
+shutil.copytree(src, dest, ignore=ignore, symlinks=True, dirs_exist_ok=True)
+shutil.copytree(os.path.join(src, ".venv"), os.path.join(dest, ".venv"), symlinks=True, dirs_exist_ok=True)
+shutil.copytree(pydir, os.path.join(dest, "python"), symlinks=True, dirs_exist_ok=True)
+PYEOF
 rsync -a "$SRC/.venv/" "$DEST/.venv/"
 find "$DEST/.venv/lib" -name '__editable__*hermes*' -delete 2>/dev/null || true
-find "$DEST/.venv/lib" -name '*.pth' -path '*site-packages*' -exec grep -l "$SRC" {} \; -delete 2>/dev/null || true
+find "$DEST/.venv/lib" -name '*.pth' -path '*site-packages*' -exec grep -l "$SRC" {} \; -delete 2>/dev/null || true 2>/dev/null || true
 # ACP extra is optional upstream; install the pinned SDK into the staged venv.
 UV_BIN="${HERMES_UV:-}"
 if [ -z "$UV_BIN" ]; then UV_BIN="$(ls "$HOME"/.hermes/tools/uv-*/uv 2>/dev/null | head -n 1)"; fi
