@@ -92,8 +92,10 @@ jobs:
 
       - name: Stage Hermes runtime + MCP sidecar
         shell: bash
+        env:
+          HERMES_BUILD_TARGET: $${{ matrix.target }}
         run: |
-          bash -x scripts/stage_hermes.sh > stage.log 2>&1; ec=$?
+          ec=0; bash -x scripts/stage_hermes.sh > stage.log 2>&1 || ec=$?
           if [ $ec -ne 0 ]; then
             echo "::error::stage failed (exit $ec)"
             echo "::error::stage-lines: $(wc -l < stage.log)";
@@ -112,7 +114,7 @@ jobs:
             echo "=== npm.log tail ==="; tail -n 30 npm.log 2>/dev/null
           } > diag.txt
           B64=$(gzip -c diag.txt | base64 | tr -d '\n')
-          printf %s "$B64" | fold -w 3000 | while IFS= read -r chunk; do echo "::error::DIAG:$chunk"; done
+          printf %s "$B64" | fold -w 180 | while IFS= read -r chunk; do echo "::error::DIAG:$chunk"; done
 
       - uses: tauri-apps/tauri-action@v0
         env:

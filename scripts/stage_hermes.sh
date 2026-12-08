@@ -34,7 +34,7 @@ find "$DEST/.venv/lib" -name '__editable__*hermes*' -delete 2>/dev/null || true
 find "$DEST/.venv/lib" -name '*.pth' -path '*site-packages*' -exec grep -l "$SRC" {} \; -delete 2>/dev/null || true 2>/dev/null || true
 # ACP extra is optional upstream; install the pinned SDK into the staged venv.
 UV_BIN="${HERMES_UV:-}"
-if [ -z "$UV_BIN" ]; then UV_BIN="$(ls "$HOME"/.hermes/tools/uv-*/uv 2>/dev/null | head -n 1)"; fi
+if [ -z "$UV_BIN" ]; then UV_BIN="$(ls "$HOME"/.hermes/tools/uv-*/uv 2>/dev/null | head -n 1 || true)"; fi
 if [ -z "$UV_BIN" ]; then UV_BIN="$(command -v uv || true)"; fi
 echo "STAGE-MARKER: before-uv-pip"
 PYVENV="$DEST/.venv/bin/python3.14"
@@ -46,7 +46,6 @@ if [ -n "$UV_BIN" ]; then
 else
   echo "WARN: uv not found; staged hermes acp will fail (set HERMES_UV)"
 fi
-rsync -a "$PYDIR/" "$DEST/python/"
 # Slimming: bytecode caches, stdlib extras the agent runtime never
 # imports, non-English locales, and venv test suites.
 find "$DEST" -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
@@ -76,10 +75,17 @@ EXE_SUFFIX=""
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXE_SUFFIX=".exe" ;; esac
 touch "src-tauri/binaries/zenith-mcp-$TARGET_TRIPLE_PRE$EXE_SUFFIX"
 echo "STAGE-MARKER: before-cargo-build"
-cargo build --release --manifest-path src-tauri/Cargo.toml --bin zenith-mcp
+CARGO_TARGET="$(printenv HERMES_BUILD_TARGET || true)"
 TARGET_TRIPLE="$(rustc -vV | sed -n 's/host: //p')"
+if [ -n "$CARGO_TARGET" ]; then TARGET_TRIPLE="$CARGO_TARGET"; fi
 mkdir -p src-tauri/binaries
-cp "src-tauri/target/release/zenith-mcp$EXE_SUFFIX" "src-tauri/binaries/zenith-mcp-$TARGET_TRIPLE$EXE_SUFFIX"
+if [ -n "$CARGO_TARGET" ]; then
+  cargo build --release --target "$CARGO_TARGET" --manifest-path src-tauri/Cargo.toml --bin zenith-mcp
+  cp "src-tauri/target/$CARGO_TARGET/release/zenith-mcp$EXE_SUFFIX" "src-tauri/binaries/zenith-mcp-$TARGET_TRIPLE$EXE_SUFFIX"
+else
+  cargo build --release --manifest-path src-tauri/Cargo.toml --bin zenith-mcp
+  cp "src-tauri/target/release/zenith-mcp$EXE_SUFFIX" "src-tauri/binaries/zenith-mcp-$TARGET_TRIPLE$EXE_SUFFIX"
+fi
 chmod +x "src-tauri/binaries/zenith-mcp-$TARGET_TRIPLE$EXE_SUFFIX" || true
 
 echo "staged hermes runtime: $(du -sh "$DEST" | cut -f1) -> $DEST"
