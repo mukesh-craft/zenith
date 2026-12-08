@@ -37,9 +37,12 @@ jobs:
       - name: Checkout Hermes agent runtime sources
         shell: bash
         run: |
-          mkdir -p "$HOME/.hermes"
-          git clone https://github.com/NousResearch/hermes-agent "$HOME/.hermes/hermes-agent"
-          git -C "$HOME/.hermes/hermes-agent" checkout a6d60eda2aa6d0bf59189a79647ca8e35600a141
+          mkdir -p "$HOME/.hermes/hermes-agent"
+          cd "$HOME/.hermes/hermes-agent"
+          git init -q
+          git remote add origin https://github.com/NousResearch/hermes-agent.git
+          git fetch --depth 1 origin a6d60eda2aa6d0bf59189a79647ca8e35600a141
+          git checkout FETCH_HEAD
 
       - uses: actions/setup-node@v4
         with:
@@ -71,12 +74,34 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 
+      - name: Free disk space (Linux runners)
+        if: matrix.platform == 'ubuntu-22.04'
+        shell: bash
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h | head -n 6
+
       - name: Install frontend dependencies
         run: npm install
 
       - name: Stage Hermes runtime + MCP sidecar
         shell: bash
-        run: bash scripts/stage_hermes.sh
+        run: |
+          set -o pipefail
+          bash -x scripts/stage_hermes.sh 2>&1 | tee /tmp/stage.log
+
+      - name: Failure diagnostics
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f /tmp/stage.log ]; then
+            tail -n 18 /tmp/stage.log | while IFS= read -r line; do echo "::error::stage: $line"; done
+          fi
+          df -h | head -n 4 | while IFS= read -r line; do echo "::error::df: $line"; done || true
+          for f in "$HOME"/.npm/_logs/*; do
+            [ -f "$f" ] || continue
+            echo "::error::npm-log-tail: $(tail -n 6 "$f" | tr '\n' ' ')"
+          done
 
       - uses: tauri-apps/tauri-action@v0
         env:
