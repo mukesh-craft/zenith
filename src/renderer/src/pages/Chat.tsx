@@ -108,7 +108,7 @@ const TOOL_ICONS: Record<string, string> = {
   get_conversation_history: 'history',
   get_portfolio: 'wallet',
   manage_holding: 'wallet',
-  manage_agent: 'smart_toy',
+  manage_agent: 'auto_awesome',
   run_benchmark: 'leaderboard',
   run_backtest: 'science',
   analyze_backtest: 'analytics',

@@ -19,7 +19,6 @@ h2{margin:30px 0 8px;font-size:13px;font-weight:500;color:#a9a9a4;}
 .row .ttl{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .row .dom{color:#8e8e93;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .empty{color:#636366;font-size:12.5px;padding:6px;}
-.hint{margin-top:34px;color:#555558;font-size:11px;}
 </style>
 </head>
 <body>
@@ -31,7 +30,6 @@ h2{margin:30px 0 8px;font-size:13px;font-weight:500;color:#a9a9a4;}
 <a class="row" href="https://www.nseindia.com"><img alt="" src="https://www.google.com/s2/favicons?domain=nseindia.com&amp;sz=32" onerror="this.style.display='none'" /><span class="ttl">NSE India</span><span class="dom"> &middot; nseindia.com</span></a>
 <a class="row" href="https://www.reuters.com"><img alt="" src="https://www.google.com/s2/favicons?domain=reuters.com&amp;sz=32" onerror="this.style.display='none'" /><span class="ttl">Reuters</span><span class="dom"> &middot; reuters.com</span></a>
 </div>
-<p class="hint">The Zenith agent browses right here in this panel - no separate window.</p>
 </div>
 <script>
 window.__zenithSetRecent = function (items) {
@@ -51,6 +49,10 @@ window.__zenithSetRecent = function (items) {
     });
   } catch (e) {}
 };
+try {
+  var saved = JSON.parse(localStorage.getItem('zenithPanelHistory') || '[]');
+  if (saved && saved.length) window.__zenithSetRecent(saved);
+} catch (e) {}
 </script>
 </body>
 </html>

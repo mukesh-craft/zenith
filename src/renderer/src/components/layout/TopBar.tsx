@@ -1,22 +1,6 @@
 import { useChatStore } from '@/state/useChatStore'
 import { useState, useRef, useEffect } from 'react'
 
-const PAGE_TITLES: Record<string, string> = {
-  chat: 'Dashboard',
-  market: 'Market',
-  'stock-detail': 'Stock',
-  portfolio: 'Portfolio',
-  backtester: 'Backtester',
-  benchmark: 'Benchmark',
-  agents: 'Agent Creator',
-  news: 'News',
-  options: 'Options Lab',
-  alerts: 'Alerts',
-  history: 'History',
-  settings: 'Settings',
-  support: 'Support',
-}
-
 // Effort picker lives in the chat composer (slider pill), not the TopBar.
 
 // Unified toolbar (HIG): sidebar toggle, view title, search field, actions,
@@ -25,7 +9,6 @@ export default function TopBar() {
   const currentUser = useChatStore((s) => s.currentUser)
   const logoutAction = useChatStore((s) => s.logoutAction)
   const setCurrentPage = useChatStore((s) => s.setCurrentPage)
-  const currentPage = useChatStore((s) => s.currentPage)
   const sidebarOpen = useChatStore((s) => s.sidebarOpen)
   const setSidebarOpen = useChatStore((s) => s.setSidebarOpen)
   const [showMenu, setShowMenu] = useState(false)
@@ -79,14 +62,10 @@ export default function TopBar() {
         <span className="material-symbols-outlined text-[18px]" aria-hidden="true">view_sidebar</span>
       </button>
 
-      <h1 className="min-w-0 text-[13px] font-semibold text-ivory tracking-[-0.01em] truncate">
-        {PAGE_TITLES[currentPage] ?? 'Zenith Finance'}
-      </h1>
-
       <div className="flex-1" />
 
       {localOnly && (
-        <span className="resp-hide-xs hidden md:inline-flex items-center gap-1 text-[11px] text-brass border border-brass/40 bg-brass/10 rounded-full px-2 py-[3px] font-body shrink-0" title="Local-Only mode: only Ollama/LM Studio on this Mac; cloud providers and Yahoo disabled">
+        <span className="resp-hide-xs hidden md:inline-flex items-center gap-1 text-[11px] text-accent border border-accent/40 bg-accent/10 rounded-full px-2 py-[3px] font-body shrink-0" title="Local-Only mode: only Ollama/LM Studio on this Mac; cloud providers and Yahoo disabled">
           <span className="material-symbols-outlined" style={{ fontSize: 12 }} aria-hidden="true">lock</span>
           Local only
         </span>
@@ -97,9 +76,9 @@ export default function TopBar() {
         aria-pressed={browserOpen}
         aria-label="Zenith Browser"
         title="Zenith Browser (⌘⇧B)"
-        className={'resp-hide-xs flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-md transition-colors hover:bg-white/[0.08] hover:text-ivory ' + (browserOpen ? 'text-brass' : 'text-fog')}
+        className={'resp-hide-xs flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[8px] transition-colors ' + (browserOpen ? 'bg-accent/15 text-accent' : 'text-fog hover:bg-white/[0.08] hover:text-ivory')}
       >
-        <span className="material-symbols-outlined text-[16px]" aria-hidden="true">public</span>
+        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">explore</span>
       </button>
 
       <div className="relative shrink-0" ref={menuRef}>

@@ -81,7 +81,7 @@ function App() {
   useEffect(() => {
     if (!showPanelMenu) return
     const onDown = (e: PointerEvent) => {
-      if (panelMenuRef.current && !panelMenuRef.current.contains(e.target as Node)) setShowPanelMenu(false)
+      if (panelMenuRef.current && !panelMenuRef.current.contains(e.target as Node)) { setShowPanelMenu(false); syncPanelRect(true, false) }
     }
     document.addEventListener('pointerdown', onDown)
     return () => document.removeEventListener('pointerdown', onDown)
@@ -97,6 +97,17 @@ function App() {
     const rect = { x: r.x, y: r.y, width: r.width, height: r.height }
     if (open) window.api?.browserPanelOpen?.({ url: panelUrl, navigate, ...rect }).catch(() => {})
     else window.api?.browserPanelSetRect?.(rect).catch(() => {})
+  }
+  // The native panel webview paints above renderer DOM inside its rect,
+  // so any dropdown over the page area is clipped behind it. Hide the
+  // webview while the three-dot menu is open; re-show (no navigate) on close.
+  const setPanelMenuOpen = (open: boolean) => {
+    setShowPanelMenu(open)
+    if (open) {
+      ;(window as any).api?.browserPanelHide?.()?.catch?.(() => {})
+    } else {
+      syncPanelRect(true, false)
+    }
   }
 
   useEffect(() => {
@@ -321,7 +332,7 @@ function App() {
     const script = 'try{window.__zenithSetRecent&&window.__zenithSetRecent([])}catch(e){}'
     ;(window as any).api?.browserPanelEval?.(script)?.catch?.(() => {})
     window.setTimeout(() => { (window as any).api?.browserPanelEval?.(script)?.catch?.(() => {}) }, 500)
-    setShowPanelMenu(false)
+    setPanelMenuOpen(false)
   }
   const tabTitle = (url: string) => {
     if (!url || url.includes('browser-start.html')) return 'New tab'
@@ -508,12 +519,12 @@ function App() {
                 <input value={panelUrl} onChange={(e) => setPanelUrl(e.target.value)} onFocus={() => { addressFocusedRef.current = true }} onBlur={() => { addressFocusedRef.current = false }} onKeyDown={(e) => { if (e.key === 'Enter') navigatePanel() }} placeholder="Search or enter address" className="naked-input flex-1 min-w-0 bg-transparent text-[13px] text-ivory font-body" />
               </div>
               <div className="relative shrink-0" ref={panelMenuRef}>
-                <button onClick={() => setShowPanelMenu((v) => !v)} aria-label="Browser options" title="Browser options" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-ash hover:bg-white/[0.08] hover:text-ivory shrink-0">
+                <button onClick={() => setPanelMenuOpen(!showPanelMenu)} aria-label="Browser options" title="Browser options" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-ash hover:bg-white/[0.08] hover:text-ivory shrink-0">
                   <span className="material-symbols-outlined text-[16px]" aria-hidden="true">more_vert</span>
                 </button>
                 {showPanelMenu && (
                   <div className="mac-menu-popover absolute right-0 top-full z-50 mt-1.5 w-[216px] p-1" role="menu" aria-label="Browser options">
-                    <button onClick={() => { setShowPanelMenu(false); newPanelTab() }} className="mac-menu-item" role="menuitem">
+                    <button onClick={() => { setPanelMenuOpen(false); newPanelTab() }} className="mac-menu-item" role="menuitem">
                       <span className="material-symbols-outlined text-[16px] shrink-0" aria-hidden="true">add</span>
                       <span className="flex-1 text-left">New tab</span>
                     </button>

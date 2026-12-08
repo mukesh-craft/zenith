@@ -2,11 +2,11 @@ import { useChatStore } from '@/state/useChatStore'
 
 const navItems = [
   { id: 'chat', label: 'Dashboard', icon: 'dashboard' },
-  { id: 'market', label: 'Market', icon: 'candlestick_chart' },
+  { id: 'market', label: 'Market', icon: 'show_chart' },
   { id: 'portfolio', label: 'Portfolio', icon: 'account_balance_wallet' },
   { id: 'backtester', label: 'Test', icon: 'analytics' },
   { id: 'benchmark', label: 'Bench', icon: 'speed' },
-  { id: 'agents', label: 'Agents', icon: 'smart_toy' },
+  { id: 'agents', label: 'Agents', icon: 'auto_awesome' },
   { id: 'news', label: 'News', icon: 'public' },
   { id: 'options', label: 'Options', icon: 'call_split' },
   { id: 'alerts', label: 'Alerts', icon: 'notifications_active' },

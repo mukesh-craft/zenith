@@ -347,7 +347,7 @@ export default function Settings() {
           {selectedModel && (
             <div className="p-3 bg-ink rounded-[6px] border border-hairline flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <span className="material-symbols-outlined text-accent text-[18px]">smart_toy</span>
+                <span className="material-symbols-outlined text-accent text-[18px]">auto_awesome</span>
                 <span className="text-[12px] text-ash font-body">Active:</span>
                 <span className="text-[13px] text-ivory font-mono font-medium">{selectedModel}</span>
               </div>

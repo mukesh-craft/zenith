@@ -4,14 +4,14 @@ import { useChatStore } from '@/state/useChatStore'
 // minimal top actions (Home / Search sessions / New session), then the
 // user's own sessions, then grouped app pages. Quiet selection highlight.
 const marketItems = [
-  { id: 'market', label: 'Market', icon: 'candlestick_chart' },
+  { id: 'market', label: 'Market', icon: 'show_chart' },
   { id: 'portfolio', label: 'Portfolio', icon: 'account_balance_wallet' },
   { id: 'news', label: 'News', icon: 'public' },
 ]
 const toolItems = [
   { id: 'backtester', label: 'Backtester', icon: 'analytics' },
   { id: 'benchmark', label: 'Benchmark', icon: 'speed' },
-  { id: 'agents', label: 'Agent Creator', icon: 'smart_toy' },
+  { id: 'agents', label: 'Agent Creator', icon: 'auto_awesome' },
   { id: 'options', label: 'Options Lab', icon: 'call_split' },
   { id: 'alerts', label: 'Alerts', icon: 'notifications_active' },
 ]

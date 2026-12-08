@@ -1582,3 +1582,32 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   empty state ("No recent pages..."); the start page setter now
   handles an empty list instead of keeping stale rows.
 - typecheck clean, frontend 7/7.
+
+
+## Start-page hint removed, Recent survives refresh, menu un-clipped, subtle focus, no toolbar titles (2026-12-08)
+
+- browser-start.html: hint tagline ("The Zenith agent browses right
+  here in this panel...") deleted with its CSS, and the page now
+  hydrates Recent from localStorage (zenithPanelHistory, same
+  origin) on every load - refreshing the start page no longer
+  resets Recent to the static defaults. Renderer injection on tab
+  switch/new-tab remains as the second layer.
+- Three-dot menu clipping fixed: the native panel webview paints
+  above renderer DOM inside its rect, so the dropdown was cut off
+  behind it. Opening the menu now hides the webview
+  (browserPanelHide, visibility only) and closing re-shows it via
+  the existing no-navigate rect sync - no page reload, no flicker
+  of page state.
+- Toolbar page titles removed (PAGE_TITLES + h1): the view name no
+  longer duplicates the page heading and sidebar selection.
+  TopBar browser button upgraded to a compass (explore) icon at
+  18px with a mint pill active state; Local-Only badge de-brassed.
+- Focus highlighting toned down globally to the subtle premium
+  style: base input focus loses its outer 3px glow ring (thin mint
+  border + inset shadow only, like the Agent Creator search box),
+  and *:focus-visible drops from a 4px/25% ring to 2px/16% - the
+  stacked double-glow seen on Name-style fields is gone everywhere.
+- Sidebar icons refreshed: Agent Creator smart_toy -> auto_awesome
+  (sidebar, mobile nav, settings active-model row, chat tool icon),
+  Market candlestick_chart -> show_chart.
+- typecheck clean, frontend 7/7.
