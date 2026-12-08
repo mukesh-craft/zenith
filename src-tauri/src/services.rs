@@ -563,7 +563,7 @@ pub(crate) fn agent_set_active_agent(state: State<'_, crate::DbState>, payload: 
 pub(crate) fn agent_history(state: State<'_, crate::DbState>, payload: Option<Value>) -> Result<Value, String> {
     let limit = payload.as_ref().and_then(|p| p.get("limit")).and_then(|v| v.as_i64()).unwrap_or(50);
     let conn = lock_conn(&state)?;
-    let mut stmt = conn.prepare("SELECT id, command, response, model, provider, tool_calls, created_at FROM agent_commands ORDER BY created_at DESC LIMIT ?1").map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare("SELECT id, command, response, model, provider, tool_calls, created_at, COALESCE(segments,'[]') FROM agent_commands ORDER BY created_at DESC LIMIT ?1").map_err(|e| e.to_string())?;
     let rows = stmt.query_map(params![limit], |row| Ok(json!({
         "id": row.get::<_, String>(0)?,
         "command": row.get::<_, String>(1)?,
@@ -572,6 +572,7 @@ pub(crate) fn agent_history(state: State<'_, crate::DbState>, payload: Option<Va
         "provider": row.get::<_, String>(4)?,
         "tool_calls": row.get::<_, i64>(5)?,
         "created_at": row.get::<_, String>(6)?,
+        "segments": serde_json::from_str::<Value>(&row.get::<_, String>(7)?).unwrap_or(json!([])),
     }))).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     for r in rows { out.push(r.map_err(|e| e.to_string())?); }
@@ -644,11 +645,12 @@ pub(crate) async fn agent_run(app: AppHandle, state: State<'_, crate::DbState>, 
     let effort = { let conn = lock_conn(&state)?; llm::effort_from_setting(&conn) };
     let mut rig_activities: Vec<Value> = Vec::new();
     let mut rig_reasoning = String::new();
+    let mut rig_segments: Vec<Value> = Vec::new();
     let mut rig_thinking_ms: i64 = 0;
     let conv_tag = ps(&payload, "conversationId");
     let rig_result = crate::acp::run_acp_chat(app.clone(), &state, &pid, &mdl, &base, &key, &system_prompt, &[], &command_text, (!conv_tag.trim().is_empty()).then_some(conv_tag.clone()), effort, allowed_tools.clone()).await;
     let result = match rig_result {
-        Ok((content, _sources, used_model, reasoning, activities, thinking_ms)) if !content.trim().is_empty() => { rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; Ok((content, pid.clone(), used_model)) }
+        Ok((content, _sources, used_model, reasoning, activities, thinking_ms, segments)) if !content.trim().is_empty() => { rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; rig_segments = segments; Ok((content, pid.clone(), used_model)) }
         Err(e) if mdl.is_empty() && cands.is_empty() => Err("No model selected, and no models are loaded for this provider yet. Add your API key in Settings and pick a model.".to_string()),
         _ => llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, vec![json!({"role": "system", "content": system_prompt}), json!({"role": "user", "content": command_text.clone()})], 0.4, crate::llm::CHAT_MAX_TOKENS).await,
     };
@@ -657,8 +659,8 @@ pub(crate) async fn agent_run(app: AppHandle, state: State<'_, crate::DbState>, 
             let content = strip_tool_call_markup(&content);
             let conn = lock_conn(&state)?;
             let _ = conn.execute(
-                "INSERT INTO agent_commands (id, command, response, model, provider, tool_calls) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![uid(), command_text, content, model, provider_id, rig_activities.len() as i64],
+                "INSERT INTO agent_commands (id, command, response, model, provider, tool_calls, segments) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![uid(), command_text, content, model, provider_id, rig_activities.len() as i64, json!(rig_segments).to_string()],
             );
             {
                 let tool_names: Vec<String> = rig_activities.iter().filter_map(|a| a.get("name").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
@@ -667,7 +669,7 @@ pub(crate) async fn agent_run(app: AppHandle, state: State<'_, crate::DbState>, 
                 let _ = crate::memory::record_episode_window(&conn, uid.as_deref(), &command_text, &tool_names, "success", "", &content, &window);
             }
             let _ = system_prompt;
-            Ok(json!({"content": content, "toolCalls": rig_activities, "reasoning": rig_reasoning, "thinkingMs": rig_thinking_ms, "model": model.clone(), "provider": provider_id.clone()}))
+            Ok(json!({"content": content, "toolCalls": rig_activities, "reasoning": rig_reasoning, "thinkingMs": rig_thinking_ms, "segments": rig_segments, "model": model.clone(), "provider": provider_id.clone()}))
         }
         Err(e) => {
             // Record every run, including failures, so memory learns from errors too.
@@ -1243,12 +1245,12 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
         if !extra.is_empty() { p.push_str(&format!("\n\n{}", extra)); }
         p
     };
-    let (mut rig_reasoning, mut rig_activities, mut rig_thinking_ms): (String, Vec<Value>, i64) = (String::new(), Vec::new(), 0);
+    let (mut rig_reasoning, mut rig_activities, mut rig_thinking_ms, mut rig_segments): (String, Vec<Value>, i64, Vec<Value>) = (String::new(), Vec::new(), 0, Vec::new());
     let mut rig_streamed = false;
     let hist_msgs: Vec<Value> = convo[..convo.len().saturating_sub(1)].to_vec();
     let agent_result = crate::acp::run_acp_chat(app.clone(), &state, &pid, &mdl, &base, &key, &preamble, &hist_msgs, &prompt_text, Some(conversation_id.clone()), effort, None).await;
     let agent_result: Result<(String, String, String), String> = match agent_result {
-        Ok((content, sources, used_model, reasoning, activities, thinking_ms)) if !content.trim().is_empty() => { tool_sources = sources; rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; rig_streamed = true; Ok((content, pid.clone(), used_model)) }
+        Ok((content, sources, used_model, reasoning, activities, thinking_ms, segments)) if !content.trim().is_empty() => { tool_sources = sources; rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; rig_segments = segments; rig_streamed = true; Ok((content, pid.clone(), used_model)) }
         Ok(_) => Err("empty agent response".to_string()),
         Err(e) => Err(e),
     };
@@ -1300,8 +1302,8 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
     {
         let conn = lock_conn(&state)?;
         conn.execute(
-            "INSERT INTO messages (id, conversation_id, role, content, reasoning, tool_calls, thinking_ms) VALUES (?1, ?2, 'assistant', ?3, ?4, ?5, ?6)",
-            params![message_id, conversation_id, full_response, rig_reasoning, json!(rig_activities).to_string(), rig_thinking_ms],
+            "INSERT INTO messages (id, conversation_id, role, content, reasoning, tool_calls, thinking_ms, segments) VALUES (?1, ?2, 'assistant', ?3, ?4, ?5, ?6, ?7)",
+            params![message_id, conversation_id, full_response, rig_reasoning, json!(rig_activities).to_string(), rig_thinking_ms, json!(rig_segments).to_string()],
         ).map_err(|e| e.to_string())?;
         let _ = conn.execute("UPDATE conversations SET updated_at = datetime('now') WHERE id = ?1", params![conversation_id]);
     }
@@ -1358,6 +1360,7 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
         "toolCalls": rig_activities,
         "reasoning": rig_reasoning,
         "thinkingMs": rig_thinking_ms,
+        "segments": rig_segments,
         "confidence": 0.5,
         "model": used_model,
         "provider": pid,

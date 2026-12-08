@@ -11,6 +11,7 @@ export interface Message {
   confidence?: number
   reasoning?: string
   thinkingMs?: number
+  segments?: any[]
   model?: string
   provider?: string
   timestamp: Date
@@ -75,7 +76,7 @@ interface ChatState {
   isAuthenticated: boolean
   currentConversation: Conversation | null
   conversations: Conversation[]
-  streamingByConv: Record<string, { content: string; reasoning: string; toolCalls: ToolCallInfo[] }>
+  streamingByConv: Record<string, { content: string; reasoning: string; toolCalls: ToolCallInfo[]; segments: any[] }>
   cancelledConvs: string[]
   mode: 'managed' | 'byok'
   selectedProviderId: string
@@ -159,6 +160,7 @@ function mapBackendMessage(backend: any): Message {
     reasoning: backend.reasoning || undefined,
     toolCalls: backend.tool_calls || backend.toolCalls,
     thinkingMs: backend.thinking_ms ?? backend.thinkingMs,
+    segments: backend.segments,
     timestamp: new Date(backend.created_at),
   }
 }
@@ -187,24 +189,32 @@ function ensureStreamListeners(get: any, set: any) {
   api.onStreamChunk((p: any) => {
     const id = route(convOf(p)); const chunk = textOf(p)
     if (!id || !chunk || isCancelled(id)) return
-    set((s: any) => { const cur = s.streamingByConv?.[id] || { content: '', reasoning: '', toolCalls: [] }; return { streamingByConv: { ...s.streamingByConv, [id]: { ...cur, content: cur.content + chunk } } } })
+    set((s: any) => { const cur = s.streamingByConv?.[id] || { content: '', reasoning: '', toolCalls: [], segments: [] }; return { streamingByConv: { ...s.streamingByConv, [id]: { ...cur, content: cur.content + chunk } } } })
   })
   if (api.onReasoning) api.onReasoning((p: any) => {
     const id = route(convOf(p)); const chunk = textOf(p)
     if (!id || !chunk || isCancelled(id)) return
-    set((s: any) => { const cur = s.streamingByConv?.[id] || { content: '', reasoning: '', toolCalls: [] }; return { streamingByConv: { ...s.streamingByConv, [id]: { ...cur, reasoning: cur.reasoning + chunk } } } })
+    set((s: any) => { const cur = s.streamingByConv?.[id] || { content: '', reasoning: '', toolCalls: [], segments: [] }; const segs = [...(cur.segments || [])]; const lastSeg: any = segs[segs.length - 1]; if (lastSeg && lastSeg.kind === 'reasoning') { segs[segs.length - 1] = { ...lastSeg, text: lastSeg.text + chunk } } else { segs.push({ kind: 'reasoning', text: chunk, ms: 0, _startedAt: Date.now() }) } return { streamingByConv: { ...s.streamingByConv, [id]: { ...cur, reasoning: cur.reasoning + chunk, segments: segs } } } })
   })
   if (api.onToolActivity) api.onToolActivity((a: any) => {
     const id = route(convOf(a))
     if (!id || !a || isCancelled(id)) return
     set((s: any) => {
-      const cur = s.streamingByConv?.[id] || { content: '', reasoning: '', toolCalls: [] }
+      const cur = s.streamingByConv?.[id] || { content: '', reasoning: '', toolCalls: [], segments: [] }
       const list = [...cur.toolCalls]
       const idx = list.findIndex((x: any) => x.id && a.callId && x.id === a.callId)
-      const incoming: any = { id: a.callId, name: a.name, arguments: a.arguments, status: a.status, durationMs: a.durationMs }
-      if (idx >= 0) { const prev: any = list[idx]; list[idx] = { ...prev, ...incoming, arguments: incoming.arguments && Object.keys(incoming.arguments).length ? incoming.arguments : prev.arguments } }
+      const incoming: any = { id: a.callId, name: a.name, arguments: a.arguments, status: a.status, durationMs: a.durationMs, resultPreview: a.resultPreview }
+      if (idx >= 0) { const prev: any = list[idx]; list[idx] = { ...prev, ...incoming, arguments: incoming.arguments && Object.keys(incoming.arguments).length ? incoming.arguments : prev.arguments, resultPreview: incoming.resultPreview || prev.resultPreview } }
       else list.push(incoming)
-      return { streamingByConv: { ...s.streamingByConv, [id]: { ...cur, toolCalls: list } } }
+      const segs = [...(cur.segments || [])]
+      const sidx = segs.findIndex((x: any) => x.kind === 'tool' && x.id && a.callId && x.id === a.callId)
+      if (sidx >= 0) { const prevSeg: any = segs[sidx]; segs[sidx] = { ...prevSeg, status: a.status, durationMs: a.durationMs, resultPreview: a.resultPreview || prevSeg.resultPreview } }
+      else {
+        const li = segs.length - 1; const ls: any = segs[li]
+        if (ls && ls.kind === 'reasoning' && ls._startedAt) { segs[li] = { kind: 'reasoning', text: ls.text, ms: Date.now() - ls._startedAt } }
+        segs.push({ kind: 'tool', id: a.callId, name: a.name, arguments: a.arguments, status: a.status, durationMs: a.durationMs, resultPreview: a.resultPreview || '' })
+      }
+      return { streamingByConv: { ...s.streamingByConv, [id]: { ...cur, toolCalls: list, segments: segs } } }
     })
   })
   if (api.onStreamEnd) api.onStreamEnd((p: any) => {
@@ -321,8 +331,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   updateCustomProvider: (id, updates) =>
     set((state) => ({ customProviders: state.customProviders.map((p) => p.id === id ? { ...p, ...updates } : p) })),
 
-  startStreaming: (convId: string) => set((s: any) => ({ streamingByConv: { ...s.streamingByConv, [convId]: { content: '', reasoning: '', toolCalls: [] } }, cancelledConvs: (s.cancelledConvs || []).filter((c: string) => c !== convId) })),
-  appendStreamingContent: (convId: string, content: string) => set((s: any) => { const cur = s.streamingByConv?.[convId] || { content: '', reasoning: '', toolCalls: [] }; return { streamingByConv: { ...s.streamingByConv, [convId]: { ...cur, content: cur.content + content } } } }),
+  startStreaming: (convId: string) => set((s: any) => ({ streamingByConv: { ...s.streamingByConv, [convId]: { content: '', reasoning: '', toolCalls: [], segments: [] } }, cancelledConvs: (s.cancelledConvs || []).filter((c: string) => c !== convId) })),
+  appendStreamingContent: (convId: string, content: string) => set((s: any) => { const cur = s.streamingByConv?.[convId] || { content: '', reasoning: '', toolCalls: [], segments: [] }; return { streamingByConv: { ...s.streamingByConv, [convId]: { ...cur, content: cur.content + content } } } }),
   endStreaming: (convId: string) => set((s: any) => { if (!s.streamingByConv?.[convId]) return s; const next = { ...s.streamingByConv }; delete next[convId]; return { streamingByConv: next } }),
 
   cancelStreaming: () => {
@@ -396,7 +406,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
     let pendingResult: any = null
     let appended = false
-    const appendAssistant = (finalContent: string, sources?: any, confidence?: any, extra?: { reasoning?: string; toolCalls?: any[]; thinkingMs?: number; model?: string; provider?: string }) => {
+    const appendAssistant = (finalContent: string, sources?: any, confidence?: any, extra?: { reasoning?: string; toolCalls?: any[]; thinkingMs?: number; segments?: any[]; model?: string; provider?: string }) => {
       if (appended) return
       const st = get() as any
       if ((st.cancelledConvs || []).includes(targetConvId)) return
@@ -412,6 +422,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         reasoning: extra?.reasoning ?? entry?.reasoning ?? undefined,
         toolCalls: extra?.toolCalls ?? (entry?.toolCalls?.length ? entry.toolCalls : undefined),
         thinkingMs: extra?.thinkingMs ?? (sendStartedAt ? Date.now() - sendStartedAt : undefined),
+        segments: extra?.segments ?? (entry?.segments ? entry.segments.map((sg: any) => sg.kind === 'reasoning' && sg._startedAt ? { kind: 'reasoning', text: sg.text, ms: Date.now() - sg._startedAt } : sg) : undefined),
         model: extra?.model,
         provider: extra?.provider,
         timestamp: new Date(),
@@ -427,7 +438,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     pendingStreamEnds.set(targetConvId, () => {
       const entry = (get() as any).streamingByConv?.[targetConvId]
       const fallback = 'No response received from the AI provider. Please check your API key and try again.'
-      appendAssistant(entry?.content || fallback, pendingResult?.sources, pendingResult?.confidence, { reasoning: pendingResult?.reasoning, toolCalls: pendingResult?.toolCalls, thinkingMs: pendingResult?.thinkingMs, model: pendingResult?.model, provider: pendingResult?.provider })
+      appendAssistant(entry?.content || fallback, pendingResult?.sources, pendingResult?.confidence, { reasoning: pendingResult?.reasoning, toolCalls: pendingResult?.toolCalls, segments: pendingResult?.segments, thinkingMs: pendingResult?.thinkingMs, model: pendingResult?.model, provider: pendingResult?.provider })
     })
     try {
       const result = await Promise.race([
@@ -440,12 +451,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
         if (curNow?.id === targetConvId) {
           const patchedMessages = curNow.messages.map((m, i) =>
             i === curNow.messages.length - 1 && m.role === 'assistant'
-              ? { ...m, sources: (result as any).sources || m.sources, confidence: (result as any).confidence ?? m.confidence, reasoning: (result as any).reasoning || m.reasoning, toolCalls: (result as any).toolCalls?.length ? (result as any).toolCalls : m.toolCalls, thinkingMs: (result as any).thinkingMs ?? m.thinkingMs, model: (result as any).model || m.model, provider: (result as any).provider || m.provider }
+              ? { ...m, sources: (result as any).sources || m.sources, confidence: (result as any).confidence ?? m.confidence, reasoning: (result as any).reasoning || m.reasoning, toolCalls: (result as any).toolCalls?.length ? (result as any).toolCalls : m.toolCalls, segments: (result as any).segments?.length ? (result as any).segments : m.segments, thinkingMs: (result as any).thinkingMs ?? m.thinkingMs, model: (result as any).model || m.model, provider: (result as any).provider || m.provider }
               : m
           )
           set({ currentConversation: { ...curNow, messages: patchedMessages } })
         }
-        appendAssistant((result as any).content, (result as any).sources, (result as any).confidence, { reasoning: (result as any).reasoning, toolCalls: (result as any).toolCalls, thinkingMs: (result as any).thinkingMs, model: (result as any).model, provider: (result as any).provider })
+        appendAssistant((result as any).content, (result as any).sources, (result as any).confidence, { reasoning: (result as any).reasoning, toolCalls: (result as any).toolCalls, segments: (result as any).segments, thinkingMs: (result as any).thinkingMs, model: (result as any).model, provider: (result as any).provider })
       }
     } catch (err) {
       console.error('Failed to send message:', err)

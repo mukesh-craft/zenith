@@ -1323,3 +1323,16 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   Idle RSS at launch: main process ~111MB (+ WebKit helpers).
 - Stage script self-heals the sidecar placeholder so tauri-build
   validation passes on clean trees.
+
+## Interleaved turn timeline (segments) (2026-12-08)
+
+- Chat turns now render as an ordered timeline: per-step Thought
+  segments (own duration + Copy button in the header) interleaved
+  with tool rows, each tool showing its output preview below the
+  call (expandable, up to 2000 chars persisted).
+- Backend records segments in both transports (local host events
+  and ACP notifications), persists them on messages.segments and
+  agent_commands.segments, and returns them in chat payloads;
+  legacy messages without segments keep the previous rendering.
+- Tool outputs in the host script raised 500 -> 4000 chars so
+  previews carry real output, not just prefixes.

@@ -637,6 +637,7 @@ fn init_db(conn: &Connection) -> Result<(), String> {
             ("reasoning", "TEXT NOT NULL DEFAULT ''"),
             ("tool_calls", "TEXT NOT NULL DEFAULT '[]'"),
             ("thinking_ms", "INTEGER NOT NULL DEFAULT 0"),
+            ("segments", "TEXT NOT NULL DEFAULT '[]'"),
         ] {
             if !cols.iter().any(|c| c == name) {
                 let _ = conn.execute(&format!("ALTER TABLE messages ADD COLUMN {} {}", name, ddl), []);
@@ -695,6 +696,13 @@ fn init_db(conn: &Connection) -> Result<(), String> {
             stmt.query_row([], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(false)
         })();
         if !has_col { let _ = conn.execute("ALTER TABLE conversations ADD COLUMN hermes_session_id TEXT", []); }
+    }
+    {
+        let has_col = (|| -> bool {
+            let mut stmt = match conn.prepare("SELECT COUNT(*) FROM pragma_table_info('agent_commands') WHERE name = 'segments'") { Ok(s) => s, Err(_) => return false };
+            stmt.query_row([], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(false)
+        })();
+        if !has_col { let _ = conn.execute("ALTER TABLE agent_commands ADD COLUMN segments TEXT NOT NULL DEFAULT '[]'", []); }
     }
 
     Ok(())
@@ -860,7 +868,7 @@ fn history_messages(state: tauri::State<'_, DbState>, payload: Option<Value>) ->
     let conv_id = payload_str(&payload, "conversationId").unwrap_or_default();
     let conn = state.0.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
-        .prepare("SELECT id, conversation_id, role, content, created_at, COALESCE(reasoning,''), COALESCE(tool_calls,'[]'), COALESCE(thinking_ms,0) FROM messages WHERE conversation_id = ?1 ORDER BY created_at ASC, rowid ASC")
+        .prepare("SELECT id, conversation_id, role, content, created_at, COALESCE(reasoning,''), COALESCE(tool_calls,'[]'), COALESCE(thinking_ms,0), COALESCE(segments,'[]') FROM messages WHERE conversation_id = ?1 ORDER BY created_at ASC, rowid ASC")
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map(params![conv_id], |row| {
@@ -873,6 +881,7 @@ fn history_messages(state: tauri::State<'_, DbState>, payload: Option<Value>) ->
                 "reasoning": row.get::<_, String>(5)?,
                 "tool_calls": serde_json::from_str::<Value>(&row.get::<_, String>(6)?).unwrap_or(json!([])),
                 "thinking_ms": row.get::<_, i64>(7)?,
+                "segments": serde_json::from_str::<Value>(&row.get::<_, String>(8)?).unwrap_or(json!([])),
             }))
         })
         .map_err(|e| e.to_string())?;

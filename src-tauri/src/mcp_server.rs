@@ -176,7 +176,8 @@ mod tests {
         let mut bin: Option<std::path::PathBuf> = None;
         for anc in exe.ancestors() {
             let cand = anc.join("zenith-mcp");
-            if cand.is_file() { bin = Some(cand); break; }
+            let exec_ok = std::fs::metadata(&cand).map(|m| m.len() > 100_000).unwrap_or(false);
+            if cand.is_file() && exec_ok { bin = Some(cand); break; }
         }
         let bin = bin.expect("zenith-mcp binary built by cargo test");
         let mut child = Command::new(bin)

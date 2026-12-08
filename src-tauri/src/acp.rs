@@ -85,7 +85,7 @@ def get_agent(conv, cfg):
     def on_tool_start(*a, **kw):
         cid, n, x = _parse_tool(a, kw); emit({"type":"tool_start","conv":conv,"id":cid,"name":n,"args":x})
     def on_tool_done(*a, **kw):
-        cid, n, x = _parse_tool(a, kw); emit({"type":"tool_done","conv":conv,"id":cid,"name":n,"result":str(x)[:500]})
+        cid, n, x = _parse_tool(a, kw); emit({"type":"tool_done","conv":conv,"id":cid,"name":n,"result":str(x)[:4000]})
     agent = AIAgent(
         base_url=cfg.get("base_url"), api_key=cfg.get("api_key"), provider=cfg.get("provider"),
         model=cfg.get("model",""),
@@ -340,6 +340,11 @@ pub(crate) struct SessionSink {
     pub first_text_ms: Mutex<Option<i64>>,
     pub last_event: Mutex<Instant>,
     pub run_start: Mutex<Option<Instant>>,
+    /// Ordered turn timeline: reasoning segments interleaved with tool
+    /// segments (persisted to messages.segments for reload fidelity).
+    pub segments: Mutex<Vec<Value>>,
+    pub open_seg: Mutex<Option<usize>>,
+    pub seg_start: Mutex<Option<Instant>>,
     pub conv_tag: Option<String>,
 }
 
@@ -354,6 +359,9 @@ impl Default for SessionSink {
             first_text_ms: Mutex::new(None),
             last_event: Mutex::new(Instant::now()),
             run_start: Mutex::new(None),
+            segments: Mutex::new(Vec::new()),
+            open_seg: Mutex::new(None),
+            seg_start: Mutex::new(None),
             conv_tag: None,
         }
     }
@@ -387,9 +395,10 @@ fn emit_chat_reasoning<R: Runtime>(app: &AppHandle<R>, conv: Option<&str>, text:
     }
 }
 
-fn emit_activity<R: Runtime>(app: &AppHandle<R>, call_id: &str, name: &str, arguments: &Value, status: &str, duration_ms: i64, conv: Option<&str>) {
+fn emit_activity<R: Runtime>(app: &AppHandle<R>, call_id: &str, name: &str, arguments: &Value, status: &str, duration_ms: i64, preview: &str, conv: Option<&str>) {
     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
     let mut payload = json!({"callId": call_id, "name": name, "arguments": arguments, "status": status, "durationMs": duration_ms, "ts": ts});
+    if !preview.is_empty() { payload["resultPreview"] = json!(preview.chars().take(2000).collect::<String>()); }
     if let Some(c) = conv { payload["conversationId"] = json!(c); }
     let _ = app.emit("chat-tool-activity", payload);
 }
@@ -419,14 +428,79 @@ fn apply_tool_update(activities: &mut Vec<Value>, starts: &mut HashMap<String, I
         a["status"] = json!(status_s);
         a["durationMs"] = json!(duration_ms);
         if title.is_some() { a["name"] = json!(title.unwrap()); }
-        if !preview.is_empty() { a["resultPreview"] = json!(preview.chars().take(240).collect::<String>()); }
+        if !preview.is_empty() { a["resultPreview"] = json!(preview.chars().take(2000).collect::<String>()); }
         return a.get("name").and_then(|v| v.as_str()).unwrap_or("tool").to_string();
     }
     let name = title.unwrap_or("tool").to_string();
     let mut rec = json!({"id": id, "name": name, "arguments": raw_input.cloned().unwrap_or_else(|| json!({})), "status": status_s, "durationMs": duration_ms});
-    if !preview.is_empty() { rec["resultPreview"] = json!(preview.chars().take(240).collect::<String>()); }
+    if !preview.is_empty() { rec["resultPreview"] = json!(preview.chars().take(2000).collect::<String>()); }
     activities.push(rec);
     name
+}
+
+fn sink_reasoning(sink: &SessionSink, text: &str) {
+    if text.is_empty() { return; }
+    if let Ok(mut g) = sink.reasoning.lock() { g.push_str(text); }
+    let mut segs = sink.segments.lock().unwrap();
+    let mut open = sink.open_seg.lock().unwrap();
+    let idx = match *open {
+        Some(i) if i < segs.len() && segs[i].get("kind").and_then(|v| v.as_str()) == Some("reasoning") => i,
+        _ => {
+            segs.push(json!({"kind": "reasoning", "text": "", "ms": 0}));
+            let i = segs.len() - 1;
+            *open = Some(i);
+            if let Ok(mut st) = sink.seg_start.lock() { *st = Some(Instant::now()); }
+            i
+        }
+    };
+    let cur = segs[idx].get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    segs[idx]["text"] = json!(cur + text);
+}
+
+fn sink_close_reasoning(sink: &SessionSink) {
+    let open_idx = sink.open_seg.lock().ok().and_then(|mut g| g.take());
+    if let Some(i) = open_idx {
+        let ms = sink.seg_start.lock().ok().and_then(|g| *g).map(|t| t.elapsed().as_millis() as i64).unwrap_or(0);
+        if let Ok(mut segs) = sink.segments.lock() {
+            if let Some(seg) = segs.get_mut(i) { seg["ms"] = json!(ms); }
+        }
+    }
+    if let Ok(mut st) = sink.seg_start.lock() { *st = None; }
+}
+
+fn sink_tool_start(sink: &SessionSink, id: &str, name: &str, args: Value) {
+    sink_close_reasoning(sink);
+    if let Ok(mut segs) = sink.segments.lock() {
+        segs.push(json!({"kind": "tool", "id": id, "name": name, "arguments": args, "status": "running", "durationMs": 0, "resultPreview": ""}));
+    }
+}
+
+fn sink_tool_finish(sink: &SessionSink, id: &str, status: &str, preview: &str) {
+    if let Ok(mut segs) = sink.segments.lock() {
+        if let Some(seg) = segs.iter_mut().rev().find(|s| s.get("kind").and_then(|v| v.as_str()) == Some("tool") && s.get("id").and_then(|v| v.as_str()) == Some(id)) {
+            seg["status"] = json!(status);
+            if !preview.is_empty() {
+                seg["resultPreview"] = json!(preview.chars().take(2000).collect::<String>());
+            }
+        }
+    }
+}
+
+fn finalize_segments(sink: &SessionSink, activities: &[Value]) {
+    sink_close_reasoning(sink);
+    if let Ok(mut segs) = sink.segments.lock() {
+        for seg in segs.iter_mut() {
+            if seg.get("kind").and_then(|v| v.as_str()) == Some("tool") {
+                let id = seg.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                if let Some(a) = activities.iter().find(|a| a.get("id").and_then(|v| v.as_str()) == Some(id.as_str())) {
+                    if let Some(st) = a.get("status") { seg["status"] = st.clone(); }
+                    if let Some(d) = a.get("durationMs") { seg["durationMs"] = d.clone(); }
+                    if let Some(p) = a.get("resultPreview") { seg["resultPreview"] = p.clone(); }
+                    if let Some(svg) = a.get("svg") { seg["svg"] = svg.clone(); }
+                }
+            }
+        }
+    }
 }
 
 fn route_update<R: Runtime>(app: &AppHandle<R>, sink: &Arc<SessionSink>, update: &Value) {
@@ -437,6 +511,7 @@ fn route_update<R: Runtime>(app: &AppHandle<R>, sink: &Arc<SessionSink>, update:
         "agent_message_chunk" => {
             let text = content_text(&update.get("content").cloned().unwrap_or(Value::Null));
             if !text.is_empty() {
+                sink_close_reasoning(sink);
                 let mut ft_set = false;
                 if let Ok(mut ft) = sink.first_text_ms.lock() {
                     if ft.is_none() {
@@ -453,7 +528,7 @@ fn route_update<R: Runtime>(app: &AppHandle<R>, sink: &Arc<SessionSink>, update:
         "agent_thought_chunk" => {
             let text = content_text(&update.get("content").cloned().unwrap_or(Value::Null));
             if !text.is_empty() {
-                if let Ok(mut g) = sink.reasoning.lock() { g.push_str(&text); }
+                sink_reasoning(sink, &text);
                 emit_chat_reasoning(app, conv, &text);
             }
         }
@@ -471,7 +546,12 @@ fn route_update<R: Runtime>(app: &AppHandle<R>, sink: &Arc<SessionSink>, update:
             };
             let st = status.unwrap_or("");
             let status_s = if st == "failed" { "error" } else if st == "completed" { "done" } else { "running" };
-            emit_activity(app, &id, &name, &json!({}), status_s, 0, conv);
+            if st == "completed" || st == "failed" {
+                sink_tool_finish(sink, &id, status_s, &preview);
+            } else {
+                sink_tool_start(sink, &id, &name, raw_input.cloned().unwrap_or_else(|| json!({})));
+            }
+            emit_activity(app, &id, &name, &json!({}), status_s, 0, &preview, conv);
             emit_status(app, "tool", &format!("{} {}", if status_s == "error" { "Failed" } else if status_s == "done" { "Ran" } else { "Running" }, name), conv);
         }
         _ => {}
@@ -524,6 +604,7 @@ fn route_host_event<R: Runtime>(app: &AppHandle<R>, sink: &Arc<SessionSink>, obj
         "text" => {
             let text = obj.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
             if !text.is_empty() {
+                sink_close_reasoning(sink);
                 if let Ok(mut ft) = sink.first_text_ms.lock() {
                     if ft.is_none() {
                         if let Ok(rs) = sink.run_start.lock() {
@@ -538,7 +619,7 @@ fn route_host_event<R: Runtime>(app: &AppHandle<R>, sink: &Arc<SessionSink>, obj
         "reasoning" => {
             let text = obj.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
             if !text.is_empty() {
-                if let Ok(mut g) = sink.reasoning.lock() { g.push_str(&text); }
+                sink_reasoning(sink, &text);
                 emit_chat_reasoning(app, conv, &text);
             }
         }
@@ -555,7 +636,8 @@ fn route_host_event<R: Runtime>(app: &AppHandle<R>, sink: &Arc<SessionSink>, obj
                 let mut acts = sink.activities.lock().unwrap();
                 apply_tool_update(&mut acts, &mut starts, &id, Some(&name), Some(&args_val), Some("in_progress"), "");
             }
-            emit_activity(app, &id, &name, &json!({}), "running", 0, conv);
+            sink_tool_start(sink, &id, &name, args_val.clone());
+            emit_activity(app, &id, &name, &json!({}), "running", 0, "", conv);
             emit_status(app, "tool", &format!("Running {}", name), conv);
         }
         "tool_done" => {
@@ -570,7 +652,8 @@ fn route_host_event<R: Runtime>(app: &AppHandle<R>, sink: &Arc<SessionSink>, obj
                 apply_tool_update(&mut acts, &mut starts, &id, Some(&name), None, Some("completed"), &preview);
                 d
             };
-            emit_activity(app, &id, &name, &json!({}), "done", dur, conv);
+            sink_tool_finish(sink, &id, "done", &preview);
+            emit_activity(app, &id, &name, &json!({}), "done", dur, &preview, conv);
             emit_status(app, "tool", &format!("Ran {}", name), conv);
         }
         _ => {}
@@ -1032,7 +1115,7 @@ async fn run_local_chat<R: Runtime>(
     prompt_text: &str,
     conv_tag: Option<String>,
     allowed_tools: Option<Vec<String>>,
-) -> Result<(String, Vec<Value>, String, String, Vec<Value>, i64), String> {
+) -> Result<(String, Vec<Value>, String, String, Vec<Value>, i64, Vec<Value>), String> {
     let conv_key = conv_tag.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let (mapped_provider, mapped_base, _) = hermes_provider_for(pid, base);
     let toolsets: Vec<&str> = if resolve_mcp_bin(app).is_some() { vec!["hermes-cli", "mcp-zenith"] } else { vec!["hermes-cli"] };
@@ -1101,7 +1184,9 @@ async fn run_local_chat<R: Runtime>(
     let used_model = done_obj.as_ref()
         .and_then(|d| d.get("served_model").and_then(|s| s.as_str()).filter(|s| !s.is_empty()))
         .unwrap_or(mdl).to_string();
-    Ok((text, sources, used_model, reasoning, activities, thinking_ms))
+    finalize_segments(&sink, &activities);
+    let segments = sink.segments.lock().map(|g| g.clone()).unwrap_or_default();
+    Ok((text, sources, used_model, reasoning, activities, thinking_ms, segments))
 }
 
 fn slugify(s: &str) -> String {
@@ -1156,7 +1241,7 @@ pub(crate) async fn run_acp_chat<R: Runtime>(
     conv_tag: Option<String>,
     effort: crate::llm::EffortConfig,
     allowed_tools: Option<Vec<String>>,
-) -> Result<(String, Vec<Value>, String, String, Vec<Value>, i64), String> {
+) -> Result<(String, Vec<Value>, String, String, Vec<Value>, i64, Vec<Value>), String> {
     if pid == "ollama" && crate::llm::provider_context(pid, mdl).is_none() {
         prefetch_ollama_context(base, mdl).await;
     }
@@ -1267,7 +1352,9 @@ pub(crate) async fn run_acp_chat<R: Runtime>(
     if text.trim().is_empty() {
         return Err(prompt_err.unwrap_or_else(|| "empty response from model".into()));
     }
-    Ok((text, sources, mdl.to_string(), reasoning, activities, thinking_ms))
+    finalize_segments(&sink, &activities);
+    let segments = sink.segments.lock().map(|g| g.clone()).unwrap_or_default();
+    Ok((text, sources, mdl.to_string(), reasoning, activities, thinking_ms, segments))
 }
 
 async fn new_acp_session<R: Runtime>(sup: &Arc<AcpSupervisor>, app: &AppHandle<R>, mcp_servers: Value) -> Result<String, String> {
@@ -1711,6 +1798,27 @@ mod tests {
     }
 
     #[test]
+    fn segments_interleave_reasoning_and_tools() {
+        let sink = SessionSink::new(None);
+        sink_reasoning(&sink, "first thought ");
+        sink_reasoning(&sink, "continues");
+        sink_tool_start(&sink, "c1", "market_quote", json!({"symbol": "AAPL"}));
+        sink_tool_finish(&sink, "c1", "done", "price 123");
+        sink_reasoning(&sink, "second thought");
+        finalize_segments(&sink, &[]);
+        let segs = sink.segments.lock().unwrap();
+        assert_eq!(segs.len(), 3, "segments: {:?}", segs);
+        assert_eq!(segs[0].get("kind").and_then(|v| v.as_str()), Some("reasoning"));
+        assert_eq!(segs[0].get("text").and_then(|v| v.as_str()), Some("first thought continues"));
+        assert_eq!(segs[1].get("kind").and_then(|v| v.as_str()), Some("tool"));
+        assert_eq!(segs[1].get("name").and_then(|v| v.as_str()), Some("market_quote"));
+        assert_eq!(segs[1].get("status").and_then(|v| v.as_str()), Some("done"));
+        assert_eq!(segs[1].get("resultPreview").and_then(|v| v.as_str()), Some("price 123"));
+        assert_eq!(segs[2].get("kind").and_then(|v| v.as_str()), Some("reasoning"));
+        assert_eq!(segs[2].get("text").and_then(|v| v.as_str()), Some("second thought"));
+    }
+
+    #[test]
     fn dedup_lookup_expires() {
         let mut m = std::collections::HashMap::new();
         m.insert("k".to_string(), (Instant::now(), "cached".to_string()));
@@ -1764,7 +1872,14 @@ mod tests_e2e {
             if let Ok(exe) = std::env::current_exe() {
                 for anc in exe.ancestors() {
                     let cand = anc.join("zenith-mcp");
-                    if cand.is_file() {
+                    #[cfg(unix)]
+                    let exec_ok = std::fs::metadata(&cand).map(|m| {
+                        use std::os::unix::fs::PermissionsExt;
+                        m.permissions().mode() & 0o111 != 0
+                    }).unwrap_or(false);
+                    #[cfg(not(unix))]
+                    let exec_ok = cand.is_file();
+                    if cand.is_file() && exec_ok {
                         std::env::set_var("ZENITH_MCP_BIN", cand.to_string_lossy().to_string());
                         break;
                     }
@@ -1816,7 +1931,7 @@ mod tests_e2e {
             &hist, "What is the current price of RELIANCE.NS? Use the market quote tool.",
             Some("e2e-conv-1".to_string()), effort, None,
         ));
-        let (content, _sources, _used, _reasoning, activities, _ms) = r1.expect("ACP real-model turn must succeed");
+        let (content, _sources, _used, _reasoning, activities, _ms, _segments) = r1.expect("ACP real-model turn must succeed");
         eprintln!("E2E activities: {:?}", activities.iter().filter_map(|a| a.get("name").and_then(|v| v.as_str())).collect::<Vec<_>>());
         eprintln!("E2E content[:300]: {}", &content[..content.len().min(300)]);
         assert!(!content.trim().is_empty(), "real-model answer must be non-empty");
@@ -1833,7 +1948,7 @@ mod tests_e2e {
             &hist, "One-line summary of that price?",
             Some("e2e-conv-1".to_string()), effort, None,
         ));
-        let (content2, _s2, _u2, _r2t, _a2, _m2) = r2.expect("resumed turn must succeed");
+        let (content2, _s2, _u2, _r2t, _a2, _m2, _seg2) = r2.expect("resumed turn must succeed");
         assert!(!content2.trim().is_empty(), "resumed answer must be non-empty");
         assert!(!content2.contains("didn't answer") && !content2.contains("HTTP 404"), "provider error leaked as resumed answer: {:.200}", content2);
         eprintln!("E2E resume content[:200]: {}", &content2[..content2.len().min(200)]);
@@ -1922,7 +2037,14 @@ mod tests_e2e {
             if let Ok(exe) = std::env::current_exe() {
                 for anc in exe.ancestors() {
                     let cand = anc.join("zenith-mcp");
-                    if cand.is_file() {
+                    #[cfg(unix)]
+                    let exec_ok = std::fs::metadata(&cand).map(|m| {
+                        use std::os::unix::fs::PermissionsExt;
+                        m.permissions().mode() & 0o111 != 0
+                    }).unwrap_or(false);
+                    #[cfg(not(unix))]
+                    let exec_ok = cand.is_file();
+                    if cand.is_file() && exec_ok {
                         std::env::set_var("ZENITH_MCP_BIN", cand.to_string_lossy().to_string());
                         break;
                     }
@@ -2043,7 +2165,7 @@ mod tests_e2e {
                 "ollama", &model, "http://127.0.0.1:11434/v1", "",
                 system, &[], &question,
                 Some(format!("bench-{}", i)), effort, None,
-            )).map(|(c, _, _, _, _, _)| c).unwrap_or_default();
+            )).map(|(c, _, _, _, _, _, _)| c).unwrap_or_default();
             hermes_ms += t1.elapsed().as_millis();
             let hermes_pct = grade_answer(&hermes_ans, &rubric);
             rig_total += rig_pct;

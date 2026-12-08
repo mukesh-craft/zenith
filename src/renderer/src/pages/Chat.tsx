@@ -150,13 +150,18 @@ function toolDetail(args: any): string {
 
 const EMPTY_TOOL_CALLS: any[] = []
 
-function TurnActivity({ reasoning, toolCalls, thinkingMs, live }: {
+function TurnActivity({ reasoning, toolCalls, thinkingMs, segments, live }: {
   reasoning?: string
   toolCalls?: any[]
   thinkingMs?: number
+  segments?: any[]
   live?: boolean
 }) {
   const [copiedThinking, setCopiedThinking] = useState(false)
+  const [copiedSeg, setCopiedSeg] = useState<number | null>(null)
+  const copySeg = async (i: number, text: string) => {
+    try { await navigator.clipboard.writeText(text); setCopiedSeg(i); setTimeout(() => setCopiedSeg(null), 1500) } catch {}
+  }
   const calls: any[] = toolCalls || []
   const copyThinking = async () => {
     const parts: string[] = []
@@ -178,6 +183,52 @@ function TurnActivity({ reasoning, toolCalls, thinkingMs, live }: {
     } catch {}
   }
   const showThought = !!live || !!(reasoning && reasoning.trim()) || !!thinkingMs
+  const segs: any[] = segments || []
+  if (segs.length > 0) {
+    return (
+      <div className="mb-3">
+        {segs.map((seg: any, i: number) => seg.kind === 'reasoning' ? (
+          <details key={i} open={!!live && i === segs.length - 1} className="group mb-1">
+            <summary className="flex cursor-pointer list-none items-center gap-2 px-2 py-1 text-[12.5px] text-ash transition-colors hover:text-fog [&::-webkit-details-marker]:hidden">
+              <span className={'material-symbols-outlined text-[15px] ' + (live && i === segs.length - 1 ? 'animate-pulse text-accent' : '')} aria-hidden="true">psychology</span>
+              <span className="font-body">{live && i === segs.length - 1 ? 'Thinking…' : 'Thought for ' + fmtDuration(seg.ms || 0)}</span>
+              <span className="material-symbols-outlined text-[14px] transition-transform group-open:rotate-180" aria-hidden="true">expand_more</span>
+              <button onClick={(e) => { e.preventDefault(); copySeg(i, seg.text || '') }} className="ml-auto flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ash transition-colors hover:bg-white/[0.06] hover:text-ivory">
+                <span className="material-symbols-outlined text-[12px]" aria-hidden="true">{copiedSeg === i ? 'check' : 'content_copy'}</span>
+                {copiedSeg === i ? 'Copied' : 'Copy'}
+              </button>
+            </summary>
+            <div className="ml-[26px] max-h-56 overflow-y-auto whitespace-pre-wrap border-l border-white/10 py-1 pl-3 text-[12.5px] italic leading-relaxed text-fog">{seg.text}</div>
+          </details>
+        ) : (
+          <div key={seg.id || i} className="mb-1">
+            <div className="flex items-center gap-2 rounded-md px-2 py-[5px] text-[12.5px] transition-colors hover:bg-white/[0.03]">
+              <span className="material-symbols-outlined shrink-0 text-[15px] text-ash" aria-hidden="true">{TOOL_ICONS[seg.name] || 'build'}</span>
+              <span className="shrink-0 font-body text-fog">{TOOL_LABELS[seg.name] || String(seg.name || 'Tool').replace(/_/g, ' ')}</span>
+              <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ash">{toolDetail(seg.arguments)}</span>
+              {seg.status === 'running' ? (
+                <span className="material-symbols-outlined shrink-0 animate-spin text-[14px] text-accent" aria-hidden="true">sync</span>
+              ) : seg.status === 'error' ? (
+                <span className="material-symbols-outlined shrink-0 text-[14px] text-loss" aria-hidden="true">error</span>
+              ) : (
+                <span className="material-symbols-outlined shrink-0 text-[14px] text-accent/70" aria-hidden="true">check</span>
+              )}
+              {seg.durationMs != null ? <span className="w-10 shrink-0 text-right font-mono text-[11px] text-ash">{fmtDuration(seg.durationMs)}</span> : null}
+            </div>
+            {seg.resultPreview && (
+              <details className="ml-[26px] mb-1.5">
+                <summary className="cursor-pointer list-none text-[11px] text-fog transition-colors hover:text-ivory">Output · {String(seg.resultPreview).split('\n').length} lines</summary>
+                <pre className="mb-2 ml-0 mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-[6px] border border-white/[0.08] bg-ink p-2.5 font-mono text-[11px] leading-relaxed text-fog">{seg.resultPreview}</pre>
+              </details>
+            )}
+            {seg.svg && (
+              <div className="mb-2 ml-[26px] max-w-[560px] overflow-hidden rounded-xl bg-[#101012] [&>svg]:h-auto [&>svg]:w-full" dangerouslySetInnerHTML={{ __html: seg.svg }} />
+            )}
+          </div>
+        ))}
+      </div>
+    )
+  }
   if (!showThought && calls.length === 0) return null
   const thoughtLabel = live
     ? 'Thinking…'
@@ -270,7 +321,7 @@ const MessageItem = React.memo(({ msg, isLastAssistant, onRegenerate }: { msg: a
         <span className="text-[13px] font-semibold text-ivory font-body">Zenith</span>
         <span className="text-[11px] text-ash font-body">{formatTime(ts)}</span>
       </div>
-      <TurnActivity reasoning={msg.reasoning} toolCalls={msg.toolCalls} thinkingMs={msg.thinkingMs} />
+      <TurnActivity reasoning={msg.reasoning} toolCalls={msg.toolCalls} thinkingMs={msg.thinkingMs} segments={msg.segments} />
       <div className="text-[14px] leading-[1.65] text-ivory/95 font-body">
         <RenderMessage content={msg.content} />
       </div>
@@ -364,6 +415,7 @@ export default function Chat() {
   const streamingContent = activeStream?.content || ''
   const streamingReasoning = activeStream?.reasoning || ''
   const streamingToolCalls = activeStream?.toolCalls || EMPTY_TOOL_CALLS
+  const streamingSegments = activeStream?.segments
   const currentConvIdRef = useRef(currentConvId)
   currentConvIdRef.current = currentConvId
 
@@ -926,7 +978,7 @@ export default function Chat() {
                       <img src="/logo.png" alt="" className="h-5 w-5 aspect-square shrink-0" />
                       <span className="text-[13px] font-semibold text-ivory font-body">Zenith</span>
                     </div>
-                    <TurnActivity reasoning={streamingReasoning} toolCalls={streamingToolCalls} live />
+                    <TurnActivity reasoning={streamingReasoning} toolCalls={streamingToolCalls} segments={streamingSegments} live />
                     {streamingContent && (
                       <div className="text-[14px] leading-[1.65] text-ivory/95 font-body">
                         <RenderMessage content={streamingContent} />
