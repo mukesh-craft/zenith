@@ -38,6 +38,7 @@ fn tool_defs() -> Vec<ToolDef> {
         def(&MarketChartTool { sources: s.clone() }),
         def(&WebSearchTool { sources: s.clone(), attempts: at.clone() }),
         def(&FetchPageTool { sources: s.clone(), attempts: at.clone() }),
+        def(&ExecuteCodeTool::<tauri::Wry> { app: None }),
         def(&BrowserNavigateTool::<tauri::Wry> { sources: s.clone(), app: None, attempts: at.clone() }),
         def(&BrowserReadTool::<tauri::Wry> { sources: s.clone(), app: None }),
         def(&BrowserClickTool::<tauri::Wry> { sources: s.clone(), app: None }),
@@ -152,7 +153,7 @@ mod tests {
         for expected in ["market_quote", "research_symbol", "browser_navigate", "calculate", "manage_holding", "run_backtest", "run_strategy_loop"] {
             assert!(names.contains(&expected), "missing tool {} in {:?}", expected, names);
         }
-        assert_eq!(defs.len(), 29, "tool count drifted: {:?}", names);
+        assert_eq!(defs.len(), 30, "tool count drifted: {:?}", names);
         for d in &defs {
             assert!(!d.description.is_empty(), "empty description for {}", d.name);
             assert!(d.input_schema.get("type").is_some(), "schema needs type for {}", d.name);

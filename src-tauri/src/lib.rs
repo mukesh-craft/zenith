@@ -1981,6 +1981,7 @@ pub fn run() {
             memory::memory_clear_skills,
             harness::harness_optimize,
             acp::acp_status,
+            acp::chat_cancel,
             acp::cron_list,
             acp::cron_create,
             acp::cron_remove,

@@ -1,5 +1,6 @@
 import React, { lazy, Suspense } from 'react'
 import { escapeHtml, isSafeHttpUrl } from './safeHtml'
+import { cleanChatText } from './chatText'
 
 // Links open in the Zenith Browser panel (active tab), never dead target=_blank.
 export function openUrlInZenithBrowser(url: string) {
@@ -514,5 +515,5 @@ function renderBlocks(content: string): React.ReactNode[] {
 }
 
 export function RenderMessage({ content }: { content: string }) {
-  return <div className="space-y-2">{renderBlocks(content)}</div>
+  return <div className="space-y-2">{renderBlocks(cleanChatText(content))}</div>
 }

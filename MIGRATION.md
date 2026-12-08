@@ -1385,3 +1385,42 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   0 and hide tok/s. Persisted on messages (output_tokens, tok_per_sec,
   turn_ms) and returned in chat payloads/history.
 - cargo 64/64, renderer typecheck clean, frontend 7/7.
+
+
+## Leak stripping, finish/cancel coherence, sandboxed run_code (2026-12-08)
+
+- Harmony/leaked tool markup ("<|open|>tools<|sep|>call tool=..."
+  and spaced "< | open | >" variants) and mid-answer progress
+  narration paragraphs ("Let me fetch...", "One more round to firm
+  up...") are now stripped in the backend (services strip fn,
+  paragraph + inline token cleanup) and mirrored in the renderer
+  (utils/chatText cleanChatText applied at render, copy, and cancel
+  finalize), so legacy persisted messages are cleaned too. Closing
+  offers ("Let me know if...") are preserved by the intent+action
+  heuristic.
+- Finish/cancel coherence: the stop button now calls a real backend
+  chat_cancel command; the supervisor tracks cancelled conversations
+  and both run loops interrupt Hermes (local host interrupt /
+  gateway session/cancel) with a 30s grace, then Err("cancelled").
+  services skips the direct cascade for cancelled turns (it used to
+  silently continue after a stop), and memory distillation moved to
+  a spawned task so chat-end no longer waits on it (an answer could
+  be fully streamed while the UI still showed "running", inviting a
+  stop that appended "_Interrupted by you._" to a finished answer).
+  Cancel-finalized messages now keep segments + model/duration/tok/s.
+- Narration-only endings: if stripping leaves an empty final answer
+  but tools ran, a deterministic evidence summary (tool previews) is
+  persisted instead of an empty/narration stub; the system prompt
+  also now says to finish once evidence suffices.
+- New run_code MCP tool: model-written Python in a self-contained
+  sandbox (fresh temp dir cwd/HOME, env_clear, -I isolated bundled
+  interpreter, CPU/512MB/file/fd rlimits, audit hook blocking
+  network, subprocess creation, ctypes/socket/subprocess imports and
+  file access outside sandbox+interpreter tree, 50k char cap,
+  timeout kill, capped output). sandbox-exec was evaluated and
+  rejected (aborts arm64 binaries on current macOS, exit 134).
+  run_code is confirm-gated as mutating; Hermes native code_execution
+  toolset is disabled in local mode so Zenith's sandbox is the one
+  surface. Tool count 29 -> 30.
+- cargo 65/65 (incl. sandbox print/network/read escape tests),
+  renderer typecheck clean, frontend 7/7.

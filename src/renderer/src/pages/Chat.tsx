@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { useChatStore } from '@/state/useChatStore'
 import { isFreeModel, modelMatches } from '@/utils/modelSearch'
 import { RenderMessage, openUrlInZenithBrowser } from '@/utils/renderMessage'
+import { cleanChatText } from '@/utils/chatText'
 
 const PHASE_LABELS: Record<string, { text: string; icon: string; color: string }> = {
   init: { text: 'Initializing…', icon: 'rocket_launch', color: 'text-accent' },
@@ -299,7 +300,7 @@ const MessageItem = React.memo(({ msg, isLastAssistant, onRegenerate }: { msg: a
   const [copied, setCopied] = useState(false)
   const copyContent = useCallback(async () => {
     try {
-      await navigator.clipboard.writeText(msg.content)
+      await navigator.clipboard.writeText(cleanChatText(msg.content))
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     } catch {}

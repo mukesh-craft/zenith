@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { PROVIDER_MODELS, PROVIDER_NAMES, PROVIDER_BASE_URLS } from '@shared/providerModels'
+import { cleanChatText } from '@/utils/chatText'
 
 
 export interface Message {
@@ -337,7 +338,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   updateCustomProvider: (id, updates) =>
     set((state) => ({ customProviders: state.customProviders.map((p) => p.id === id ? { ...p, ...updates } : p) })),
 
-  startStreaming: (convId: string) => set((s: any) => ({ streamingByConv: { ...s.streamingByConv, [convId]: { content: '', reasoning: '', toolCalls: [], segments: [] } }, cancelledConvs: (s.cancelledConvs || []).filter((c: string) => c !== convId) })),
+  startStreaming: (convId: string) => set((s: any) => ({ streamingByConv: { ...s.streamingByConv, [convId]: { content: '', reasoning: '', toolCalls: [], segments: [], startedAt: Date.now(), model: s.selectedModel, provider: s.selectedProviderId } }, cancelledConvs: (s.cancelledConvs || []).filter((c: string) => c !== convId) })),
   appendStreamingContent: (convId: string, content: string) => set((s: any) => { const cur = s.streamingByConv?.[convId] || { content: '', reasoning: '', toolCalls: [], segments: [] }; return { streamingByConv: { ...s.streamingByConv, [convId]: { ...cur, content: cur.content + content } } } }),
   endStreaming: (convId: string) => set((s: any) => { if (!s.streamingByConv?.[convId]) return s; const next = { ...s.streamingByConv }; delete next[convId]; return { streamingByConv: next } }),
 
@@ -347,13 +348,19 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const st = get() as any
     const entry = st.streamingByConv?.[convId]
     if (!entry) return
+    try { (window as any).api?.cancelChat?.(convId) } catch {}
     const partial = (entry.content || '').trim()
     const assistantMessage: Message = {
       id: crypto.randomUUID(),
       role: 'assistant',
-      content: partial ? stripLeadingNarration(partial) + '\n\n_Interrupted by you._' : '_Response stopped._',
+      content: partial ? cleanChatText(stripLeadingNarration(partial)) + '\n\n_Interrupted by you._' : '_Response stopped._',
       reasoning: entry.reasoning || undefined,
       toolCalls: entry.toolCalls.length ? entry.toolCalls : undefined,
+      segments: entry.segments?.length ? entry.segments.map((sg: any) => sg.kind === 'reasoning' && sg._startedAt ? { kind: 'reasoning', text: sg.text, ms: Date.now() - sg._startedAt } : sg) : undefined,
+      turnMs: entry.startedAt ? Date.now() - entry.startedAt : undefined,
+      tokPerSec: entry.startedAt ? Math.round((((partial.length + (entry.reasoning || '').length) / 4) / Math.max((Date.now() - entry.startedAt) / 1000, 0.01)) * 10) / 10 : undefined,
+      model: entry.model,
+      provider: entry.provider,
       timestamp: new Date(),
     }
     const current = get().currentConversation
@@ -416,7 +423,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       if (appended) return
       const st = get() as any
       if ((st.cancelledConvs || []).includes(targetConvId)) return
-      finalContent = stripLeadingNarration(finalContent)
+      finalContent = cleanChatText(stripLeadingNarration(finalContent))
       appended = true
       const entry = st.streamingByConv?.[targetConvId]
       const assistantMessage: Message = {

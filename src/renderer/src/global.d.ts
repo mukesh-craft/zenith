@@ -1,6 +1,7 @@
 interface Api {
   // Chat
   sendMessage: (payload: { message: string; conversationId?: string; mode?: string; fileIds?: string[]; analysisMode?: string; provider?: string; model?: string }) => Promise<any>
+  cancelChat?: (conversationId: string) => Promise<any>
   onStreamChunk: (callback: (chunk: string) => void) => void
   onStreamEnd: (callback: () => void) => void
   onReasoning: (callback: (text: string) => void) => void

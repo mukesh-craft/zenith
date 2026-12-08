@@ -1493,6 +1493,193 @@ impl ZenithTool for FetchPageTool {
 }
 
 #[derive(Deserialize)]
+pub(crate) struct RunCodeArgs {
+    code: String,
+    timeout_secs: Option<u64>,
+}
+
+fn read_capped(path: &std::path::Path, cap: usize) -> String {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let s = String::from_utf8_lossy(&bytes);
+            if s.chars().count() > cap {
+                let cut: String = s.chars().take(cap).collect();
+                format!("{}\u{2026}[truncated]", cut)
+            } else { s.to_string() }
+        }
+        Err(_) => String::new(),
+    }
+}
+
+/// Run model-written Python in a self-contained sandbox: fresh temp
+/// dir as cwd/HOME, scrubbed environment, isolated interpreter (-I),
+/// CPU/memory/file rlimits, and a Python audit hook (installed by the
+/// runner before user code executes) that blocks network use,
+/// subprocess creation, ctypes/socket/subprocess imports, and any
+/// file access outside the sandbox + interpreter tree. The host also
+/// treats run_code as mutating, so the user confirms every run.
+fn run_code_sandboxed(py: &std::path::Path, code: &str, timeout_secs: u64) -> String {
+    if code.trim().is_empty() {
+        return json!({"error": "code is empty"}).to_string();
+    }
+    if code.chars().count() > 50_000 {
+        return json!({"error": "code too large (max 50000 chars)"}).to_string();
+    }
+    let timeout = timeout_secs.clamp(1, 120);
+    let root = std::env::temp_dir().join(format!("zenith-sandbox-{}", uuid::Uuid::new_v4()));
+    if let Err(e) = std::fs::create_dir_all(&root) {
+        return json!({"error": format!("sandbox create failed: {}", e)}).to_string();
+    }
+    let finish = |payload: Value| -> String {
+        let _ = std::fs::remove_dir_all(&root);
+        payload.to_string()
+    };
+    let py_root = py.parent().and_then(|b| b.parent())
+        .filter(|x| x.as_os_str() != "/")
+        .map(|x| x.to_string_lossy().to_string())
+        .unwrap_or_else(|| "/usr".to_string());
+    let root_s = root.to_string_lossy().to_string();
+    let code_path = root.join("code.py");
+    let runner_path = root.join("runner.py");
+    let runner = format!(r##"import resource, sys, os, runpy
+def _lim(kind, soft):
+    try:
+        resource.setrlimit(kind, (soft, soft))
+    except Exception:
+        pass
+_lim(resource.RLIMIT_CPU, {timeout} + 2)
+_lim(resource.RLIMIT_AS, 512 * 1024 * 1024)
+_lim(resource.RLIMIT_FSIZE, 16 * 1024 * 1024)
+_lim(resource.RLIMIT_NOFILE, 64)
+ROOT = {root:#?}
+PYROOT = {py_root:#?}
+ALLOWED_READ = [PYROOT, "/usr", "/System", ROOT]
+BLOCKED_IMPORTS = {{"ctypes", "_ctypes", "socket", "_socket", "subprocess", "multiprocessing", "ssl", "http", "urllib", "ftplib", "telnetlib", "smtplib", "asyncio"}}
+def _hook(event, args):
+    try:
+        if event == "import":
+            mod = str(args[0]).split(".")[0] if args else ""
+            if mod in BLOCKED_IMPORTS:
+                raise PermissionError("import blocked in sandbox: " + mod)
+        elif event == "open":
+            raw = args[0] if args else ""
+            path = os.fspath(raw) if raw is not None else ""
+            m = args[1] if len(args) > 1 else ""
+            if isinstance(m, int):
+                writing = (m & 3) != 0 or (m & 64) != 0
+            else:
+                writing = any(c in str(m) for c in "wax+")
+            if path:
+                ap = os.path.abspath(str(path))
+                if writing:
+                    if not (ap == ROOT or ap.startswith(ROOT + os.sep) or ap == "/dev/null"):
+                        raise PermissionError("write outside sandbox blocked: " + ap)
+                else:
+                    if not any(ap == a or ap.startswith(a + os.sep) for a in ALLOWED_READ):
+                        raise PermissionError("read outside sandbox blocked: " + ap)
+        elif event in ("socket.connect", "socket.getaddrinfo", "socket.bind", "socket.sendto", "socket.sendmsg", "socket.getnameinfo"):
+            raise PermissionError("network blocked in sandbox")
+        elif event.startswith("subprocess") or event in ("os.system", "os.exec", "os.spawn", "os.fork", "os.posix_spawn", "ctypes.dlopen", "ctypes.call_function"):
+            raise PermissionError("subprocess/native calls blocked in sandbox")
+    except PermissionError:
+        raise
+    except Exception:
+        pass
+sys.addaudithook(_hook)
+sys.argv = [{code_path:#?}]
+try:
+    runpy.run_path({code_path:#?}, run_name="__main__")
+except SystemExit as e:
+    raise
+"##);
+    if let Err(e) = std::fs::write(&code_path, code) {
+        return finish(json!({"error": format!("sandbox write failed: {}", e)}));
+    }
+    if let Err(e) = std::fs::write(&runner_path, runner) {
+        return finish(json!({"error": format!("sandbox write failed: {}", e)}));
+    }
+    let stdout_path = root.join("stdout.log");
+    let stderr_path = root.join("stderr.log");
+    let stdout_file = match std::fs::File::create(&stdout_path) { Ok(f) => f, Err(e) => return finish(json!({"error": format!("sandbox log failed: {}", e)})) };
+    let stderr_file = match std::fs::File::create(&stderr_path) { Ok(f) => f, Err(e) => return finish(json!({"error": format!("sandbox log failed: {}", e)})) };
+    let mut cmd = std::process::Command::new(py);
+    cmd.arg("-I").arg(&runner_path)
+        .current_dir(&root)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &root)
+        .env("TMPDIR", &root)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("LANG", "C.UTF-8")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::from(stdout_file))
+        .stderr(std::process::Stdio::from(stderr_file));
+    let started = std::time::Instant::now();
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return finish(json!({"error": format!("sandbox spawn failed ({}): {}", py.display(), e)})),
+    };
+    let mut timed_out = false;
+    let mut exit_code: Option<i32> = None;
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => { exit_code = st.code(); break; }
+            Ok(None) => {
+                if started.elapsed() > std::time::Duration::from_secs(timeout) {
+                    timed_out = true;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(e) => {
+                return finish(json!({"error": format!("sandbox wait failed: {}", e), "stdout": read_capped(&stdout_path, 8000), "stderr": read_capped(&stderr_path, 8000)}));
+            }
+        }
+    }
+    finish(json!({
+        "stdout": read_capped(&stdout_path, 8000),
+        "stderr": read_capped(&stderr_path, 8000),
+        "exitCode": exit_code,
+        "timedOut": timed_out,
+        "durationMs": started.elapsed().as_millis() as i64,
+        "timeoutSecs": timeout,
+        "sandbox": "isolated temp dir, scrubbed env, -I interpreter, CPU/memory/file rlimits, audit-hook blocks on network/subprocess/outside-file access and ctypes/socket/subprocess imports",
+    }))
+}
+
+#[derive(Clone)]
+pub(crate) struct ExecuteCodeTool<R: tauri::Runtime = tauri::Wry> {
+    pub(crate) app: Option<AppHandle<R>>,
+}
+impl<R: tauri::Runtime> ZenithTool for ExecuteCodeTool<R> {
+    const NAME: &'static str = "run_code";
+    type Error = AgentToolError;
+    type Args = RunCodeArgs;
+    type Output = String;
+    fn description(&self) -> String {
+        "Run a short Python script in an isolated sandbox (fresh temp directory, scrubbed environment, CPU/memory limits; network, subprocess creation and imports of ctypes/socket/subprocess are blocked; no access to app keys or files outside the sandbox) and return its stdout/stderr/exit code. Use only for calculations or data transforms the user asked for - the user approves each run before it executes. Prefer calculate and the market tools for ordinary finance math.".into()
+    }
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {"code": {"type": "string", "description": "Python source code to run"}, "timeout_secs": {"type": "integer", "description": "Optional timeout in seconds (1-120, default 30)"}}, "required": ["code"]})
+    }
+    async fn call(&self, _context: &mut ZenithToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
+        let py = self.app.as_ref()
+            .and_then(|app| crate::acp::resolve_hermes_bin(app))
+            .and_then(|bin| crate::acp::resolve_local_runtime(&bin))
+            .map(|(p, _root)| p)
+            .filter(|p| p.is_file())
+            .unwrap_or_else(|| std::path::PathBuf::from("/usr/bin/python3"));
+        match tokio::task::spawn_blocking(move || run_code_sandboxed(&py, &args.code, args.timeout_secs.unwrap_or(30))).await {
+            Ok(out) => Ok(out),
+            Err(e) => Ok(json!({"error": format!("sandbox runner failed: {}", e)}).to_string()),
+        }
+    }
+}
+
+#[derive(Deserialize)]
 pub(crate) struct BrowserClickArgs {
     text: Option<String>,
     selector: Option<String>,
@@ -1770,6 +1957,21 @@ mod tests_browser_panel {
         assert_eq!(c.url, "https://x.example/c");
         assert_eq!(c.query.as_deref(), Some("q"));
         assert!(serde_json::from_value::<UrlArgs>(json!({"linkz": "nope"})).is_err());
+    }
+
+    #[test]
+    fn run_code_sandbox_prints_and_blocks_escape() {
+        let py = std::path::Path::new("/usr/bin/python3");
+        if !py.is_file() { return; }
+        let v: Value = serde_json::from_str(&run_code_sandboxed(py, "print(1 + 2)", 10)).unwrap();
+        assert_eq!(v.get("stdout").and_then(|x| x.as_str()).map(|s| s.trim()), Some("3"), "sandbox stdout: {:?}", v);
+        let net: Value = serde_json::from_str(&run_code_sandboxed(py, "import socket\nsocket.create_connection(('8.8.8.8', 53), timeout=2)\nprint('net ok')", 10)).unwrap();
+        let net_out = net.get("stdout").and_then(|x| x.as_str()).unwrap_or("");
+        let net_err = net.get("stderr").and_then(|x| x.as_str()).unwrap_or("");
+        assert!(!net_out.contains("net ok"), "network must be blocked: {:?}", net);
+        assert!(net_err.contains("blocked") || !net_out.contains("net ok"), "stderr: {:?}", net);
+        let rd: Value = serde_json::from_str(&run_code_sandboxed(py, "print(open('/etc/hosts').read()[:10])", 10)).unwrap();
+        assert!(rd.get("exitCode").and_then(|x| x.as_i64()).map(|c| c != 0).unwrap_or(true), "outside read must fail: {:?}", rd);
     }
 
     #[test]

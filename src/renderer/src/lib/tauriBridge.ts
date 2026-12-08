@@ -21,6 +21,7 @@ const confirmUnlisteners: UnlistenFn[] = []
 const api: Api = {
   // Chat
   sendMessage: (payload) => call('chat_send', payload as Payload),
+  cancelChat: (conversationId: string) => call('chat_cancel', { conv: conversationId }),
   onReasoning: (callback) => {
     listen<string>('chat-reasoning', (e) => callback(e.payload)).then((u) => streamUnlisteners.push(u))
   },

@@ -97,6 +97,7 @@ def get_agent(conv, cfg):
         base_url=cfg.get("base_url"), api_key=cfg.get("api_key"), provider=cfg.get("provider"),
         model=cfg.get("model",""),
         enabled_toolsets=cfg.get("toolsets"),
+        disabled_toolsets=cfg.get("disabled_toolsets"),
         ephemeral_system_prompt=cfg.get("system"),
         quiet_mode=True,
         stream_delta_callback=on_text,
@@ -575,7 +576,7 @@ fn route_update<R: Runtime>(app: &AppHandle<R>, sink: &Arc<SessionSink>, update:
 /// Resolve (python, hermes root) for in-process local mode: bundled
 /// layout (<root>/python/bin/python3.14) or installed checkout
 /// (~/.hermes/hermes-agent + ~/.hermes/tools/python-*).
-fn resolve_local_runtime(bin: &Path) -> Option<(PathBuf, PathBuf)> {
+pub(crate) fn resolve_local_runtime(bin: &Path) -> Option<(PathBuf, PathBuf)> {
     if let Some(root) = bin.parent().and_then(|b| b.parent()) {
         let py = root.join("python/bin/python3.14");
         if path_exists(&py) { return Some((py, root.to_path_buf())); }
@@ -690,9 +691,16 @@ pub(crate) struct AcpSupervisor {
     /// Per-conversation tool allowlist (Agent Creator restriction),
     /// enforced host-side in tool_call_op.
     conv_allowed: Arc<Mutex<HashMap<String, Vec<String>>>>,
+    /// Conversations the user stopped from the UI; run loops poll this
+    /// and interrupt Hermes instead of finishing the turn unlocked.
+    cancelled: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
 impl AcpSupervisor {
+    pub(crate) fn mark_cancelled(&self, conv: &str) { if let Ok(mut g) = self.cancelled.lock() { g.insert(conv.to_string()); } }
+    pub(crate) fn is_cancelled(&self, conv: &str) -> bool { self.cancelled.lock().map(|g| g.contains(conv)).unwrap_or(false) }
+    pub(crate) fn take_cancelled(&self, conv: &str) -> bool { self.cancelled.lock().map(|mut g| g.remove(conv)).unwrap_or(false) }
+
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             child: Mutex::new(None),
@@ -705,6 +713,7 @@ impl AcpSupervisor {
             mode: Mutex::new(Mode::None),
             pending_prompts: Arc::new(Mutex::new(HashMap::new())),
             conv_allowed: Arc::new(Mutex::new(HashMap::new())),
+            cancelled: Arc::new(Mutex::new(std::collections::HashSet::new())),
         })
     }
 
@@ -1129,7 +1138,7 @@ async fn run_local_chat<R: Runtime>(
     let conv_key = conv_tag.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let (mapped_provider, mapped_base, _) = hermes_provider_for(pid, base);
     let toolsets: Vec<&str> = if resolve_mcp_bin(app).is_some() { vec!["hermes-cli", "mcp-zenith"] } else { vec!["hermes-cli"] };
-    let cfg = json!({"provider": mapped_provider, "model": mdl, "base_url": mapped_base.unwrap_or_default(), "api_key": key, "toolsets": toolsets, "system": system_prompt});
+    let cfg = json!({"provider": mapped_provider, "model": mdl, "base_url": mapped_base.unwrap_or_default(), "api_key": key, "toolsets": toolsets, "disabled_toolsets": ["code_execution"], "system": system_prompt});
     let sink = Arc::new(SessionSink::new(conv_tag.clone()));
     if let Ok(mut t) = sink.run_start.lock() { *t = Some(Instant::now()); }
     if let Ok(mut m) = sup.by_conv.lock() { m.insert(conv_key.clone(), Arc::clone(&sink)); }
@@ -1141,6 +1150,7 @@ async fn run_local_chat<R: Runtime>(
     if let Ok(mut m) = sup.pending_prompts.lock() { m.insert(conv_key.clone(), tx); }
     sup.write_line(&json!({"type": "prompt", "conv": conv_key, "text": prompt_text, "history": history, "config": cfg}).to_string())?;
     let mut prompt_err: Option<String> = None;
+    let mut cancel_requested_at: Option<Instant> = None;
     let mut done_obj: Option<Value> = None;
     loop {
         match tokio::time::timeout(Duration::from_millis(250), &mut rx).await {
@@ -1152,6 +1162,16 @@ async fn run_local_chat<R: Runtime>(
             }
             Ok(Err(_)) => { prompt_err = Some("hermes connection closed during prompt".into()); break; }
             Err(_) => {
+                if sup.is_cancelled(&conv_key) {
+                    if cancel_requested_at.is_none() {
+                        cancel_requested_at = Some(Instant::now());
+                        let _ = sup.write_line(&json!({"type": "cancel", "conv": conv_key}).to_string());
+                    }
+                    if cancel_requested_at.map(|x| x.elapsed() > Duration::from_secs(30)).unwrap_or(false) {
+                        prompt_err = Some("cancelled".to_string());
+                        break;
+                    }
+                }
                 let silent = sink.last_event.lock().map(|x| x.elapsed()).unwrap_or_default();
                 if silent >= Duration::from_secs(STALL_SECS) {
                     let _ = sup.write_line(&json!({"type": "cancel", "conv": conv_key}).to_string());
@@ -1164,6 +1184,7 @@ async fn run_local_chat<R: Runtime>(
     if let Ok(mut m) = sup.by_conv.lock() { m.remove(&conv_key); }
     if let Ok(mut m) = sup.conv_allowed.lock() { m.remove(&conv_key); }
     if let Ok(mut m) = sup.pending_prompts.lock() { m.remove(&conv_key); }
+    let _ = sup.take_cancelled(&conv_key);
     let mut text = sink.text.lock().map(|g| g.clone()).unwrap_or_default();
     let mut reasoning = sink.reasoning.lock().map(|g| g.clone()).unwrap_or_default();
     if let Some(d) = &done_obj {
@@ -1316,6 +1337,7 @@ pub(crate) async fn run_acp_chat<R: Runtime>(
     }))?;
 
     let mut prompt_err: Option<String> = None;
+    let mut cancel_requested_at: Option<Instant> = None;
     loop {
         match tokio::time::timeout(Duration::from_millis(250), &mut rx).await {
             Ok(Ok(v)) => {
@@ -1328,6 +1350,16 @@ pub(crate) async fn run_acp_chat<R: Runtime>(
             }
             Ok(Err(_)) => { prompt_err = Some("hermes connection closed during prompt".into()); break; }
             Err(_) => {
+                if sup.is_cancelled(&conv_id) {
+                    if cancel_requested_at.is_none() {
+                        cancel_requested_at = Some(Instant::now());
+                        let _ = sup.notify("session/cancel", json!({"sessionId": session_id}));
+                    }
+                    if cancel_requested_at.map(|x| x.elapsed() > Duration::from_secs(30)).unwrap_or(false) {
+                        prompt_err = Some("cancelled".to_string());
+                        break;
+                    }
+                }
                 let silent = sink.last_event.lock().map(|t| t.elapsed()).unwrap_or_default();
                 if silent >= Duration::from_secs(STALL_SECS) {
                     let _ = sup.notify("session/cancel", json!({"sessionId": session_id}));
@@ -1339,6 +1371,7 @@ pub(crate) async fn run_acp_chat<R: Runtime>(
     }
 
     if let Ok(mut m) = sup.conv_allowed.lock() { m.remove(&conv_id); }
+    let _ = sup.take_cancelled(&conv_id);
     if let Ok(mut m) = sup.by_session.lock() { m.remove(&session_id); }
     if !conv_id.is_empty() {
         if let Ok(mut m) = sup.by_conv.lock() { m.remove(&conv_id); }
@@ -1447,7 +1480,7 @@ async fn handle_host_op<R: Runtime>(app: AppHandle<R>, token: String, line: Stri
 }
 
 /// Tools that mutate user/financial state: host authorization + idempotency.
-const MUTATING_TOOLS: &[&str] = &["manage_holding", "update_settings", "manage_agent", "run_strategy_loop"];
+const MUTATING_TOOLS: &[&str] = &["manage_holding", "update_settings", "manage_agent", "run_strategy_loop", "run_code"];
 /// Cloud/web-backed tools refused under Local-Only mode (host-side mirror
 /// of the MCP binary check).
 const LOCAL_ONLY_BLOCKED: &[&str] = &[
@@ -1521,6 +1554,7 @@ async fn tool_call_op<R: Runtime>(app: &AppHandle<R>, args: &Value) -> String {
         "market_chart" => call_tool!(crate::agent::MarketChartTool { sources: hs }, crate::agent::ChartArgs),
         "web_search" => call_tool!(crate::agent::WebSearchTool { sources: hs, attempts }, crate::agent::QueryArgs),
         "fetch_page" => call_tool!(crate::agent::FetchPageTool { sources: hs, attempts }, crate::agent::UrlArgs),
+        "run_code" => call_tool!(crate::agent::ExecuteCodeTool { app: Some(app.clone()) }, crate::agent::RunCodeArgs),
         "browser_navigate" => call_tool!(crate::agent::BrowserNavigateTool { sources: hs, app: Some(app.clone()), attempts }, crate::agent::UrlArgs),
         "browser_read" => call_tool!(crate::agent::BrowserReadTool { sources: hs, app: Some(app.clone()) }, crate::agent::extra_tools::EmptyArgs),
         "browser_snapshot" => call_tool!(crate::agent::BrowserSnapshotTool { app: Some(app.clone()) }, crate::agent::extra_tools::EmptyArgs),
@@ -1725,6 +1759,21 @@ pub(crate) async fn cron_run_now(app: AppHandle, payload: Option<Value>) -> Resu
     let out = tauri::async_runtime::spawn_blocking(move || hermes_cli_run(&app2, &["cron", "run", &id]))
         .await.map_err(|e| e.to_string())??;
     Ok(json!({"output": out}))
+}
+
+#[tauri::command]
+pub(crate) fn chat_cancel(app: AppHandle, payload: Option<Value>) -> bool {
+    let conv = payload.as_ref().and_then(|p| p.get("conv")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if conv.is_empty() { return false; }
+    if let Some(sup) = app.try_state::<Arc<AcpSupervisor>>() {
+        let sup = sup.inner();
+        sup.mark_cancelled(&conv);
+        if sup.mode() == Mode::Local {
+            let _ = sup.write_line(&json!({"type": "cancel", "conv": conv}).to_string());
+        }
+        return true;
+    }
+    false
 }
 
 #[tauri::command]
