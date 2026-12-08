@@ -21,7 +21,9 @@ echo "STAGE-MARKER: before-python-copy"
 PYCOPY="$PYDIR/bin/python3.14"
 if [ -f "$PYDIR/python.exe" ]; then PYCOPY="$PYDIR/python.exe"; fi
 if ! [ -f "$PYCOPY" ]; then PYCOPY="$(command -v python3 || command -v python)"; fi
-"$PYCOPY" - "$SRC" "$DEST" "$PYDIR" <<'PYEOF'
+echo "PYCOPY=$PYCOPY exists=$([ -f "$PYCOPY" ] && echo yes || echo no)"
+echo "PYCOPY version: $("$PYCOPY" --version 2>&1)"
+"$PYCOPY" -u - "$SRC" "$DEST" "$PYDIR" <<'PYEOF'
 import os, shutil, sys, fnmatch
 src, dest, pydir = sys.argv[1], sys.argv[2], sys.argv[3]
 ANY_SKIP = {".git","node_modules","apps","website","tests","__pycache__",".venv",".hermes","contributors","plugin-catalog","optional-skills","ui-tui","assets","Dockerfile","flake.nix","flake.lock","justfile","lefthook.yml","eslint.config.shared.mjs","setup-hermes.sh","setup-hermes.ps1","pnpm-lock.yaml","pnpm-workspace.yaml","AGENTS.md","cli-config.yaml.example","ruff.toml"}
@@ -37,11 +39,13 @@ def ignore(dirpath, names):
             out.append(n)
     return out
 shutil.copytree(src, dest, ignore=ignore, symlinks=True, dirs_exist_ok=True, ignore_dangling_symlinks=True)
+print("copy main done", flush=True)
 shutil.copytree(os.path.join(src, ".venv"), os.path.join(dest, ".venv"), symlinks=True, dirs_exist_ok=True, ignore_dangling_symlinks=True)
+print("copy venv done", flush=True)
 shutil.copytree(pydir, os.path.join(dest, "python"), symlinks=True, dirs_exist_ok=True, ignore_dangling_symlinks=True)
+print("copy python done", flush=True)
 PYEOF
 echo "STAGE-MARKER: python-copy-done"
-rsync -a "$SRC/.venv/" "$DEST/.venv/"
 find "$DEST/.venv/lib" -name '__editable__*hermes*' -delete 2>/dev/null || true
 find "$DEST/.venv/lib" -name '*.pth' -path '*site-packages*' -exec grep -l "$SRC" {} \; -delete 2>/dev/null || true 2>/dev/null || true
 # ACP extra is optional upstream; install the pinned SDK into the staged venv.
