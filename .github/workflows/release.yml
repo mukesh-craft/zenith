@@ -81,7 +81,7 @@ jobs:
       - name: Install frontend dependencies
         shell: bash
         run: |
-          npm install --ignore-scripts --no-audit --no-fund > npm.log 2>&1 || { tail -n 25 npm.log | while IFS= read -r line; do echo "::error::npm: $line"; done; exit 1; }
+          npm install --ignore-scripts --no-audit --no-fund > npm.log 2>&1 || { echo "::warning::npm install failed once (cache EEXIST flake?), cleaning cache and retrying"; npm cache clean --force >> npm.log 2>&1 || true; npm install --ignore-scripts --no-audit --no-fund >> npm.log 2>&1 || { tail -n 25 npm.log | while IFS= read -r line; do echo "::error::npm: $line"; done; exit 1; }; }
 
       - name: Free disk space (macOS runners)
         if: matrix.platform == 'macos-latest'
