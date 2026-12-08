@@ -36,6 +36,43 @@ fn lock_conn<'a>(state: &'a State<'_, crate::DbState>) -> Result<std::sync::Mute
 }
 fn uid() -> String { uuid::Uuid::new_v4().to_string() }
 
+/// Hermes/provider failure notices leaked as assistant text (e.g.
+/// "OpenRouter rate-limited every one of 3 attempts - it looks
+/// temporarily unavailable. Wait a minute and send /retry...").
+/// These are transport failures, not answers: normalize them to a
+/// retryable error so the backup-provider path can take over.
+fn looks_like_provider_failure(content: &str) -> bool {
+    let t = content.trim();
+    if t.len() > 600 { return false; }
+    let lower = t.to_lowercase();
+    lower.contains("rate-limited every one of")
+        || (lower.contains("temporarily unavailable") && (lower.contains("/retry") || lower.contains("wait a minute")))
+        || (lower.starts_with("rate limit") && lower.contains("attempt"))
+}
+
+/// Pick a backup (provider, model, base, key) when the primary is
+/// rate-limited: same provider's other models first, then any other
+/// configured provider with a saved key (or a local provider).
+fn find_backup_provider(conn: &Connection, primary_pid: &str, primary_model: &str) -> Option<(String, String, String, String)> {
+    for m in llm::provider_models(conn, primary_pid) {
+        if !m.is_empty() && m != primary_model {
+            let (p, mdl, base, key) = llm::resolve_provider(conn, Some(primary_pid), Some(&m));
+            if !mdl.is_empty() { return Some((p, mdl, base, key)); }
+        }
+    }
+    let mut stmt = conn.prepare("SELECT id FROM providers ORDER BY id").ok()?;
+    let ids: Vec<String> = stmt.query_map([], |r| r.get::<_, String>(0)).ok()?.filter_map(|r| r.ok()).collect();
+    drop(stmt);
+    for id in ids {
+        if id == primary_pid { continue; }
+        let (p, mdl, base, key) = llm::resolve_provider(conn, Some(&id), None);
+        if mdl.is_empty() { continue; }
+        let local = p == "ollama" || p == "lmstudio";
+        if local || !key.is_empty() { return Some((p, mdl, base, key)); }
+    }
+    None
+}
+
 fn strip_leading_narration(s: &str) -> String {
     let t = s.trim_start();
     let starters = [
@@ -735,6 +772,7 @@ pub(crate) async fn agent_run(app: AppHandle, state: State<'_, crate::DbState>, 
     match result {
         Ok((content, provider_id, model)) => {
             let content = strip_tool_call_markup(&content);
+            let content = if looks_like_provider_failure(&content) { "That model is rate-limited right now. Wait a minute and try again, or pick another model.".to_string() } else { content };
             let conn = lock_conn(&state)?;
             let _ = conn.execute(
                 "INSERT INTO agent_commands (id, command, response, model, provider, tool_calls, segments) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -1469,7 +1507,7 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
         if local_only { None } else { continuation_fast_quote(&prompt_text, &hist_msgs) }
     };
     let mut agent_cancelled = false;
-    let agent_result: Result<(String, String, String), String> = match fast_hit {
+    let mut agent_result: Result<(String, String, String), String> = match fast_hit {
         Some((sym, want_ratios)) => match try_fast_quote(&sym, want_ratios).await {
             Some((content, activities, segments, _srcs)) => {
                 rig_activities = activities; rig_segments = segments; rig_streamed = true;
@@ -1488,6 +1526,23 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
             Err(e) => { if e == "cancelled" { agent_cancelled = true; } Err(e) },
         },
     };
+    if let Ok((ref c, _, _)) = agent_result {
+        if looks_like_provider_failure(c) { agent_result = Err("rate_limited".to_string()); }
+    }
+    let rate_limited = matches!(&agent_result, Err(e) if e == "rate_limited" || e.contains("429") || e.to_lowercase().contains("rate limit"));
+    if rate_limited {
+        let backup = lock_conn(&state).map(|c| find_backup_provider(&c, &pid, &mdl)).ok().flatten();
+        if let Some((bpid, bmdl, bbase, bkey)) = backup {
+            let effort2 = { let conn = lock_conn(&state)?; llm::effort_from_setting(&conn) };
+            if let Ok((content, sources, used_model, reasoning, activities, thinking_ms, segments, output_tokens, tok_per_sec)) =
+                crate::acp::run_acp_chat(app.clone(), &state, &bpid, &bmdl, &bbase, &bkey, &preamble, &hist_msgs, &prompt_text, Some(conversation_id.clone()), effort2, None).await {
+                if !content.trim().is_empty() && !looks_like_provider_failure(&content) {
+                    tool_sources = sources; rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; rig_segments = segments; rig_output_tokens = output_tokens; rig_tok_per_sec = tok_per_sec; rig_streamed = true;
+                    agent_result = Ok((content, bpid.clone(), used_model));
+                }
+            }
+        }
+    }
     let result = match agent_result {
         Ok(v) => Ok(v),
         Err(_) if agent_cancelled => Err("cancelled".to_string()),
@@ -1500,7 +1555,7 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
         Ok(_) => "I was unable to generate a response. Please try rephrasing your question.".to_string(),
         Err(e) if e == "cancelled" => "Response stopped.".to_string(),
         Err(e) => {
-            let detail: String = e.chars().take(220).collect();
+            let detail: String = e.chars().take(220).collect::<String>().replace("Hermes", "Agent").replace("hermes", "agent");
             let where_msg = format!("{} · {}", err_pid, err_mdl);
             if e.contains("410") {
                 format!("Model unavailable (410 Gone) — {} has been retired by the provider. Pick another model in Settings.", where_msg)

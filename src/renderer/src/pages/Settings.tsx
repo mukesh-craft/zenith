@@ -196,15 +196,15 @@ export default function Settings() {
         <label className="flex items-start gap-2.5 mb-4 cursor-pointer select-none">
           <span className="flex-1">
             <span className="text-[13px] text-ivory font-body font-medium block">Agent Runtime</span>
-            <span className="text-[11px] text-ash font-body block">Hermes is the agent runtime (learning loop, recovery, skills, finance tools via MCP). Direct mode answers without tools.</span>
+            <span className="text-[11px] text-ash font-body block">Agent mode runs the full tool loop (learning, recovery, skills, finance tools). Direct mode answers without tools.</span>
           </span>
           <select
             value={agentRuntime}
             onChange={async (e) => { setAgentRuntime(e.target.value); try { await window.api.setSetting('agentRuntime', e.target.value) } catch {} }}
             className="text-[12px] font-body bg-ink border border-hairline rounded-[6px] px-2 py-1.5 text-ivory shrink-0"
           >
-            <option value="auto">Auto (Hermes preferred)</option>
-            <option value="hermes">Hermes</option>
+            <option value="auto">Auto (agent mode preferred)</option>
+            <option value="hermes">Agent mode</option>
             <option value="direct">Direct answers only</option>
           </select>
         </label>
@@ -356,10 +356,10 @@ export default function Settings() {
         </div>
       )}
 
-      {/* Scheduled Jobs — Hermes Cron */}
+      {/* Scheduled Jobs */}
       <div className="bg-slate border border-hairline rounded-lg p-5 mb-5">
         <h3 className="text-[14px] font-semibold text-ivory font-body mb-1">Scheduled Jobs</h3>
-        <p className="text-[12px] text-ash font-body mb-4 leading-relaxed">Hermes cron runs prompts on a schedule while Zenith is open (e.g. <span className="font-mono">0 9 * * *</span> daily 9:00, <span className="font-mono">every 2h</span>, <span className="font-mono">30m</span>). Outputs land in your chat history.</p>
+        <p className="text-[12px] text-ash font-body mb-4 leading-relaxed">Scheduled jobs run prompts on a schedule while Zenith is open (e.g. <span className="font-mono">0 9 * * *</span> daily 9:00, <span className="font-mono">every 2h</span>, <span className="font-mono">30m</span>). Outputs land in your chat history.</p>
         <div className="space-y-2 mb-4">
           {cronJobs.length === 0 && <p className="text-[12px] text-ash font-body">No scheduled jobs yet.</p>}
           {cronJobs.map((j: any) => (
@@ -491,7 +491,7 @@ export default function Settings() {
         )}
       </div>
 
-      {/* Agent Memory — Hermes skills */}
+      {/* Agent Memory */}
       <div className="bg-slate border border-hairline rounded-lg p-5 mb-5">
         <h3 className="text-[14px] font-semibold text-ivory font-body mb-1">Agent Memory — Learned Finance Knowledge</h3>
         <p className="text-[12px] text-ash font-body mb-4 leading-relaxed">Finance findings from past research chats — tickers, figures, valuations and conclusions — are distilled into local skills (SQLite FTS5) and recalled into future answers. Market figures can go stale, so the agent re-verifies live data. Everything stays on this Mac.</p>

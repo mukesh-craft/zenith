@@ -1489,3 +1489,32 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   and rejected (all endpoints 404 from here).
 - cargo 67/67 (incl. SQLCipher migration round-trip + calculator +
   sandbox tests), renderer typecheck clean, frontend 7/7.
+
+
+## Rate-limit backup fallback, Hermes/Rig UI purge, Agent Creator redesign (2026-12-08)
+
+- Rate-limit handling: Hermes/provider failure notices leaked as
+  assistant text ("OpenRouter rate-limited every one of 3 attempts...
+  send /retry, or switch models with /model") are now detected
+  (looks_like_provider_failure), normalized to a retryable error,
+  and retried once through a backup provider/model (same provider's
+  other models first, then any other configured provider with a key
+  or a local provider; Local-Only respected via resolve_provider).
+  The actually-used model shows in the footer. If every attempt is
+  rate-limited the user sees a clean Zenith message instead of
+  provider internals; error details also scrub hermes wording.
+  Agent Creator runs get the same clean replacement.
+- UI purge: "Hermes" removed from every visible string (Settings
+  runtime selector now Auto (agent mode preferred) / Agent mode /
+  Direct answers only, rewritten descriptions, scheduled-jobs copy);
+  internal setting values unchanged. "Rig" removed from Agent
+  Creator copy (remaining Rig mentions are code comments only).
+- Agent Creator redesigned (UI only, logic/handlers unchanged):
+  macOS source-list rail with search, avatar initials and Active
+  indicator; grouped settings-style detail card; tools grouped by
+  Market & Research / Web & Browser / Analysis & Backtesting /
+  Account & App as divided native list rows with mint checkboxes
+  (browser_type added to the list); mint-only accents (brass/gold
+  removed); self-improvement card moved below the editor; test
+  panel renamed and restyled. Responsive stacking retained.
+- cargo 67/67, renderer typecheck clean, frontend 7/7.
