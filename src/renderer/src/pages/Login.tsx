@@ -9,12 +9,16 @@ export default function Login() {
   const [confirmPassword, setConfirmPassword] = useState('')
   const [displayName, setDisplayName] = useState('')
   const [rememberMe, setRememberMe] = useState(true)
+  const [showPassword, setShowPassword] = useState(false)
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [checkingSession, setCheckingSession] = useState(true)
 
   useEffect(() => {
-    checkSessionAction().then(() => setCheckingSession(false))
+    checkSessionAction()
+      .catch(() => {})
+      .finally(() => setCheckingSession(false))
   }, [])
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -54,9 +58,7 @@ export default function Login() {
       <div className="w-full max-w-md">
         {/* Logo */}
         <div className="text-center mb-8">
-          <div className="w-16 h-16 mx-auto mb-4 rounded-lg bg-brass flex items-center justify-center">
-            <span className="material-symbols-outlined text-[32px] text-ink">account_balance</span>
-          </div>
+          <img src="/logo.png" alt="Zenith Finance" className="mx-auto mb-4 h-14 w-14 aspect-square drop-shadow-[0_10px_24px_rgba(0,0,0,0.45)]" />
           <h1 className="font-display text-[28px] font-semibold text-ivory">Zenith AI</h1>
           <p className="text-[13px] text-fog font-body mt-1">Finance Research Agent</p>
         </div>
@@ -64,18 +66,20 @@ export default function Login() {
         {/* Card */}
         <div className="bg-slate border border-hairline rounded-lg p-6">
           {/* Toggle */}
-          <div className="flex bg-ink rounded-[6px] p-0.5 border border-hairline mb-6">
+          <div className="mac-segmented mb-6 flex w-full" role="tablist" aria-label="Authentication mode">
             <button
               type="button"
               onClick={() => { setIsLogin(true); setError('') }}
-              className={`flex-1 py-2 text-[13px] font-medium rounded-[5px] font-body transition-colors ${isLogin ? 'bg-brass text-ink' : 'text-fog hover:text-ivory'}`}
+              aria-pressed={isLogin}
+              className="flex-1 py-[3px] text-[13px]"
             >
               Sign In
             </button>
             <button
               type="button"
               onClick={() => { setIsLogin(false); setError('') }}
-              className={`flex-1 py-2 text-[13px] font-medium rounded-[5px] font-body transition-colors ${!isLogin ? 'bg-brass text-ink' : 'text-fog hover:text-ivory'}`}
+              aria-pressed={!isLogin}
+              className="flex-1 py-[3px] text-[13px]"
             >
               Create Account
             </button>
@@ -118,31 +122,41 @@ export default function Login() {
 
             <div>
               <label className="block text-[12px] text-fog font-body mb-1.5">Password</label>
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full px-3 py-2.5 bg-ink border border-hairline rounded-[6px] text-[13px] text-ivory placeholder:text-ash font-body focus:border-brass"
-                placeholder="Enter password"
-                required
-                minLength={4}
-                autoComplete={isLogin ? 'current-password' : 'new-password'}
-              />
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full px-3 py-2.5 pr-10 bg-ink border border-hairline rounded-[6px] text-[13px] text-ivory placeholder:text-ash font-body focus:border-brass"
+                  placeholder="Enter password"
+                  required
+                  minLength={4}
+                  autoComplete={isLogin ? 'current-password' : 'new-password'}
+                />
+                <button type="button" onClick={() => setShowPassword(!showPassword)} aria-label={showPassword ? 'Hide password' : 'Show password'} className="absolute right-3 top-1/2 -translate-y-1/2 text-fog hover:text-ivory">
+                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">{showPassword ? 'visibility_off' : 'visibility'}</span>
+                </button>
+              </div>
             </div>
 
             {!isLogin && (
               <div>
                 <label className="block text-[12px] text-fog font-body mb-1.5">Confirm Password</label>
-                <input
-                  type="password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  className="w-full px-3 py-2.5 bg-ink border border-hairline rounded-[6px] text-[13px] text-ivory placeholder:text-ash font-body focus:border-brass"
-                  placeholder="Confirm password"
-                  required
-                  minLength={4}
-                  autoComplete="new-password"
-                />
+                <div className="relative">
+                  <input
+                    type={showConfirmPassword ? 'text' : 'password'}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    className="w-full px-3 py-2.5 pr-10 bg-ink border border-hairline rounded-[6px] text-[13px] text-ivory placeholder:text-ash font-body focus:border-brass"
+                    placeholder="Confirm password"
+                    required
+                    minLength={4}
+                    autoComplete="new-password"
+                  />
+                  <button type="button" onClick={() => setShowConfirmPassword(!showConfirmPassword)} aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'} className="absolute right-3 top-1/2 -translate-y-1/2 text-fog hover:text-ivory">
+                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">{showConfirmPassword ? 'visibility_off' : 'visibility'}</span>
+                  </button>
+                </div>
               </div>
             )}
 

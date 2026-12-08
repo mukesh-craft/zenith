@@ -1,8 +1,11 @@
 interface Api {
   // Chat
-  sendMessage: (payload: { message: string; conversationId?: string; mode?: string; fileIds?: string[]; analysisMode?: string }) => Promise<any>
+  sendMessage: (payload: { message: string; conversationId?: string; mode?: string; fileIds?: string[]; analysisMode?: string; provider?: string; model?: string }) => Promise<any>
+  cancelChat?: (conversationId: string) => Promise<any>
   onStreamChunk: (callback: (chunk: string) => void) => void
   onStreamEnd: (callback: () => void) => void
+  onReasoning: (callback: (text: string) => void) => void
+  onToolActivity: (callback: (activity: any) => void) => void
   removeStreamListeners: () => void
 
   // History
@@ -17,8 +20,8 @@ interface Api {
   saveApiKey: (provider: string, key: string) => Promise<boolean>
   validateApiKey: (provider: string, key: string) => Promise<boolean>
   getModels: (provider: string) => Promise<any[]>
-  getMode: () => Promise<'managed' | 'byok'>
-  setMode: (mode: 'managed' | 'byok') => Promise<boolean>
+  getMode: () => Promise<'byok'>
+  setMode: (mode: string) => Promise<boolean>
   setSetting: (key: string, value: string) => Promise<boolean>
   getSetting: (key: string) => Promise<string | null>
   clearAllData: () => Promise<boolean>
@@ -32,11 +35,13 @@ interface Api {
   deleteFile: (id: string) => Promise<boolean>
 
   // Agent status
-  onAgentStatus: (callback: (status: { phase: string; message: string; detail?: string; ts: number }) => void) => void
+  onAgentStatus: (callback: (status: { phase: string; message: string; detail?: string; ts: number; name?: string; status?: string; callId?: string; durationMs?: number }) => void) => void
+  onAgentConfirmRequest: (callback: (req: { id: string; tool: string; detail: string }) => void) => void
+  respondAgentConfirm: (id: string, approved: boolean) => Promise<boolean>
   removeAgentStatusListener: () => void
 
   // Dashboard command agent
-  runAgent: (command: string, mode?: string) => Promise<{ content: string; toolCalls: { name: string; arguments: Record<string, unknown>; result: string }[]; error?: string }>
+  runAgent: (command: string, mode?: string, provider?: string, model?: string) => Promise<{ content: string; toolCalls: { name: string; arguments: Record<string, unknown>; result: string }[]; error?: string; model?: string; provider?: string }>
 
   // Agent management (Agent Creator)
   getAgents: () => Promise<AgentInfo[]>
@@ -47,12 +52,29 @@ interface Api {
   getAgentHistory: (limit?: number) => Promise<AgentCommandInfo[]>
   clearAgentHistory: () => Promise<{ success?: boolean; error?: string }>
   getNewsGraph: (payload?: { live?: boolean; symbol?: string }) => Promise<NewsGraphInfo>
-  explainNewsNode: (payload: { node: { title: string; summary?: string; source?: string; tickers?: string[]; sector?: string; sentiment?: string }; neighbors: { title: string; reason: string }[] }) => Promise<{ story: string; connections: string; error?: string }>
+  explainNewsNode: (payload: { node: { title: string; summary?: string; source?: string; tickers?: string[]; sector?: string; url?: string; sentiment?: string }; neighbors: { title: string; reason: string }[] }) => Promise<{ story: string; connections: string; error?: string }>
   analyzeBacktest: (symbol: string, strategy: string, config?: any) => Promise<any>
   runStrategyLoop: (symbol: string, baseStrategy?: string, iterations?: number) => Promise<any>
 
   // App
   getVersion: () => Promise<string>
+  openBrowser: (url?: string) => Promise<boolean>
+  closeBrowser: () => Promise<boolean>
+  browserPanelOpen: (payload: any) => Promise<any>
+  browserPanelSetRect: (payload: any) => Promise<any>
+  browserPanelHide: () => Promise<any>
+  browserPanelNavigate: (url: string) => Promise<any>
+  browserPanelClose: () => Promise<any>
+  browserPanelState: () => Promise<any>
+  browserPanelEval: (script: string) => Promise<any>
+  browserPanelNewTab: (payload: any) => Promise<any>
+  browserPanelSwitch: (payload: any) => Promise<any>
+  browserPanelCloseTab: (payload: any) => Promise<any>
+  onBrowserTabsChanged: (callback: (payload: any) => void) => void
+  onBrowserHistory: (callback: (payload: any) => void) => void
+  onConversationTitle: (callback: (payload: any) => void) => void
+  onBrowserAgentOpen: (callback: (payload: { url?: string; action?: string }) => void) => void
+  onBrowserAgentAction: (callback: (payload: { url?: string; action?: string }) => void) => void
 
   // Auth
   register: (username: string, password: string, displayName: string) => Promise<{ user?: any; error?: string }>
@@ -80,7 +102,28 @@ interface Api {
   getBenchmarkQuestions: () => Promise<any[]>
   getBenchmarkRuns: () => Promise<any[]>
   saveBenchmarkRun: (modelName: string, provider: string, results: any[]) => Promise<any>
-  runBenchmarkQuestion: (question: string, provider: string, model: string) => Promise<any>
+  runBenchmarkQuestion: (question: string, provider: string, model: string, context?: string) => Promise<any>
+  brokerSetCredentials: (apiKey: string, apiSecret: string) => Promise<any>
+  brokerStatus: () => Promise<any>
+  brokerLoginUrl: () => Promise<string>
+  brokerExchangeToken: (requestToken: string) => Promise<any>
+  brokerSync: () => Promise<any>
+  brokerDisconnect: () => Promise<any>
+  memoryListSkills: () => Promise<any>
+  memoryDeleteSkill: (id: string) => Promise<any>
+  memoryClearSkills: () => Promise<any>
+  memoryConsolidate: () => Promise<any>
+  memoryRestoreBackup: (id: number) => Promise<any>
+  cronList: () => Promise<any>
+  cronCreate: (payload: any) => Promise<any>
+  cronRemove: (id: string) => Promise<any>
+  cronRunNow: (id: string) => Promise<any>
+  harnessOptimize: () => Promise<any>
+  harnessRuns: () => Promise<any>
+  harnessRevert: (id: string) => Promise<any>
+  backtestEvolve: (symbol: string, strategy: string, initialCapital: number, range: string, interval: string, config: any) => Promise<any>
+  localAutodetect: () => Promise<any>
+  effortOptions: () => Promise<any>
 
   // Market
   getMarketQuote: (symbol: string) => Promise<any>

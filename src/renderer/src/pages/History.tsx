@@ -2,14 +2,27 @@ import { useState, useEffect, useRef } from 'react'
 import { useChatStore } from '@/state/useChatStore'
 
 export default function History() {
-  const { conversations, loadConversations, deleteConversationAction } = useChatStore()
+  const { conversations, loadConversations, deleteConversationAction, currentPage, streamingByConv } = useChatStore()
   const [searchQuery, setSearchQuery] = useState('')
   const [isSearching, setIsSearching] = useState(false)
   const [isInputFocused, setIsInputFocused] = useState(false)
   const debounceRef = useRef<ReturnType<typeof setTimeout>>()
+  const searchInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     loadConversations()
+  }, [])
+
+  // Keep-alive pages don't remount: refresh when returning to History
+  // so chats created since the last visit show up immediately.
+  useEffect(() => {
+    if (currentPage === 'history' && !searchQuery.trim()) loadConversations()
+  }, [currentPage])
+
+  useEffect(() => {
+    const onFocusSearch = () => searchInputRef.current?.focus()
+    window.addEventListener('zenith:focus-history-search', onFocusSearch)
+    return () => window.removeEventListener('zenith:focus-history-search', onFocusSearch)
   }, [])
 
   useEffect(() => {
@@ -71,18 +84,15 @@ export default function History() {
 
   return (
     <div className="max-w-4xl mx-auto pb-20 md:pb-0">
-      <h2 className="font-display text-[22px] font-semibold text-ivory tracking-tight mb-6">
-        Chat History
-      </h2>
-
       {/* Search + Clear */}
       <div className="flex items-center justify-between gap-3 mb-8">
         <div className="flex-1 relative">
           <div className={`flex items-center gap-2 bg-slate rounded-full px-4 py-2.5 border transition-all duration-150 ${
-            isInputFocused ? 'border-brass' : 'border-hairline'
+            isInputFocused ? 'border-accent/60' : 'border-hairline'
           }`}>
             <span className="material-symbols-outlined text-[18px] text-fog">search</span>
             <input
+              ref={searchInputRef}
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -115,7 +125,14 @@ export default function History() {
                   className="flex items-center gap-4 py-3 border-b border-hairline hover:bg-white/[0.02] transition-colors group cursor-pointer"
                 >
                   <div className="flex flex-col items-center flex-shrink-0 w-3">
-                    <div className="w-[6px] h-[6px] rounded-full bg-brass/60" />
+                    {(streamingByConv as any)?.[conv.id] ? (
+                      <span className="relative flex h-2 w-2" role="img" aria-label="Running" title="Running">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#3CD1C6] opacity-60" />
+                        <span className="relative inline-flex rounded-full h-2 w-2 bg-[#3CD1C6]" />
+                      </span>
+                    ) : (
+                      <div className="w-[6px] h-[6px] rounded-full bg-accent/60" />
+                    )}
                   </div>
 
                   <span className="text-[12px] text-ash font-mono w-20 flex-shrink-0 font-tabular">

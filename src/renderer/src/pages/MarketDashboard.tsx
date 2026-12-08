@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { ComposedChart, Line, Area, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts'
 import { useChatStore } from '@/state/useChatStore'
+import { cacheGetStale, cacheSet } from '@/utils/pageCache'
+import { getCurrencySymbol } from '@/utils/currency'
 
 
 interface MarketQuote {
@@ -13,6 +15,24 @@ interface MarketQuote {
   volume?: number
   exchange?: string
   currency?: string
+}
+
+type WatchAssetType = 'stock' | 'index' | 'crypto' | 'currency'
+
+interface WatchItem {
+  symbol: string
+  name: string
+  assetType: WatchAssetType
+}
+
+function inferAssetType(symbol: string): WatchAssetType {
+  if (symbol.startsWith('^')) return 'index'
+  if (symbol.endsWith('=X')) return 'currency'
+  return 'stock'
+}
+
+function watchKey(item: { symbol: string; assetType: string }): string {
+  return item.assetType + ':' + item.symbol
 }
 
 interface CryptoQuote {
@@ -80,21 +100,12 @@ const TIME_RANGES = [
   { label: '1D', range: '1d', interval: '5m' },
   { label: '5D', range: '5d', interval: '15m' },
   { label: '1M', range: '1mo', interval: '1d' },
-  { label: '3M', range: '3mo', interval: '1d' },
   { label: '6M', range: '6mo', interval: '1d' },
+  { label: 'YTD', range: 'ytd', interval: '1d' },
   { label: '1Y', range: '1y', interval: '1d' },
   { label: '5Y', range: '5y', interval: '1wk' },
+  { label: 'Max', range: 'max', interval: '1mo' },
 ]
-
-function getCurrencySymbol(currency?: string): string {
-  if (!currency) return '$'
-  const c = currency.toUpperCase()
-  if (c === 'INR' || c === 'USDINR=X') return '₹'
-  if (c === 'EUR' || c === 'EURUSD=X' || c === 'EURINR=X') return '€'
-  if (c === 'GBP' || c === 'GBPUSD=X' || c === 'GBPINR=X') return '£'
-  if (c === 'JPY' || c === 'USDJPY=X' || c === 'JPYINR=X') return '¥'
-  return '$'
-}
 
 function formatPrice(price: number, currency?: string): string {
   if (price == null || isNaN(price)) return '--'
@@ -112,7 +123,9 @@ function formatChange(change: number): string {
 
 export default function MarketDashboard() {
   const setSelectedStock = useChatStore((s) => s.setSelectedStock)
-  const [watchlist, setWatchlist] = useState<string[]>([])
+  const [watchlist, setWatchlist] = useState<WatchItem[]>([])
+  const [watchQuotes, setWatchQuotes] = useState<Record<string, { price: number; change?: number; changePercent: number; currency?: string }>>({})
+  const watchlistRef = useRef<WatchItem[]>([])
   const [quotes, setQuotes] = useState<MarketQuote[]>([])
   const [currencies, setCurrencies] = useState<MarketQuote[]>([])
   const [crypto, setCrypto] = useState<CryptoQuote[]>([])
@@ -145,6 +158,42 @@ export default function MarketDashboard() {
     loadDashboard()
     loadWatchlist()
   }, [])
+
+  // Resolve live prices for watchlist items not in the loaded tab pools.
+  useEffect(() => {
+    if (activeTab !== 'watchlist' || watchlist.length === 0) return
+    let cancelled = false
+    ;(async () => {
+      const updates: Record<string, { price: number; change?: number; changePercent: number; currency?: string }> = {}
+      for (const item of watchlist) {
+        const key = watchKey(item)
+        if (watchQuotes[key]) continue
+        if (item.assetType === 'crypto') {
+          const known = crypto.find(c => c.id === item.symbol)
+          if (known) {
+            updates[key] = { price: known.price, changePercent: known.changePercent24h, currency: 'USD' }
+            continue
+          }
+          try {
+            const d = await window.api.getCoinDetail(item.symbol)
+            if (d?.price != null) updates[key] = { price: d.price, changePercent: d.priceChange24h ?? d.changePercent24h ?? 0, currency: 'USD' }
+          } catch {}
+        } else {
+          const known = [...quotes, ...currencies].find(q => q.symbol === item.symbol)
+          if (known) {
+            updates[key] = { price: known.price, change: known.change, changePercent: known.changePercent, currency: known.currency }
+            continue
+          }
+          try {
+            const q = await window.api.getStockQuoteForSearch(item.symbol)
+            if (q?.price != null) updates[key] = { price: q.price, change: q.change ?? 0, changePercent: q.changePercent ?? 0, currency: q.currency }
+          } catch {}
+        }
+      }
+      if (!cancelled && Object.keys(updates).length) setWatchQuotes(prev => ({ ...prev, ...updates }))
+    })()
+    return () => { cancelled = true }
+  }, [activeTab, watchlist, quotes, currencies, crypto])
 
   useEffect(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current)
@@ -194,7 +243,16 @@ export default function MarketDashboard() {
   }, [searchQuery])
 
   const loadDashboard = async () => {
-    setLoading(true)
+    const cached = cacheGetStale<{ indices: MarketQuote[]; crypto: CryptoQuote[]; currencies: MarketQuote[] }>('market-dashboard')
+    if (cached) {
+      setQuotes(cached.data.indices || [])
+      setCrypto(cached.data.crypto || [])
+      setCurrencies(cached.data.currencies || [])
+      setLoading(false)
+      if (cached.ageMs < 60_000) return
+    } else {
+      setLoading(true)
+    }
     try {
       const [indices, cryptoData, currencyData] = await Promise.all([
         window.api.getMarketIndices(),
@@ -204,6 +262,7 @@ export default function MarketDashboard() {
       setQuotes(indices || [])
       setCrypto(cryptoData || [])
       setCurrencies(currencyData || [])
+      cacheSet('market-dashboard', { indices: indices || [], crypto: cryptoData || [], currencies: currencyData || [] })
     } catch (e) { console.error(e) }
     setLoading(false)
   }
@@ -211,23 +270,51 @@ export default function MarketDashboard() {
   const loadWatchlist = async () => {
     try {
       const saved = await window.api.getSetting('marketWatchlist')
-      if (saved) {
-        const parsed = JSON.parse(saved)
-        // Clear old default watchlist that was shipped with the app
-        const oldDefaults = ['^GSPC', '^DJI', '^IXIC', '^NSEI', '^BSESN', 'AAPL', 'MSFT', 'GOOGL', 'AMZN', 'RELIANCE.NS', 'TCS.NS']
-        const cleaned = parsed.filter((s: string) => !oldDefaults.includes(s))
-        if (cleaned.length !== parsed.length) {
-          await saveWatchlist(cleaned)
-        } else {
-          setWatchlist(parsed)
-        }
+      if (!saved) return
+      const parsed = JSON.parse(saved)
+      if (!Array.isArray(parsed)) return
+      // Migrate legacy string[] entries to typed WatchItems.
+      const items: WatchItem[] = parsed
+        .map((entry: any) =>
+          typeof entry === 'string'
+            ? { symbol: entry, name: entry, assetType: inferAssetType(entry) }
+            : {
+                symbol: String(entry?.symbol || ''),
+                name: String(entry?.name || entry?.symbol || ''),
+                assetType: (entry?.assetType as WatchAssetType) || inferAssetType(String(entry?.symbol || '')),
+              }
+        )
+        .filter((i: WatchItem) => i.symbol)
+      // One-time cleanup ONLY when the saved list is exactly the old shipped
+      // default set. (Previous build filtered those symbols individually,
+      // which silently deleted user-added AAPL/RELIANCE.NS/index entries.)
+      const oldDefaults = ['^GSPC', '^DJI', '^IXIC', '^NSEI', '^BSESN', 'AAPL', 'MSFT', 'GOOGL', 'AMZN', 'RELIANCE.NS', 'TCS.NS']
+      const syms = items.map(i => i.symbol)
+      if (syms.length === oldDefaults.length && oldDefaults.every(x => syms.includes(x))) {
+        await saveWatchlist([])
+        return
       }
+      watchlistRef.current = items
+      setWatchlist(items)
     } catch {}
   }
 
-  const saveWatchlist = async (list: string[]) => {
+  const saveWatchlist = async (list: WatchItem[]) => {
+    watchlistRef.current = list
     setWatchlist(list)
     await window.api.setSetting('marketWatchlist', JSON.stringify(list))
+  }
+
+  const isWatched = useCallback((symbol: string, assetType: string) => {
+    return watchlist.some(w => w.symbol === symbol && w.assetType === assetType)
+  }, [watchlist])
+
+  const toggleWatchlist = async (item: WatchItem) => {
+    const exists = watchlistRef.current.some(w => w.symbol === item.symbol && w.assetType === item.assetType)
+    const next = exists
+      ? watchlistRef.current.filter(w => !(w.symbol === item.symbol && w.assetType === item.assetType))
+      : [...watchlistRef.current, item]
+    await saveWatchlist(next)
   }
 
   const selectAsset = useCallback(async (symbol: string, name: string) => {
@@ -265,18 +352,6 @@ export default function MarketDashboard() {
     }
   }
 
-  const addToWatchlist = async (symbol: string) => {
-    if (!watchlist.includes(symbol)) {
-      const newList = [...watchlist, symbol]
-      await saveWatchlist(newList)
-    }
-  }
-
-  const removeFromWatchlist = async (symbol: string) => {
-    const newList = watchlist.filter(s => s !== symbol)
-    await saveWatchlist(newList)
-  }
-
   const chartCurrency = selectedQuote?.currency
 
   const enhancedData = useMemo(() => {
@@ -294,11 +369,34 @@ export default function MarketDashboard() {
     }))
   }, [chartData, showSMA, showEMA, showBB])
 
+  const priceDomain = useMemo(() => {
+    const vals = enhancedData.map(d => d.close).filter(v => typeof v === 'number' && Number.isFinite(v))
+    if (!vals.length) return [0, 100] as [number, number]
+    const min = Math.min(...vals)
+    const max = Math.max(...vals)
+    const pad = (max - min) * 0.06 || Math.abs(max) * 0.01 || 1
+    return [min >= 0 ? Math.max(0, min - pad) : min - pad, max + pad] as [number, number]
+  }, [enhancedData])
+
+  const periodStats = useMemo(() => {
+    if (!enhancedData.length) return null
+    // 1D mirrors Google: quote day change vs previous close, not chart first->last.
+    if (selectedRange === '1d' && selectedQuote) {
+      return { points: selectedQuote.change, pct: selectedQuote.changePercent }
+    }
+    const first = enhancedData[0] as any
+    const base = Number(first?.prevClose ?? first?.open ?? first?.close)
+    const last = enhancedData[enhancedData.length - 1]?.close
+    if (!base || last == null) return null
+    return { points: last - base, pct: (last / base - 1) * 100 }
+  }, [enhancedData, selectedRange, selectedQuote])
+
+  const periodColor = periodStats ? (periodStats.pct >= 0 ? '#22c55e' : '#ef4444') : (selectedQuote != null && selectedQuote.change >= 0 ? '#22c55e' : '#ef4444')
+
   return (
     <div className="max-w-7xl mx-auto">
       <div className="flex items-center justify-between mb-6">
         <div>
-          <h2 className="font-display text-[22px] font-semibold text-ivory tracking-tight">Market Dashboard</h2>
           <span className="text-[12px] text-ash font-body">
             {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}
           </span>
@@ -307,20 +405,31 @@ export default function MarketDashboard() {
 
       {/* Search */}
       <div className="relative mb-6">
-        <div className="flex items-center gap-2 bg-slate rounded-[8px] px-4 py-3 border border-hairline focus-within:border-brass transition-colors">
+        <div className="flex items-center gap-2 bg-slate rounded-[8px] px-4 py-3 border border-hairline focus-within:border-accent/60 transition-colors">
           <span className="material-symbols-outlined text-[18px] text-fog">search</span>
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Escape') { setSearchQuery(''); setSearchResults([]) } }}
             placeholder="Search by ticker or company name (e.g., RELIANCE, Apple, Tata Motors)..."
-            className="bg-transparent border-none outline-none text-[14px] text-ivory placeholder:text-ash font-body w-full"
+            className="naked-input w-full border-none bg-transparent text-[14px] text-ivory shadow-none outline-none placeholder:text-ash font-body"
+            style={{ border: 'none', boxShadow: 'none', background: 'transparent' }}
           />
-          {isSearching && !aiResolving && <span className="text-[12px] text-brass">Searching...</span>}
-          {aiResolving && <span className="text-[12px] text-brass">Resolving with AI...</span>}
+          {searchQuery && (
+            <button
+              onClick={() => { setSearchQuery(''); setSearchResults([]); setSearchError('') }}
+              aria-label="Clear search"
+              className="shrink-0 text-ash hover:text-ivory transition-colors"
+            >
+              <span className="material-symbols-outlined text-[18px]">close</span>
+            </button>
+          )}
+          {isSearching && !aiResolving && <span className="text-[12px] text-accent">Searching...</span>}
+          {aiResolving && <span className="text-[12px] text-accent">Resolving with AI...</span>}
         </div>
         {searchResults.length > 0 && (
-          <div className="absolute top-full left-0 right-0 mt-1 bg-[#1a1a1a] border border-hairline rounded-[8px] shadow-2xl z-50 max-h-64 overflow-y-auto">
+          <div className="mac-popover absolute left-0 right-0 top-full z-50 mt-1 max-h-64 overflow-y-auto p-1">
             {searchResults.map((r, i) => (
               <button
                 key={i}
@@ -339,11 +448,11 @@ export default function MarketDashboard() {
                   <span
                     role="button"
                     tabIndex={0}
-                    onClick={(e) => { e.stopPropagation(); addToWatchlist(r.symbol) }}
-                    className="text-ash hover:text-brass transition-colors cursor-pointer"
-                    title="Add to watchlist"
+                    onClick={(e) => { e.stopPropagation(); toggleWatchlist({ symbol: r.symbol, name: r.name, assetType: r.type === 'INDEX' ? 'index' : r.type === 'CRYPTOCURRENCY' ? 'crypto' : r.type === 'CURRENCY' ? 'currency' : 'stock' }) }}
+                    className={isWatched(r.symbol, r.type === 'INDEX' ? 'index' : r.type === 'CRYPTOCURRENCY' ? 'crypto' : r.type === 'CURRENCY' ? 'currency' : 'stock') ? 'text-accent transition-colors cursor-pointer' : 'text-ash hover:text-accent transition-colors cursor-pointer'}
+                    title="Toggle watchlist"
                   >
-                    <span className="material-symbols-outlined" style={{ fontSize: 16 }}>add_circle</span>
+                    <span className="material-symbols-outlined" style={{ fontSize: 16 }}>{isWatched(r.symbol, r.type === 'INDEX' ? 'index' : r.type === 'CRYPTOCURRENCY' ? 'crypto' : r.type === 'CURRENCY' ? 'currency' : 'stock') ? 'bookmark' : 'add_circle'}</span>
                   </span>
                 </div>
               </button>
@@ -351,7 +460,7 @@ export default function MarketDashboard() {
           </div>
         )}
         {searchError && searchResults.length === 0 && !isSearching && (
-          <div className="absolute top-full left-0 right-0 mt-1 bg-obsidian border border-hairline rounded-[8px] shadow-2xl z-50 p-4">
+          <div className="mac-popover absolute left-0 right-0 top-full z-50 mt-1 p-4">
             <div className="flex items-center gap-2">
               <span className="material-symbols-outlined text-[16px] text-ash">info</span>
               <span className="text-[13px] text-ash">{searchError}</span>
@@ -360,9 +469,9 @@ export default function MarketDashboard() {
         )}
       </div>
 
-      <div className="grid grid-cols-12 gap-5">
+      <div className="resp-stack-12 grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Left: Chart + Selected Asset */}
-        <div className="col-span-8">
+        <div className="lg:col-span-8">
           {selectedAsset && selectedQuote ? (
             <div className="bg-obsidian border border-hairline rounded-[10px] p-5 mb-5">
               <div className="flex items-center justify-between mb-4">
@@ -378,16 +487,13 @@ export default function MarketDashboard() {
                 <div className="flex items-center gap-4">
                   <button
                     onClick={() => setSelectedStock({ symbol: selectedQuote.symbol, name: selectedQuote.name, assetType: selectedQuote.symbol.startsWith('^') ? 'index' : selectedQuote.symbol.endsWith('=X') ? 'currency' : 'stock' })}
-                    className="text-[12px] text-brass hover:text-ivory transition-colors font-body flex items-center gap-1"
+                    className="text-[12px] text-accent hover:text-ivory transition-colors font-body flex items-center gap-1"
                   >
                     <span className="material-symbols-outlined" style={{ fontSize: 14 }}>open_in_new</span>
                     View Details
                   </button>
                   <div className="text-right">
                     <div className="text-[22px] text-ivory font-display font-bold tabular-nums">{formatPrice(selectedQuote.price, chartCurrency)}</div>
-                    <div className={`text-[13px] font-body tabular-nums ${selectedQuote.change >= 0 ? 'text-gain' : 'text-loss'}`}>
-                      {formatChange(selectedQuote.change)}
-                    </div>
                   </div>
                 </div>
               </div>
@@ -399,7 +505,7 @@ export default function MarketDashboard() {
                     key={r.label}
                     onClick={() => changeRange(r.range, r.interval)}
                     className={`px-3 py-1.5 rounded text-[12px] font-body transition-colors ${
-                      selectedRange === r.range ? 'bg-brass/20 text-brass border border-brass/30' : 'text-ash hover:text-ivory border border-transparent'
+                      selectedRange === r.range ? 'bg-accent/15 text-accent border border-accent/30' : 'text-ash hover:text-ivory border border-transparent'
                     }`}
                   >
                     {r.label}
@@ -416,7 +522,7 @@ export default function MarketDashboard() {
                     key={label}
                     onClick={() => set(!on)}
                     className={`px-2.5 py-1.5 rounded text-[11px] font-body transition-colors ${
-                      on ? 'bg-brass/20 text-brass border border-brass/30' : 'text-ash/70 hover:text-ivory border border-transparent'
+                      on ? 'bg-accent/15 text-accent border border-accent/30' : 'text-ash/70 hover:text-ivory border border-transparent'
                     }`}
                   >
                     {label}
@@ -431,32 +537,37 @@ export default function MarketDashboard() {
                     data={enhancedData}
                     margin={{ top: 5, right: 5, left: 5, bottom: 5 }}
                   >
+                    <defs>
+                      <linearGradient id="mktPriceFill" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor={periodColor} stopOpacity={0.28} />
+                        <stop offset="100%" stopColor={periodColor} stopOpacity={0} />
+                      </linearGradient>
+                    </defs>
                     <CartesianGrid strokeDasharray="3 3" stroke="#222" vertical={false} />
                     <XAxis
                       dataKey="timestamp"
                       tickFormatter={(ts: number) => {
                         const dt = new Date(ts)
                         const isIntra = selectedRange === '1d' || selectedRange === '5d'
-                        return isIntra
-                          ? dt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
-                          : dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+                        if (isIntra) return dt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+                        if (selectedRange === '5y' || selectedRange === 'max') return String(dt.getFullYear())
+                        if (selectedRange === '1y') return dt.toLocaleDateString('en-US', { month: 'short' }) + ' ’' + String(dt.getFullYear()).slice(2)
+                        return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
                       }}
                       tick={{ fontSize: 10, fill: '#6b7280' }}
                       axisLine={false}
                       tickLine={false}
-                      minTickGap={40}
+                      minTickGap={60} tickMargin={10}
                     />
                     <YAxis
                       yAxisId="price"
-                      domain={['auto', 'auto']}
+                      domain={priceDomain}
+                      tickCount={5}
                       tick={{ fontSize: 10, fill: '#6b7280' }}
                       axisLine={false}
                       tickLine={false}
-                      tickFormatter={(v: number) => {
-                        if (Math.abs(v) >= 1000) return `${(v / 1000).toFixed(1)}k`
-                        return v.toFixed(0)
-                      }}
-                      width={50}
+                      tickFormatter={(v: number) => v.toLocaleString('en-US', { maximumFractionDigits: Math.abs(v) >= 100 ? 0 : 2 })}
+                      width={56}
                     />
                     <YAxis
                       yAxisId="vol"
@@ -467,6 +578,7 @@ export default function MarketDashboard() {
                       width={0}
                     />
                     <Tooltip
+                      cursor={{ stroke: '#525252', strokeDasharray: '4 4' }}
                       content={({ active, payload }) => {
                         if (!active || !payload || payload.length === 0) return null
                         const raw = payload.find((p) => p.dataKey === 'close') || payload[0]
@@ -505,7 +617,7 @@ export default function MarketDashboard() {
                     {showBB && (
                       <Area
                         yAxisId="price"
-                        type="monotone"
+                        type="linear"
                         dataKey="bbUpper"
                         stroke="none"
                         fill="#89ceff"
@@ -519,7 +631,7 @@ export default function MarketDashboard() {
                     {showBB && (
                       <Area
                         yAxisId="price"
-                        type="monotone"
+                        type="linear"
                         dataKey="bbLower"
                         stroke="none"
                         fill="#1a1a1a"
@@ -531,19 +643,22 @@ export default function MarketDashboard() {
                       />
                     )}
                     {showEMA && (
-                      <Line yAxisId="price" type="monotone" dataKey="ema50" stroke="#f59e0b" strokeWidth={1.5} dot={false} isAnimationActive={false} />
+                      <Line yAxisId="price" type="linear" dataKey="ema50" stroke="#f59e0b" strokeWidth={1.5} dot={false} isAnimationActive={false} />
                     )}
                     {showSMA && (
-                      <Line yAxisId="price" type="monotone" dataKey="sma20" stroke="#8b5cf6" strokeWidth={1.5} dot={false} isAnimationActive={false} />
+                      <Line yAxisId="price" type="linear" dataKey="sma20" stroke="#8b5cf6" strokeWidth={1.5} dot={false} isAnimationActive={false} />
                     )}
-                    <Line
+                    <Area
                       yAxisId="price"
-                      type="monotone"
+                      type="linear"
                       dataKey="close"
-                      stroke={selectedQuote.change >= 0 ? '#22c55e' : '#ef4444'}
+                      stroke={periodColor}
                       strokeWidth={2}
+                      fill="url(#mktPriceFill)"
+                      fillOpacity={1}
                       dot={false}
-                      activeDot={{ r: 5, fill: selectedQuote.change >= 0 ? '#22c55e' : '#ef4444', stroke: '#1a1a1a', strokeWidth: 2 }}
+                      isAnimationActive={false}
+                      activeDot={{ r: 5, fill: periodColor, stroke: '#1a1a1a', strokeWidth: 2 }}
                     />
                     {showVolume && (
                       <Bar yAxisId="vol" dataKey="volume" fill="#3b4252" opacity={0.5} isAnimationActive={false} />
@@ -552,35 +667,27 @@ export default function MarketDashboard() {
                 </ResponsiveContainer>
               </div>
 
-              {!watchlist.includes(selectedAsset) && (
-                <button
-                  onClick={() => addToWatchlist(selectedAsset)}
-                  className="mt-3 flex items-center gap-1.5 text-[12px] text-brass hover:text-ivory transition-colors"
-                >
-                  <span className="material-symbols-outlined" style={{ fontSize: 14 }}>add_circle</span>
-                  Add to Watchlist
-                </button>
-              )}
+              <button
+                onClick={() => toggleWatchlist({ symbol: selectedAsset, name: selectedQuote.name, assetType: inferAssetType(selectedAsset) })}
+                className="mt-3 flex items-center gap-1.5 text-[12px] text-accent hover:text-ivory transition-colors"
+              >
+                <span className="material-symbols-outlined" style={{ fontSize: 14 }}>{isWatched(selectedAsset, inferAssetType(selectedAsset)) ? 'bookmark' : 'add_circle'}</span>
+                {isWatched(selectedAsset, inferAssetType(selectedAsset)) ? 'Remove from Watchlist' : 'Add to Watchlist'}
+              </button>
             </div>
-          ) : (
-            <div className="bg-obsidian border border-hairline rounded-[10px] p-8 mb-5 flex flex-col items-center justify-center h-80">
-              <span className="material-symbols-outlined text-[40px] text-ash/30 mb-3">candlestick_chart</span>
-              <p className="text-[14px] text-fog font-body">Search or select an asset to view its chart</p>
-              <p className="text-[12px] text-ash font-body mt-1">Click any ticker below, or use AI Find to resolve company names</p>
-            </div>
-          )}
+          ) : null}
 
           {/* Tabs */}
-          <div className="flex items-center gap-1 mb-4 border-b border-hairline pb-2">
+          <div className="resp-tabs flex items-center gap-1 mb-4 border-b border-hairline pb-2">
             {(['indices', 'crypto', 'currencies', 'watchlist'] as const).map(tab => (
               <button
                 key={tab}
                 onClick={() => setActiveTab(tab)}
                 className={`px-4 py-2 rounded-[6px] text-[13px] font-body transition-colors capitalize ${
-                  activeTab === tab ? 'bg-brass/10 text-brass border border-brass/20' : 'text-ash hover:text-ivory'
+                  activeTab === tab ? 'bg-accent/10 text-accent border border-accent/20' : 'text-ash hover:text-ivory'
                 }`}
               >
-                {tab}
+                {tab === 'watchlist' && watchlist.length > 0 ? 'Watchlist (' + watchlist.length + ')' : tab}
               </button>
             ))}
           </div>
@@ -598,31 +705,27 @@ export default function MarketDashboard() {
                   <button
                     key={q.symbol}
                     onClick={() => setSelectedStock({ symbol: q.symbol, name: q.name, assetType: 'index' })}
-                    className={`flex items-center justify-between px-4 py-3 rounded-[8px] transition-colors border ${
-                      selectedAsset === q.symbol ? 'bg-brass/5 border-brass/20' : 'bg-obsidian/50 border-hairline hover:bg-white/[0.02]'
+                    className={`resp-market-grid px-4 py-3 rounded-[8px] transition-colors border ${
+                      selectedAsset === q.symbol ? 'bg-accent/5 border-accent/20' : 'bg-obsidian/50 border-hairline hover:bg-white/[0.02]'
                     }`}
                   >
-                    <div className="flex items-center gap-3">
-                      <span className="text-[13px] text-ivory font-mono font-medium w-20">{q.symbol.replace('^', '')}</span>
-                      <span className="text-[12px] text-ash font-body">{q.name}</span>
-                    </div>
-                    <div className="flex items-center gap-4">
-                      <span className="text-[13px] text-ivory font-mono tabular-nums">{formatPrice(q.price, q.currency)}</span>
-                      <span className={`text-[12px] font-mono tabular-nums w-28 text-right ${q.change >= 0 ? 'text-gain' : 'text-loss'}`}>
+                    <span className="mkt-sym text-[13px] text-ivory font-mono font-medium">{q.symbol.replace('^', '')}</span>
+                    <span className="mkt-name resp-hide-narrow text-[12px] text-ash font-body truncate">{q.name}</span>
+                    <span className="mkt-price text-[13px] text-ivory font-mono tabular-nums">{formatPrice(q.price, q.currency)}</span>
+                      <span className={`text-[12px] font-mono tabular-nums mkt-change text-right ${q.change >= 0 ? 'text-gain' : 'text-loss'}`}>
                         {formatChange(q.change)}
                       </span>
                       <span
                         role="button"
                         tabIndex={0}
-                        onClick={(e) => { e.stopPropagation(); watchlist.includes(q.symbol) ? removeFromWatchlist(q.symbol) : addToWatchlist(q.symbol) }}
-                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); watchlist.includes(q.symbol) ? removeFromWatchlist(q.symbol) : addToWatchlist(q.symbol) } }}
-                        className="text-ash hover:text-brass transition-colors"
+                        onClick={(e) => { e.stopPropagation(); toggleWatchlist({ symbol: q.symbol, name: q.name, assetType: 'index' }) }}
+                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); toggleWatchlist({ symbol: q.symbol, name: q.name, assetType: 'index' }) } }}
+                        className={'mkt-book ' + (isWatched(q.symbol, 'index') ? 'text-accent transition-colors' : 'text-ash hover:text-accent transition-colors')}
                       >
                         <span className="material-symbols-outlined" style={{ fontSize: 16 }}>
-                          {watchlist.includes(q.symbol) ? 'bookmark' : 'bookmark_border'}
+                          {isWatched(q.symbol, 'index') ? 'bookmark' : 'bookmark_border'}
                         </span>
-                      </span>
-                    </div>
+                    </span>
                   </button>
                 ))}
               </div>
@@ -636,20 +739,27 @@ export default function MarketDashboard() {
                 <button
                   key={c.id}
                   onClick={() => setSelectedStock({ symbol: c.id, name: c.name, assetType: 'crypto' })}
-                  className={`flex items-center justify-between px-4 py-3 rounded-[8px] transition-colors border ${
-                    selectedAsset === c.id ? 'bg-brass/5 border-brass/20' : 'bg-obsidian/50 border-hairline hover:bg-white/[0.02]'
+                  className={`resp-market-grid px-4 py-3 rounded-[8px] transition-colors border ${
+                    selectedAsset === c.id ? 'bg-accent/5 border-accent/20' : 'bg-obsidian/50 border-hairline hover:bg-white/[0.02]'
                   }`}
                 >
-                  <div className="flex items-center gap-3">
-                    <span className="text-[13px] text-ivory font-mono font-medium w-12">{c.symbol}</span>
-                    <span className="text-[12px] text-ash font-body">{c.name}</span>
-                  </div>
-                  <div className="flex items-center gap-4">
-                    <span className="text-[13px] text-ivory font-mono tabular-nums">${c.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                    <span className={`text-[12px] font-mono tabular-nums w-28 text-right ${c.changePercent24h >= 0 ? 'text-gain' : 'text-loss'}`}>
+                  <span className="mkt-sym text-[13px] text-ivory font-mono font-medium">{c.symbol}</span>
+                  <span className="mkt-name resp-hide-narrow text-[12px] text-ash font-body truncate">{c.name}</span>
+                  <span className="mkt-price text-[13px] text-ivory font-mono tabular-nums">${c.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                    <span className={`text-[12px] font-mono tabular-nums mkt-change text-right ${c.changePercent24h >= 0 ? 'text-gain' : 'text-loss'}`}>
                       {c.changePercent24h >= 0 ? '+' : ''}{c.changePercent24h.toFixed(2)}%
                     </span>
-                  </div>
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      onClick={(e) => { e.stopPropagation(); toggleWatchlist({ symbol: c.id, name: c.name, assetType: 'crypto' }) }}
+                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); toggleWatchlist({ symbol: c.id, name: c.name, assetType: 'crypto' }) } }}
+                      className={'mkt-book ' + (isWatched(c.id, 'crypto') ? 'text-accent transition-colors' : 'text-ash hover:text-accent transition-colors')}
+                    >
+                      <span className="material-symbols-outlined" style={{ fontSize: 16 }}>
+                        {isWatched(c.id, 'crypto') ? 'bookmark' : 'bookmark_border'}
+                      </span>
+                  </span>
                 </button>
               ))}
             </div>
@@ -668,20 +778,27 @@ export default function MarketDashboard() {
                   <button
                     key={q.symbol}
                     onClick={() => setSelectedStock({ symbol: q.symbol, name: q.name, assetType: 'currency' })}
-                    className={`flex items-center justify-between px-4 py-3 rounded-[8px] transition-colors border ${
-                      selectedAsset === q.symbol ? 'bg-brass/5 border-brass/20' : 'bg-obsidian/50 border-hairline hover:bg-white/[0.02]'
+                    className={`resp-market-grid px-4 py-3 rounded-[8px] transition-colors border ${
+                      selectedAsset === q.symbol ? 'bg-accent/5 border-accent/20' : 'bg-obsidian/50 border-hairline hover:bg-white/[0.02]'
                     }`}
                   >
-                    <div className="flex items-center gap-3">
-                      <span className="text-[13px] text-ivory font-mono font-medium w-20">{q.symbol.replace('=X', '')}</span>
-                      <span className="text-[12px] text-ash font-body">{q.name}</span>
-                    </div>
-                    <div className="flex items-center gap-4">
-                      <span className="text-[13px] text-ivory font-mono tabular-nums">{formatPrice(q.price, q.currency)}</span>
-                      <span className={`text-[12px] font-mono tabular-nums w-28 text-right ${q.change >= 0 ? 'text-gain' : 'text-loss'}`}>
+                    <span className="mkt-sym text-[13px] text-ivory font-mono font-medium">{q.symbol.replace('=X', '')}</span>
+                    <span className="mkt-name resp-hide-narrow text-[12px] text-ash font-body truncate">{q.name}</span>
+                    <span className="mkt-price text-[13px] text-ivory font-mono tabular-nums">{formatPrice(q.price, q.currency)}</span>
+                      <span className={`text-[12px] font-mono tabular-nums mkt-change text-right ${q.change >= 0 ? 'text-gain' : 'text-loss'}`}>
                         {formatChange(q.change)}
                       </span>
-                    </div>
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        onClick={(e) => { e.stopPropagation(); toggleWatchlist({ symbol: q.symbol, name: q.name, assetType: 'currency' }) }}
+                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); toggleWatchlist({ symbol: q.symbol, name: q.name, assetType: 'currency' }) } }}
+                        className={'mkt-book ' + (isWatched(q.symbol, 'currency') ? 'text-accent transition-colors' : 'text-ash hover:text-accent transition-colors')}
+                      >
+                        <span className="material-symbols-outlined" style={{ fontSize: 16 }}>
+                          {isWatched(q.symbol, 'currency') ? 'bookmark' : 'bookmark_border'}
+                        </span>
+                    </span>
                   </button>
                 ))
               )}
@@ -695,35 +812,34 @@ export default function MarketDashboard() {
                 <div className="text-center py-8">
                   <span className="material-symbols-outlined text-[32px] text-ash/30 mb-2 block">bookmark_border</span>
                   <p className="text-[13px] text-ash">Your watchlist is empty.</p>
-                  <p className="text-[12px] text-fog mt-1">Click the bookmark icon on any stock to add it here.</p>
+                  <p className="text-[12px] text-fog mt-1">Use the bookmark icon on any index, stock, crypto or currency to add it here. It is saved to your profile.</p>
                 </div>
               ) : (
-                watchlist.map(symbol => {
-                  const q = [...quotes, ...currencies].find(q => q.symbol === symbol)
+                watchlist.map(item => {
+                  const wq = watchQuotes[watchKey(item)]
+                  const typeLabel = item.assetType === 'index' ? 'INDEX' : item.assetType === 'crypto' ? 'CRYPTO' : item.assetType === 'currency' ? 'FX' : 'STOCK'
                   return (
-                    <div key={symbol} className="flex items-center justify-between px-4 py-3 rounded-[8px] bg-obsidian/50 border border-hairline">
+                    <div key={watchKey(item)} className="resp-market-row flex items-center justify-between gap-3 px-4 py-3 rounded-[8px] bg-obsidian/50 border border-hairline">
                       <button
-                        onClick={() => setSelectedStock({ symbol, name: q?.name || symbol, assetType: symbol.startsWith('^') ? 'index' : symbol.endsWith('=X') ? 'currency' : 'stock' })}
-                        className="flex items-center gap-3 flex-1 text-left"
+                        onClick={() => setSelectedStock({ symbol: item.symbol, name: item.name, assetType: item.assetType })}
+                        className="flex items-center gap-3 flex-1 min-w-0 text-left"
                       >
-                        <span className="text-[13px] text-ivory font-mono font-medium w-20">{symbol.replace('^', '').replace('=X', '')}</span>
-                        <span className="text-[12px] text-ash font-body">{q?.name || symbol}</span>
+                        <span className="text-[13px] text-ivory font-mono font-medium shrink-0">{item.symbol.replace('^', '').replace('=X', '')}</span>
+                        <span className="text-[10px] text-accent bg-accent/10 px-1.5 py-0.5 rounded shrink-0">{typeLabel}</span>
+                        <span className="resp-hide-narrow text-[12px] text-ash font-body truncate">{item.name}</span>
                       </button>
-                      <div className="flex items-center gap-4">
-                        {q ? (
+                      <div className="flex items-center gap-4 shrink-0">
+                        {wq ? (
                           <>
-                            <span className="text-[13px] text-ivory font-mono tabular-nums">{formatPrice(q.price, q.currency)}</span>
-                            <span className={`text-[12px] font-mono tabular-nums w-28 text-right ${q.change >= 0 ? 'text-gain' : 'text-loss'}`}>
-                              {formatChange(q.change)}
+                            <span className="mkt-price text-[13px] text-ivory font-mono tabular-nums">{formatPrice(wq.price, wq.currency)}</span>
+                            <span className={'text-[12px] font-mono tabular-nums mkt-change text-right ' + (wq.changePercent >= 0 ? 'text-gain' : 'text-loss')}>
+                              {wq.changePercent >= 0 ? '+' : ''}{wq.changePercent.toFixed(2)}%
                             </span>
                           </>
                         ) : (
-                          <span className="text-[12px] text-ash">Click to load</span>
+                          <span className="text-[12px] text-ash">Loading…</span>
                         )}
-                        <button
-                          onClick={() => removeFromWatchlist(symbol)}
-                          className="text-ash hover:text-loss transition-colors"
-                        >
+                        <button onClick={() => toggleWatchlist(item)} className="text-ash hover:text-loss transition-colors" title="Remove from watchlist">
                           <span className="material-symbols-outlined" style={{ fontSize: 16 }}>close</span>
                         </button>
                       </div>
@@ -736,7 +852,7 @@ export default function MarketDashboard() {
         </div>
 
         {/* Right sidebar */}
-        <div className="col-span-4">
+        <div className="lg:col-span-4">
           <div className="bg-obsidian border border-hairline rounded-[10px] p-4">
             <h3 className="text-[13px] text-ash font-body uppercase tracking-wider mb-3">Market Movers</h3>
             {quotes.length > 0 ? (
@@ -747,9 +863,12 @@ export default function MarketDashboard() {
                     onClick={() => setSelectedStock({ symbol: q.symbol, name: q.name, assetType: 'index' })}
                     className="w-full flex items-center justify-between py-1.5 hover:bg-white/[0.02] rounded px-2 transition-colors"
                   >
-                    <span className="text-[12px] text-ivory font-mono">{q.symbol.replace('^', '')}</span>
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span className="text-[12px] text-ivory font-mono shrink-0">{q.symbol.replace('^', '')}</span>
+                      <span className="text-[11px] text-ash font-body truncate">{q.name}</span>
+                    </span>
                     <span className={`text-[12px] font-mono ${q.changePercent >= 0 ? 'text-gain' : 'text-loss'}`}>
-                      {q.change >= 0 ? '+' : ''}{q.change.toFixed(2)}
+                      {q.changePercent >= 0 ? '+' : ''}{q.changePercent.toFixed(2)}%
                     </span>
                   </button>
                 ))}

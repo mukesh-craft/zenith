@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts'
 
 interface ChainRow { strike: number; lastPrice: number; bid: number; ask: number; volume: number; openInterest: number; impliedVolatility: number; delta: number; gamma: number; vega: number; theta: number; rho: number; inTheMoney: boolean }
@@ -8,7 +8,12 @@ interface Leg { type: 'call' | 'put'; side: 'buy' | 'sell'; strike: number; prem
 
 export default function OptionsLab() {
   const [symbol, setSymbol] = useState('RELIANCE.NS')
+  const [symbolInput, setSymbolInput] = useState('RELIANCE.NS')
+  const [suggestions, setSuggestions] = useState<any[]>([])
+  const [searching, setSearching] = useState(false)
   const [chain, setChain] = useState<Chain | null>(null)
+  const chainRef = useRef<Chain | null>(null)
+  const [expirations, setExpirations] = useState<string[]>([])
   const [expiration, setExpiration] = useState<string>('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -33,19 +38,66 @@ export default function OptionsLab() {
       const c = await window.api.getOptionChain(sym.trim(), exp || undefined)
       if (c && !c.error) {
         setChain(c)
+        chainRef.current = c
+        if (c.expirations?.length) setExpirations(c.expirations)
         if (!exp && c.expirations?.length) setExpiration(c.expiration)
         setS(c.underlyingPrice || 100)
       } else {
-        setChain(null)
-        setError(c?.error ? String(c.error) : `No option chain for "${sym}". Try a symbol with listed options (e.g. RELIANCE.NS, INFY.NS, AAPL).`)
+        // keep previous chain visible on transient errors
+        setError((chainRef.current ? 'Showing the previous chain. ' : '') + (c?.error ? String(c.error) : `No option chain for "${sym}". Try a symbol with listed options (e.g. RELIANCE.NS, INFY.NS, AAPL).`))
       }
     } catch (e: any) {
-      setChain(null)
-      setError(e?.message || 'Failed to load option chain')
+      // keep previous chain visible on transient errors
+      setError((chainRef.current ? 'Showing the previous chain. ' : '') + (e?.message || 'Failed to load option chain'))
     } finally { setLoading(false) }
   }, [])
 
   useEffect(() => { loadChain(symbol, expiration) }, [loadChain])
+
+  useEffect(() => {
+    const qtext = symbolInput.trim()
+    if (qtext.length < 2 || qtext === symbol) { setSuggestions([]); return }
+    let cancelled = false
+    const timer = setTimeout(async () => {
+      setSearching(true)
+      try {
+        let results: any[] = []
+        try { results = await window.api.searchMarketSymbols(qtext) } catch {}
+        if (!cancelled && (!results || results.length === 0)) {
+          try {
+            const ai = await window.api.aiSearchTickers(qtext)
+            const tick = ai?.tickers || []
+            results = tick.map((x: any) => ({ symbol: x.symbol || '', name: x.name || x.symbol || '', exchange: x.exchange || '', type: x.assetType || 'EQUITY' }))
+          } catch {}
+        }
+        if (cancelled) return
+        const filtered = (results || []).filter((r: any) => r?.symbol && r.type !== 'CRYPTOCURRENCY' && r.type !== 'CURRENCY')
+        setSuggestions(filtered.slice(0, 8))
+      } finally {
+        if (!cancelled) setSearching(false)
+      }
+    }, 350)
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [symbolInput, symbol])
+
+  const pickSymbol = (ticker: string) => {
+    const t = ticker.trim()
+    if (!t) return
+    setSymbol(t)
+    setSymbolInput(t)
+    setSuggestions([])
+    setExpiration('')
+    loadChain(t, '')
+  }
+
+  const submitSymbol = () => {
+    if (suggestions.length > 0) { pickSymbol(suggestions[0].symbol); return }
+    const t = symbolInput.trim()
+    if (!t || t === symbol) { setSuggestions([]); return }
+    setSymbol(t)
+    setExpiration('')
+    loadChain(t, '')
+  }
 
   const priceSingle = useCallback(async () => {
     if (![S, K, days, r, sigma].every((v) => Number.isFinite(v))) { setPriced(null); return }
@@ -72,19 +124,42 @@ export default function OptionsLab() {
   }
   const removeLeg = (i: number) => setLegs(legs.filter((_, idx) => idx !== i))
 
-  const card = 'bg-ink/60 border border-hairline rounded-xl p-4'
-  const label = 'text-[11px] uppercase tracking-wide text-fog/60'
-  const inputCls = 'bg-ink border border-hairline rounded-md px-2 py-1 text-sm text-fog outline-none focus:border-brass w-full'
+  const payoffStats = useMemo(() => {
+    const bes: number[] = []
+    let hi = -Infinity
+    let lo = Infinity
+    for (let i = 0; i < payoff.length; i++) {
+      hi = Math.max(hi, payoff[i].pnl)
+      lo = Math.min(lo, payoff[i].pnl)
+      if (i > 0) {
+        const a = payoff[i - 1]
+        const b = payoff[i]
+        if ((a.pnl < 0 && b.pnl >= 0) || (a.pnl > 0 && b.pnl <= 0)) {
+          const x = a.underlying + (0 - a.pnl) * (b.underlying - a.underlying) / Math.max(1e-9, b.pnl - a.pnl)
+          bes.push(Math.round(x * 100) / 100)
+        }
+      }
+    }
+    return { breakevens: bes, maxProfit: payoff.length ? hi : 0, maxLoss: payoff.length ? lo : 0 }
+  }, [payoff])
+
+  const card = 'rounded-[12px] border border-white/[0.08] bg-white/[0.02] p-5'
+  const label = 'text-[11px] uppercase tracking-wide text-ash font-body'
+  const inputCls = 'bg-black/40 border border-white/[0.08] rounded-[8px] px-2.5 py-1.5 text-sm text-ivory font-body outline-none focus:border-accent/70 w-full'
 
   return (
-    <div className="min-h-screen bg-ink text-fog font-body p-4 md:p-6 max-w-[1400px] mx-auto">
-      <h1 className="text-2xl font-display text-brass mb-1">Options Lab</h1>
-      <p className="text-sm text-fog/60 mb-5">Black-Scholes pricing, live option chains, Greeks, and multi-leg strategy payoff modeling.</p>
+    <div className="max-w-6xl mx-auto">
+      <div className="flex items-center justify-end mb-5 flex-wrap gap-2">
+        <div className="flex items-center gap-2">
+          <span className="material-symbols-outlined text-accent" style={{ fontSize: 20 }}>candlestick_chart</span>
+          <span className="text-[11px] text-fog font-body">Greeks backfilled from Black-Scholes when a feed omits them</span>
+        </div>
+      </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+      <div className="resp-stack-12 grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* Pricer */}
         <div className={card}>
-          <h2 className="text-sm font-semibold text-brass mb-3">Option Pricer (Black-Scholes)</h2>
+          <h3 className="text-[14px] font-semibold text-ivory font-body mb-3">Option Pricer (Black-Scholes)</h3>
           <div className="grid grid-cols-2 gap-3">
             <div><div className={label}>Spot (S)</div><input className={inputCls} type="number" value={S} onChange={(e) => setS(+e.target.value)} /></div>
             <div><div className={label}>Strike (K)</div><input className={inputCls} type="number" value={K} onChange={(e) => setK(+e.target.value)} /></div>
@@ -101,23 +176,32 @@ export default function OptionsLab() {
             <div className="mt-4 text-[12px] text-loss bg-loss/10 border border-loss/30 rounded-md px-3 py-2 font-body">{priced.error}</div>
           )}
           {priced && !priced.error && (
-            <div className="mt-4 grid grid-cols-3 gap-2 text-center">
-              <div className="rounded-lg bg-brass/10 p-2"><div className={label}>Price</div><div className="text-lg font-semibold text-brass">{priced.price?.toFixed(2)}</div></div>
-              <div className="rounded-lg bg-ink/40 p-2"><div className={label}>IV (implied)</div><div className="text-lg">{priced.impliedVol?.toFixed(3)}</div></div>
-              <div className="rounded-lg bg-ink/40 p-2"><div className={label}>Delta</div><div className="text-lg">{priced.greeks?.delta?.toFixed(3)}</div></div>
-              <div className="rounded-lg bg-ink/40 p-2"><div className={label}>Gamma</div><div className="text-lg">{priced.greeks?.gamma?.toFixed(4)}</div></div>
-              <div className="rounded-lg bg-ink/40 p-2"><div className={label}>Vega</div><div className="text-lg">{priced.greeks?.vega?.toFixed(3)}</div></div>
-              <div className="rounded-lg bg-ink/40 p-2"><div className={label}>Theta</div><div className="text-lg">{priced.greeks?.theta?.toFixed(3)}</div></div>
+            <div className="resp-greeks mt-4 grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-lg bg-accent/10 p-2"><div className={label}>Price</div><div className="text-lg font-semibold text-accent tabular-nums">{priced.price?.toFixed(2)}</div></div>
+              <div className="rounded-lg bg-black/40/60 border border-hairline p-2"><div className={label}>Sigma (vol)</div><div className="text-lg text-ivory tabular-nums">{priced.impliedVol?.toFixed(3)}</div></div>
+              <div className="rounded-lg bg-black/40/60 border border-hairline p-2"><div className={label}>Delta</div><div className="text-lg text-ivory tabular-nums">{priced.greeks?.delta?.toFixed(3)}</div></div>
+              <div className="rounded-lg bg-black/40/60 border border-hairline p-2"><div className={label}>Gamma</div><div className="text-lg text-ivory tabular-nums">{priced.greeks?.gamma?.toFixed(4)}</div></div>
+              <div className="rounded-lg bg-black/40/60 border border-hairline p-2"><div className={label}>Vega</div><div className="text-lg text-ivory tabular-nums">{priced.greeks?.vega?.toFixed(3)}</div></div>
+              <div className="rounded-lg bg-black/40/60 border border-hairline p-2"><div className={label}>Theta</div><div className="text-lg text-ivory tabular-nums">{priced.greeks?.theta?.toFixed(3)}</div></div>
+              <div className="rounded-lg bg-black/40/60 border border-hairline p-2"><div className={label}>Rho</div><div className="text-lg text-ivory tabular-nums">{priced.greeks?.rho?.toFixed(3)}</div></div>
+            </div>
+          )}
+          {priced && !priced.error && typeof priced.breakeven === 'number' && (
+            <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-[12px] font-body">
+              <span className="text-fog">Intrinsic <b className="text-ivory tabular-nums">{priced.intrinsicValue?.toFixed(2)}</b></span>
+              <span className="text-fog">Time value <b className="text-ivory tabular-nums">{priced.extrinsicValue?.toFixed(2)}</b></span>
+              <span className="text-fog">Breakeven <b className="text-accent tabular-nums">{priced.breakeven?.toFixed(2)}</b></span>
+              <span className="text-fog">Moneyness <b className="text-ivory tabular-nums">{priced.moneynessPct?.toFixed(1)}%</b></span>
             </div>
           )}
         </div>
 
         {/* Strategy builder */}
         <div className={card}>
-          <h2 className="text-sm font-semibold text-brass mb-3">Strategy Builder</h2>
+          <h3 className="text-[14px] font-semibold text-ivory font-body mb-3">Strategy Builder</h3>
           <div className="flex gap-2 mb-3">
-            <button onClick={() => addLeg('call')} className="px-3 py-1.5 rounded-md bg-emerald-500/20 text-emerald-300 text-xs">+ Long Call</button>
-            <button onClick={() => addLeg('put')} className="px-3 py-1.5 rounded-md bg-rose-500/20 text-rose-300 text-xs">+ Long Put</button>
+            <button onClick={() => addLeg('call')} className="px-3 py-1.5 rounded-md bg-gain/15 text-gain text-xs font-body">+ Long Call</button>
+            <button onClick={() => addLeg('put')} className="px-3 py-1.5 rounded-md bg-loss/15 text-loss text-xs font-body">+ Long Put</button>
           </div>
           <div className="space-y-2 max-h-44 overflow-auto">
             {legs.map((l, i) => (
@@ -141,12 +225,22 @@ export default function OptionsLab() {
                 <LineChart data={payoff} margin={{ top: 10, right: 10, bottom: 0, left: -20 }}>
                   <XAxis dataKey="underlying" tick={{ fill: '#9aa0a6', fontSize: 10 }} />
                   <YAxis tick={{ fill: '#9aa0a6', fontSize: 10 }} />
-                  <Tooltip contentStyle={{ background: '#1a1a1a', border: '1px solid #333', fontSize: 12 }} />
+                  <Tooltip contentStyle={{ background: '#1c1c1e', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 8, fontSize: 12 }} />
                   <ReferenceLine y={0} stroke="#666" />
-                  <ReferenceLine x={S} stroke="#d4af37" strokeDasharray="3 3" />
-                  <Line type="monotone" dataKey="pnl" stroke="#d4af37" dot={false} strokeWidth={2} />
+                  <ReferenceLine x={S} stroke="#3CD1C6" strokeDasharray="3 3" />
+                  <Line type="monotone" dataKey="pnl" stroke="#3CD1C6" dot={false} strokeWidth={2} />
                 </LineChart>
               </ResponsiveContainer>
+            </div>
+          )}
+          {payoff.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[12px] font-body">
+              {payoffStats.breakevens.length > 0 && (
+                <span className="text-fog">{payoffStats.breakevens.length > 1 ? 'Breakevens' : 'Breakeven'} <b className="text-accent tabular-nums">{payoffStats.breakevens.map((b) => b.toFixed(2)).join(' · ')}</b></span>
+              )}
+              <span className="text-fog">Max profit <b className="text-gain tabular-nums">{payoffStats.maxProfit.toFixed(0)}</b></span>
+              <span className="text-fog">Max loss <b className="text-loss tabular-nums">{payoffStats.maxLoss.toFixed(0)}</b></span>
+              <span className="text-ash text-[10px]">At expiry, per contract (100-unit multiplier)</span>
             </div>
           )}
         </div>
@@ -155,15 +249,28 @@ export default function OptionsLab() {
       {/* Live chain */}
       <div className={card + ' mt-5'}>
         <div className="flex flex-wrap items-end gap-3 mb-3">
-          <div className="w-44"><div className={label}>Symbol</div>
-            <input className={inputCls} value={symbol} onChange={(e) => setSymbol(e.target.value)} onBlur={() => loadChain(symbol, '')} onKeyDown={(e) => { if (e.key === 'Enter') loadChain(symbol, '') }} />
+          <div className="relative w-56">
+            <div className={label}>Symbol <span className="normal-case text-[10px]">(type a company name)</span></div>
+            <input className={inputCls} value={symbolInput} placeholder="Reliance, AAPL, TCS…" onChange={(e) => setSymbolInput(e.target.value)} onBlur={submitSymbol} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); submitSymbol() } }} />
+            {searching && <div className="absolute right-2 top-9 text-[10px] text-ash font-body">Searching…</div>}
+            {suggestions.length > 0 && (
+              <div className="mac-popover absolute left-0 right-0 top-full z-50 mt-1 max-h-64 overflow-y-auto p-1">
+                {suggestions.map((r, i) => (
+                  <button key={i} onMouseDown={(e) => { e.preventDefault(); pickSymbol(r.symbol) }} className="w-full px-3 py-2 flex items-center justify-between hover:bg-white/[0.04] rounded text-left">
+                    <span className="min-w-0"><span className="text-[12px] text-ivory font-mono font-medium">{r.symbol}</span><span className="text-[11px] text-ash ml-2">{r.name}</span></span>
+                    <span className="text-[10px] text-fog bg-white/[0.06] px-1.5 py-0.5 rounded shrink-0 ml-2">{r.exchange || r.type || ''}</span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
           <div className="w-44"><div className={label}>Expiration</div>
-            <select className={inputCls} value={expiration} onChange={(e) => { setExpiration(e.target.value); loadChain(symbol, e.target.value) }}>
-              {chain?.expirations?.map((e) => <option key={e} value={e}>{e}</option>)}
+            <select className={inputCls + ' [color-scheme:dark]'} value={expiration} onChange={(e) => { setExpiration(e.target.value); loadChain(symbol, e.target.value) }}>
+              {(expirations.length ? expirations : chain?.expirations || []).map((e) => <option key={e} value={e}>{e}</option>)}
+              {expiration && !(expirations.length ? expirations : chain?.expirations || []).includes(expiration) && <option value={expiration}>{expiration}</option>}
             </select>
           </div>
-          <button onClick={() => loadChain(symbol, expiration)} className="px-3 py-1.5 rounded-md bg-brass/20 text-brass text-xs">{loading ? 'Loading…' : 'Refresh'}</button>
+          <button onClick={() => loadChain(symbol, expiration)} className="rounded-[8px] bg-accent font-semibold text-[#04211E] transition hover:brightness-110 px-3 py-1.5 text-xs font-body">{loading ? 'Loading…' : 'Refresh'}</button>
           {chain && <span className="text-xs text-fog/60">Spot: <b className="text-fog">{chain.underlyingPrice?.toFixed(2)}</b></span>}
         </div>
         {error && !loading && (
@@ -172,25 +279,29 @@ export default function OptionsLab() {
         {!chain && !loading && !error && (
           <div className="mb-3 text-[12px] text-fog/60 font-body">Enter a symbol with listed options and press Enter to load its chain.</div>
         )}
+        <div className="text-[11px] text-ash font-body mb-2">Click any strike to load it into the pricer. ITM strikes are highlighted.</div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {['calls', 'puts'].map((side) => (
             <div key={side}>
-              <h3 className="text-xs font-semibold uppercase text-fog/60 mb-2">{side === 'calls' ? 'Calls' : 'Puts'}</h3>
-              <div className="overflow-auto max-h-80">
-                <table className="w-full text-xs">
-                  <thead className="text-fog/50 sticky top-0 bg-ink">
-                    <tr><th className="text-left p-1">Strike</th><th className="text-right p-1">Last</th><th className="text-right p-1">IV</th><th className="text-right p-1">Δ</th><th className="text-right p-1">γ</th><th className="text-right p-1">Θ</th><th className="text-right p-1">OI</th></tr>
+              <h3 className="text-xs font-semibold uppercase text-ash font-body mb-2">{side === 'calls' ? 'Calls' : 'Puts'}</h3>
+              <div className="overflow-auto max-h-80 rounded-lg border border-hairline">
+                <table className="w-full text-xs font-mono tabular-nums">
+                  <thead className="text-ash sticky top-0 bg-white/[0.03]">
+                    <tr><th className="text-left p-2">Strike</th><th className="text-right p-2">Last</th><th className="text-right p-2">Bid</th><th className="text-right p-2">Ask</th><th className="text-right p-2">IV</th><th className="text-right p-2">Δ</th><th className="text-right p-2">γ</th><th className="text-right p-2">Vega</th><th className="text-right p-2">Θ</th><th className="text-right p-2">OI</th></tr>
                   </thead>
                   <tbody>
                     {(chain?.[side as 'calls' | 'puts'] || []).map((row, i) => (
-                      <tr key={i} className="border-t border-hairline/50 hover:bg-ink/40 cursor-pointer" onClick={() => { setK(row.strike); setS(chain!.underlyingPrice); }}>
-                        <td className="p-1">{row.strike}</td>
-                        <td className="p-1 text-right">{row.lastPrice?.toFixed(2)}</td>
-                        <td className="p-1 text-right">{row.impliedVolatility ? (row.impliedVolatility * 100).toFixed(1) + '%' : '—'}</td>
-                        <td className="p-1 text-right">{row.delta?.toFixed(2)}</td>
-                        <td className="p-1 text-right">{row.gamma?.toFixed(3)}</td>
-                        <td className="p-1 text-right">{row.theta?.toFixed(2)}</td>
-                        <td className="p-1 text-right">{row.openInterest}</td>
+                      <tr key={i} className="border-t border-hairline/50 hover:bg-white/[0.04] cursor-pointer" onClick={() => { setK(row.strike); setS(chain!.underlyingPrice); }}>
+                        <td className={row.inTheMoney ? 'p-2 text-accent font-semibold' : 'p-2 text-ivory'}>{row.strike}</td>
+                        <td className="p-2 text-right text-ivory">{row.lastPrice?.toFixed(2)}</td>
+                        <td className="p-2 text-right text-fog">{row.bid?.toFixed(2)}</td>
+                        <td className="p-2 text-right text-fog">{row.ask?.toFixed(2)}</td>
+                        <td className="p-2 text-right text-fog">{row.impliedVolatility ? (row.impliedVolatility * 100).toFixed(1) + '%' : '—'}</td>
+                        <td className="p-2 text-right text-fog">{row.delta?.toFixed(2)}</td>
+                        <td className="p-2 text-right text-fog">{row.gamma?.toFixed(3)}</td>
+                        <td className="p-2 text-right text-fog">{row.vega?.toFixed(2)}</td>
+                        <td className="p-2 text-right text-fog">{row.theta?.toFixed(2)}</td>
+                        <td className="p-2 text-right text-fog">{row.openInterest}</td>
                       </tr>
                     ))}
                   </tbody>

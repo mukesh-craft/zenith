@@ -1,164 +1,553 @@
-@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap');
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
+/*
+ * Native macOS look on the web stack:
+ * - AMOLED black (#000) content canvas
+ * - Vibrancy-style materials ONLY for chrome: sidebar, toolbar, menus,
+ *   popovers (HIG: materials separate foreground chrome from content)
+ * - System fonts (SF), 13px default, macOS blue accent + focus ring
+ * - Standard controls: inset text fields, popup-button selects,
+ *   segmented controls, overlay scrollbars
+ */
+
 :root {
-  font-family: 'IBM Plex Sans', system-ui, sans-serif;
-  color: #EDEAE2;
-  background-color: #0D0F12;
-  --shadow-resting: 0 1px 2px rgba(0,0,0,0.4), 0 1px 0 rgba(255,255,255,0.02) inset;
-  --shadow-hover: 0 4px 14px rgba(0,0,0,0.35);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', Arial, sans-serif;
+  color: #f5f5f7;
+  background-color: #000000;
+  --mac-accent: #3CD1C6;
+  color-scheme: dark;
+  --mac-hairline: rgba(255, 255, 255, 0.09);
 }
 
 body {
   margin: 0;
   min-height: 100vh;
   overflow: hidden;
+  background: #000000;
+  color: #f5f5f7;
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: rgba(60, 209, 198, 0.85);
+  color: #ffffff;
 }
 
 .font-tabular {
   font-variant-numeric: tabular-nums;
 }
 
+/* --- Materials (chrome only) --- */
+
+.mac-sidebar {
+  background: #000;
+  backdrop-filter: saturate(180%) blur(24px);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  border-right: 1px solid var(--mac-hairline);
+}
+
+.mac-toolbar {
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: saturate(180%) blur(24px);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  border-bottom: 1px solid var(--mac-hairline);
+}
+
+.mac-menu-popover {
+  background: rgba(40, 40, 42, 0.88);
+  backdrop-filter: saturate(180%) blur(24px);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+  padding: 4px;
+}
+
+.mac-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 10px;
+  border-radius: 5px;
+  font-size: 13px;
+  line-height: 20px;
+  color: #e8e8ea;
+  text-align: left;
+  cursor: default;
+}
+
+.mac-menu-item:hover:not(:disabled) {
+  background: var(--mac-accent);
+  color: #ffffff;
+}
+
+.mac-menu-item:hover:not(:disabled) .material-symbols-outlined {
+  color: #ffffff;
+}
+
+.mac-menu-item:disabled {
+  color: #6d6d72;
+  cursor: default;
+}
+
+.mac-menu-separator {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.09);
+  margin: 4px 10px;
+}
+
+.mac-popover {
+  background: rgba(28, 28, 30, 0.92);
+  backdrop-filter: saturate(180%) blur(24px);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+}
+
+/* --- Segmented control (macOS style) --- */
+
+.mac-segmented {
+  display: inline-flex;
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.mac-segmented > button {
+  flex: 1;
+  padding: 3px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 400;
+  color: #a1a1a6;
+  line-height: 18px;
+}
+
+.mac-segmented > button[data-selected='true'],
+.mac-segmented > button[aria-pressed='true'] {
+  background: linear-gradient(180deg, #5d5d60, #4c4c4f);
+  color: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4), inset 0 0.5px 0 rgba(255, 255, 255, 0.12);
+}
+
+.mac-segmented > button:active {
+  background: rgba(255, 255, 255, 0.16);
+}
+
 @layer components {
   .bg-sidebar-gradient {
-    background: linear-gradient(180deg, #12151A 0%, #0A0C0F 100%);
+    background: linear-gradient(180deg, #131315 0%, #0a0a0c 100%);
   }
 
+  /* Grouped-content card: tertiary fill on black, hairline border */
   .card {
-    background-color: #15181D;
-    border: 1px solid rgba(255,255,255,0.07);
-    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.045);
+    border: 1px solid var(--mac-hairline);
+    border-radius: 10px;
   }
 
   .card-raised {
-    background-color: #1C2027;
-    border: 1px solid rgba(255,255,255,0.07);
-    border-radius: 8px;
+    background: #1c1c1e;
+    border: 1px solid var(--mac-hairline);
+    border-radius: 10px;
   }
 
+  /* Prominent button: macOS accent fill, white label, press state */
   .btn-brass {
-    background-color: #C7A24A;
-    color: #0D0F12;
-    border: none;
-    border-radius: 6px;
-    font-weight: 600;
-    transition: background-color 150ms ease;
-  }
-  .btn-brass:hover {
-    background-color: #b89540;
-  }
-
-  .btn-outline {
-    background-color: transparent;
-    color: #8C9099;
-    border: 1px solid rgba(255,255,255,0.07);
+    background: linear-gradient(180deg, #12A594, #0B8F84);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 6px;
     font-weight: 500;
-    transition: color 150ms ease;
+    box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.2), 0 1px 2px rgba(0, 0, 0, 0.35);
+    transition: filter 120ms ease;
   }
-  .btn-outline:hover {
-    color: #C1594F;
+  .btn-brass:hover:not(:disabled) {
+    filter: brightness(1.12);
+  }
+  .btn-brass:active:not(:disabled) {
+    filter: brightness(0.92);
+  }
+  .btn-brass:disabled {
+    opacity: 0.4;
+  }
+
+  .btn-primary {
+    background: linear-gradient(180deg, #12A594, #0B8F84);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 6px;
+    font-weight: 500;
+    box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.2), 0 1px 2px rgba(0, 0, 0, 0.35);
+    transition: filter 120ms ease;
+  }
+  .btn-primary:hover:not(:disabled) {
+    filter: brightness(1.12);
+  }
+  .btn-primary:active:not(:disabled) {
+    filter: brightness(0.92);
+  }
+  .btn-primary:disabled {
+    opacity: 0.4;
+  }
+
+  /* Standard (secondary) macOS button */
+  .btn-outline {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.06));
+    color: #f5f5f7;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 6px;
+    font-weight: 400;
+    box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.08), 0 1px 2px rgba(0, 0, 0, 0.3);
+    transition: background 120ms ease;
+  }
+  .btn-outline:hover:not(:disabled) {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.09));
+  }
+  .btn-outline:active:not(:disabled) {
+    background: rgba(255, 255, 255, 0.04);
+  }
+  .btn-outline:disabled {
+    opacity: 0.4;
+  }
+
+  .btn-secondary {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.06));
+    color: #f5f5f7;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 6px;
+    font-weight: 400;
+    box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.08), 0 1px 2px rgba(0, 0, 0, 0.3);
+    transition: background 120ms ease;
+  }
+  .btn-secondary:hover:not(:disabled) {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.09));
+  }
+  .btn-secondary:active:not(:disabled) {
+    background: rgba(255, 255, 255, 0.04);
+  }
+  .btn-secondary:disabled {
+    opacity: 0.4;
   }
 
   .brass-tag {
-    background-color: rgba(199,162,74,0.14);
-    color: #C7A24A;
+    background: rgba(60, 209, 198, 0.15);
+    color: #6EE7DC;
     border-radius: 4px;
     padding: 2px 6px;
-    font-family: 'IBM Plex Mono', monospace;
+    font-family: ui-monospace, 'SF Mono', Menlo, monospace;
     font-size: 11px;
     font-weight: 500;
     letter-spacing: 0.05em;
     text-transform: uppercase;
   }
 
+  /* Solid content surfaces (no glass in the content layer) */
   .glass-card {
-    background-color: #15181D;
-    border: 1px solid rgba(255,255,255,0.07);
-    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.045);
+    border: 1px solid var(--mac-hairline);
+    border-radius: 10px;
   }
 
   .glass-panel {
-    background: #15181D;
-    border: 1px solid rgba(255,255,255,0.07);
-    border-radius: 8px;
+    background: #0a0a0c;
+    border: 1px solid var(--mac-hairline);
+    border-radius: 10px;
   }
 
   .glass-modal {
-    background-color: #15181D;
-    border: 1px solid rgba(255,255,255,0.07);
-    border-radius: 8px;
+    background: #1c1c1e;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 12px;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+  }
+}
+
+@layer base {
+  /* Inset text fields (used unless a page sets its own fill) */
+  :where(input[type='text'], input[type='email'], input[type='password'], input[type='number'], input[type='search'], input[type='url'], textarea) {
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 6px;
+    box-shadow: none;
+    color: #f5f5f7;
+    font-size: 13px;
   }
 
-  .btn-primary {
-    background-color: #C7A24A;
-    color: #0D0F12;
-    border: none;
-    border-radius: 6px;
-    font-weight: 600;
-  }
-  .btn-primary:hover {
-    background-color: #b89540;
+  input::placeholder,
+  textarea::placeholder {
+    color: #7d7d82;
   }
 
-  .btn-secondary {
-    background-color: transparent;
-    color: #8C9099;
-    border: 1px solid rgba(255,255,255,0.07);
+  :where(input[type='text'], input[type='email'], input[type='password'], input[type='number'], input[type='search'], input[type='url'], textarea):focus,
+  :where(select):focus {
+    border-color: rgba(60, 209, 198, 0.65);
+    box-shadow: none;
+    outline: none;
+  }
+
+  /* Borderless inputs embedded in a styled container (e.g. market search).
+     Plain selectors + !important: layer order alone was not enough to beat
+     the base input/focus rules above (double-outline bug). */
+  input.naked-input,
+  input.naked-input:focus {
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    /* WKWebView draws its own native focus ring for text inputs unless the
+       native appearance is removed; without this a second inner highlight
+       appears inside the container's single focus ring. */
+    -webkit-appearance: none !important;
+    appearance: none !important;
+    outline: none !important;
+  }
+
+  /* Popup-button selects */
+  :where(select) {
+    appearance: none;
+    -webkit-appearance: none;
+    background-color: rgba(255, 255, 255, 0.06);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23a1a1a6' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 10px center;
+    border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 6px;
+    box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.08), 0 1px 2px rgba(0, 0, 0, 0.3);
+    color: #f5f5f7;
+    font-size: 13px;
+    padding-right: 28px;
   }
-  .btn-secondary:hover {
-    color: #EDEAE2;
-    border-color: rgba(255,255,255,0.15);
+
+  :where(select) option {
+    background-color: #1c1c1e;
+    color: #f5f5f7;
   }
+
+  :where(button) {
+    cursor: default;
+  }
+}
+
+/* Chat textarea lives inside the pill container — it must never draw its own box. */
+.chatbox-textarea {
+  border: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+}
+.chatbox-textarea:focus {
+  border: none !important;
+  box-shadow: none !important;
+  outline: none !important;
 }
 
 .material-symbols-outlined {
   font-variation-settings:
     'FILL' 0,
-    'wght' 400,
+    'wght' 450,
     'GRAD' 0,
     'opsz' 24;
+  vertical-align: middle;
+  user-select: none;
 }
 
-@keyframes marquee {
-  0% { transform: translateX(0); }
-  100% { transform: translateX(-50%); }
-}
-
+/* Overlay-style scrollbars: thin, translucent, floating */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 
 ::-webkit-scrollbar-track {
-  background: rgba(255,255,255,0.02);
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255,255,255,0.1);
-  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.22);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255,255,255,0.2);
+  background: rgba(255, 255, 255, 0.38);
+  background-clip: padding-box;
+  border: 2px solid transparent;
 }
 
-*, *::before, *::after {
-  box-shadow: none !important;
-  outline: none !important;
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
-input:focus, textarea:focus, select:focus, button:focus {
-  outline: none !important;
-  box-shadow: none !important;
-  ring: none !important;
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
 
-*:focus-visible {
-  outline: none !important;
+/* Keyboard focus ring (WCAG 2.4.7) — macOS accent glow */
+button:focus-visible,
+a:focus-visible,
+[role='button']:focus-visible,
+input[type='checkbox']:focus-visible,
+input[type='radio']:focus-visible,
+select:focus-visible {
+  outline: 1px solid rgba(60, 209, 198, 0.55) !important;
+  outline-offset: 1px;
   box-shadow: none !important;
+}
+
+/* Motion system (Apple HIG-inspired): short ease-out entrances,
+   spring-like overshoot only for popovers, transform+opacity only.
+   prefers-reduced-motion below neutralizes all of it. */
+@keyframes zenith-fade-up {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes zenith-pop-in {
+  from { opacity: 0; transform: scale(0.96) translateY(2px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+@keyframes zenith-menu-in {
+  from { opacity: 0; transform: scale(0.97) translateY(-2px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+@keyframes zenith-panel-in {
+  from { opacity: 0; transform: translateX(14px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.mac-menu-popover {
+  animation: zenith-menu-in 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: top right;
+}
+.msg-in { animation: zenith-fade-up 0.2s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.pop-in { animation: zenith-pop-in 0.18s cubic-bezier(0.34, 1.4, 0.64, 1) both; }
+.page-enter { animation: zenith-fade-up 0.22s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.panel-in { animation: zenith-panel-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.stagger-in > * { animation: zenith-fade-up 0.26s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.stagger-in > *:nth-child(2) { animation-delay: 0.04s; }
+.stagger-in > *:nth-child(3) { animation-delay: 0.08s; }
+.stagger-in > *:nth-child(4) { animation-delay: 0.12s; }
+.stagger-in > *:nth-child(5) { animation-delay: 0.16s; }
+.stagger-in > *:nth-child(6) { animation-delay: 0.2s; }
+.stagger-in > *:nth-child(7) { animation-delay: 0.24s; }
+.stagger-in > *:nth-child(8) { animation-delay: 0.28s; }
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Responsive page layouts: respond to the main-area CONTAINER width, not
+   the window width - opening the browser panel narrows the container
+   while the window (and its breakpoint) stays wide. resp-* hooks below
+   collapse/stack grids before text can overlap or clip. */
+.zenith-page { container-type: inline-size; }
+
+@container (max-width: 1080px) {
+  .resp-stack-12 { grid-template-columns: minmax(0, 1fr) !important; }
+  .resp-stack-12 > * { grid-column: span 1 / span 1 !important; }
+}
+
+@container (max-width: 900px) {
+  .resp-stats-4 { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+  .resp-leader-stats { gap: 0.75rem !important; }
+}
+
+@container (max-width: 760px) {
+  .resp-hide-narrow { display: none !important; }
+}
+
+.resp-greeks > div { min-width: 0; }
+.resp-greeks > div > div:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: clamp(13px, 2.4cqw, 18px);
+}
+
+/* Grid/flex blowout guard: items may shrink below content size instead
+   of forcing tracks wide and clipping at narrow container widths. */
+.zenith-page .grid > *:not(.material-symbols-outlined):not(svg):not(img), .zenith-page .flex > *:not(.material-symbols-outlined):not(svg):not(img) { min-width: 0; }
+
+.resp-stat-value {
+  font-size: clamp(13px, 3.2cqw, 18px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container (max-width: 760px) {
+  .resp-stack-2 { grid-template-columns: minmax(0, 1fr) !important; }
+  .resp-asset-row { flex-direction: column; align-items: flex-start !important; gap: 2px; }
+}
+
+/* Extreme narrow widths (panel dragged wide): rows wrap instead of
+   overlapping; fixed-width change column relaxes; chat composer drops
+   the effort label (icon remains) so model + send always fit. */
+.mkt-change { width: 7rem; }
+
+@container (max-width: 640px) {
+  .resp-market-row { flex-wrap: wrap; row-gap: 6px; }
+  .resp-market-row .mkt-change { width: auto !important; }
+  .resp-effort-label { display: none !important; }
+  .resp-tabs { flex-wrap: wrap; }
+  .resp-hint-row { flex-wrap: wrap; }
+}
+
+/* Market rows as grid areas: cells can never overlap at any width. */
+.resp-market-grid { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; align-items: center; column-gap: 12px; }
+
+@container (max-width: 640px) {
+  .resp-market-grid { grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "sym name book" "price change book"; row-gap: 2px; }
+  .resp-market-grid .mkt-sym { grid-area: sym; }
+  .resp-market-grid .mkt-name { grid-area: name; }
+  .resp-market-grid .mkt-price { grid-area: price; }
+  .resp-market-grid .mkt-change { grid-area: change; width: auto !important; }
+  .resp-market-grid .mkt-book { grid-area: book; }
+}
+
+/* Extreme narrow market rows: never let price/change glyphs overlap -
+   ellipsize between 481-640px, stack to three lines below 480px. */
+.resp-market-grid { overflow: hidden; }
+
+@container (max-width: 640px) {
+  .resp-market-grid .mkt-price, .resp-market-grid .mkt-change,
+  .resp-market-row .mkt-price, .resp-market-row .mkt-change {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+@container (max-width: 480px) {
+  .resp-market-grid { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "sym book" "price book" "change book"; row-gap: 1px; }
+}
+
+/* Narrow-container text safety: media never exceeds its box, long words
+   wrap instead of spilling at small widths. */
+.zenith-page img, .zenith-page svg, .zenith-page canvas, .zenith-page video { max-width: 100%; }
+
+@container (max-width: 760px) {
+  .resp-text-safe p, .resp-text-safe li, .resp-text-safe span { overflow-wrap: anywhere; }
+}
+
+@container (max-width: 900px) {
+  .resp-run-btn { overflow: hidden; overflow-wrap: anywhere; font-size: 12px; }
+}
+
+@container (max-width: 480px) {
+  .resp-hide-xs { display: none !important; }
+  .resp-leader-row { flex-direction: column; align-items: stretch; gap: 4px; }
+  .resp-leader-row .resp-leader-stats { justify-content: space-between; width: 100%; }
 }

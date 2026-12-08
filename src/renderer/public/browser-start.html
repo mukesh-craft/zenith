@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>New tab</title>
+<style>
+html,body{margin:0;height:100%;background:#000;color:#f5f5f2;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',sans-serif;}
+.wrap{max-width:640px;margin:0 auto;padding:34px 22px 40px;box-sizing:border-box;}
+form{display:flex;align-items:center;gap:10px;height:44px;border-radius:10px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.04);padding:0 14px;}
+form:focus-within{border-color:rgba(60,209,198,.65);}
+form svg{flex:0 0 auto;opacity:.55;}
+input{flex:1;min-width:0;background:transparent;border:0;outline:none;color:#f5f5f2;font-size:14px;}
+input::placeholder{color:#8e8e93;}
+h2{margin:30px 0 8px;font-size:13px;font-weight:500;color:#a9a9a4;}
+.row{display:flex;align-items:center;gap:10px;padding:9px 6px;border-radius:8px;text-decoration:none;color:#ececea;font-size:13.5px;}
+.row:hover{background:rgba(255,255,255,.05);}
+.row img{width:16px;height:16px;border-radius:4px;flex:0 0 auto;}
+.row .ttl{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.row .dom{color:#8e8e93;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.empty{color:#636366;font-size:12.5px;padding:6px;}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h2>Recent</h2>
+<div id="recent-list">
+<div class="empty">No recent pages. Pages you visit will appear here.</div>
+</div>
+</div>
+<script>
+window.__zenithSetRecent = function (items) {
+  try {
+    var list = document.getElementById('recent-list');
+    if (!list || !items) return;
+    list.innerHTML = '';
+    if (!items.length) { var e = document.createElement('div'); e.className = 'empty'; e.textContent = 'No recent pages. Pages you visit will appear here.'; list.appendChild(e); return; }
+    items.slice(0, 10).forEach(function (it) {
+      var a = document.createElement('a'); a.href = it.url; a.className = 'row';
+      var img = document.createElement('img'); img.alt = '';
+      img.src = 'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(it.domain || '') + '&sz=32';
+      img.onerror = function () { img.style.display = 'none'; };
+      var t = document.createElement('span'); t.className = 'ttl'; t.textContent = it.title || it.domain || it.url;
+      var d = document.createElement('span'); d.className = 'dom'; d.textContent = it.domain ? ' \u00b7 ' + it.domain : '';
+      a.appendChild(img); a.appendChild(t); a.appendChild(d); list.appendChild(a);
+    });
+  } catch (e) {}
+};
+try {
+  var saved = JSON.parse(localStorage.getItem('zenithPanelHistory') || '[]');
+  if (saved && saved.length) window.__zenithSetRecent(saved);
+} catch (e) {}
+</script>
+</body>
+</html>

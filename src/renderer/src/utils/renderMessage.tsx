@@ -1,5 +1,17 @@
-import React from 'react'
-import { InteractiveChart } from '@/components/InteractiveChart'
+import React, { lazy, Suspense } from 'react'
+import { escapeHtml, isSafeHttpUrl } from './safeHtml'
+import { cleanChatText } from './chatText'
+
+// Links open in the Zenith Browser panel (active tab), never dead target=_blank.
+export function openUrlInZenithBrowser(url: string) {
+  if (!/^https?:\/\//i.test(url)) return
+  window.dispatchEvent(new CustomEvent('zenith:open-browser-url', { detail: { url } }))
+}
+
+// Loaded on demand: chart.js only ships when an answer actually contains a chart.
+const InteractiveChart = lazy(() =>
+  import('@/components/InteractiveChart').then((m) => ({ default: m.InteractiveChart }))
+)
 
 interface Block {
   type: 'paragraph' | 'table' | 'blank' | 'code' | 'list' | 'heading' | 'svg' | 'chart' | 'math'
@@ -10,6 +22,23 @@ interface Block {
   ordered?: boolean
   items?: { text: string; indent: number }[]
   chartData?: { type: string; title: string; labels: string[]; values: number[] }
+}
+
+const SECTION_TITLES = new Set([
+  'snapshot', 'fundamentals', 'valuation', 'calculated values', 'calculations',
+  'news & drivers', 'news and drivers', 'drivers', 'key drivers',
+  'social sentiment', 'sentiment', 'simulation', 'monte carlo simulation',
+  'risks', 'risk factors', 'what to watch next', 'what to watch', 'summary',
+  'conclusion', 'portfolio', 'holdings', 'backtest', 'strategy', 'outlook',
+  'technical analysis', 'price action', 'verdict', 'recommendation', 'thesis',
+  'key takeaways',
+])
+
+function isTableLine(line: string): boolean {
+  const t = line.trim()
+  if (!t.includes('|')) return false
+  const nonEmpty = t.split('|').filter(c => c.trim().length > 0).length
+  return nonEmpty >= 2
 }
 
 function parseBlocks(content: string): Block[] {
@@ -33,10 +62,10 @@ function parseBlocks(content: string): Block[] {
       continue
     }
 
-    if (/^(\|.*\|)\s*$/.test(line)) {
+    if (isTableLine(line)) {
       const tableRows: string[][] = []
-      while (i < lines.length && /^(\|.*\|)\s*$/.test(lines[i])) {
-        if (/^\|[\s-:|]+\|\s*$/.test(lines[i])) {
+      while (i < lines.length && isTableLine(lines[i])) {
+        if (/^\|[\s\-:|]+\|?$/.test(lines[i].trim()) || /^[-\s:|]+$/.test(lines[i].trim())) {
           i++
           continue
         }
@@ -50,6 +79,19 @@ function parseBlocks(content: string): Block[] {
           blocks.push({ type: 'paragraph', content: row.join(' | ') })
         }
       }
+      continue
+    }
+
+    if (line.trim().startsWith('<svg')) {
+      const svgLines = [line]
+      let joined = line
+      while (!joined.includes('</svg>') && i + 1 < lines.length) {
+        i++
+        joined += '\n' + lines[i]
+        svgLines.push(lines[i])
+      }
+      i++
+      blocks.push({ type: 'svg', content: svgLines.join('\n') })
       continue
     }
 
@@ -106,6 +148,15 @@ function parseBlocks(content: string): Block[] {
       continue
     }
 
+    {
+      const cand = line.trim().replace(/:\s*$/, '')
+      if (cand.length <= 40 && cand.split(/\s+/).length <= 5 && SECTION_TITLES.has(cand.toLowerCase())) {
+        blocks.push({ type: 'heading', level: 2, content: cand })
+        i++
+        continue
+      }
+    }
+
     if (/^#{1,6}\s/.test(line)) {
       const m = line.match(/^(#{1,6})\s+(.*)/)
       if (m) {
@@ -120,7 +171,7 @@ function parseBlocks(content: string): Block[] {
       i < lines.length &&
       lines[i].trim() !== '' &&
       !/^#{1,6}\s/.test(lines[i]) &&
-      !/^(\|.*\|)\s*$/.test(lines[i]) &&
+      !isTableLine(lines[i]) &&
       !lines[i].startsWith('```') &&
       !/^\s*([-*+]|\d+\.)\s+/.test(lines[i])
     ) {
@@ -128,7 +179,7 @@ function parseBlocks(content: string): Block[] {
       i++
     }
     if (paraLines.length > 0) {
-      blocks.push({ type: 'paragraph', content: paraLines.join(' ') })
+      blocks.push({ type: 'paragraph', content: paraLines.join('\n') })
     }
   }
 
@@ -136,15 +187,16 @@ function parseBlocks(content: string): Block[] {
 }
 
 function parseTableRow(line: string): string[] {
-  return line
-    .split('|')
-    .slice(1, -1)
-    .map(c => c.trim())
+  const parts = line.split('|').map(c => c.trim())
+  const start = parts[0] === '' ? 1 : 0
+  const end = parts.length > 0 && parts[parts.length - 1] === '' ? parts.length - 1 : parts.length
+  return parts.slice(start, end)
 }
 
 function renderMathBlock(expr: string, key: string): React.ReactNode {
   // Clean the expression
-  let cleanExpr = expr.replace(/^\${1,2}/g, '').replace(/\${1,2}$/g, '').trim()
+  // Escape first: only markup we generate ourselves (<strong>) may reach innerHTML.
+  let cleanExpr = escapeHtml(expr).replace(/^\${1,2}/g, '').replace(/\${1,2}$/g, '').trim()
   
   // Convert LaTeX to readable text
   cleanExpr = cleanExpr
@@ -177,7 +229,7 @@ function renderMathBlock(expr: string, key: string): React.ReactNode {
           <span className="text-on-surface-variant/60 text-lg font-bold">=</span>
           <div className="text-left flex-1 min-w-0">
             <span 
-              className="text-lg font-bold text-primary font-mono"
+              className="text-lg font-bold text-ivory font-mono"
               dangerouslySetInnerHTML={{ __html: rightSide }}
             />
           </div>
@@ -190,7 +242,7 @@ function renderMathBlock(expr: string, key: string): React.ReactNode {
   return (
     <div key={key} className="my-3 px-4 py-3 bg-gradient-to-r from-surface-container/80 to-surface-container/60 rounded-xl border border-outline-variant/20 backdrop-blur-sm text-center">
       <span 
-        className="text-lg font-bold text-primary font-mono"
+        className="text-lg font-bold text-ivory font-mono"
         dangerouslySetInnerHTML={{ __html: cleanExpr }}
       />
     </div>
@@ -215,7 +267,12 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
     }
 
     const mathInlineMatch = /\$([^\$]+?)\$/.exec(remaining)
-    if (mathInlineMatch && (earliest === -1 || mathInlineMatch.index < earliest)) {
+    // Currency amounts use $...$ pairs all over finance prose - only treat
+    // a $-span as math when it actually looks like math (TeX commands,
+    // ^/_/braces, or a pure numeric expression). Everything else is text.
+    const mathContent = mathInlineMatch ? mathInlineMatch[1] : ''
+    const looksMath = !!mathInlineMatch && (/\\/.test(mathContent) || /[\^_{}]/.test(mathContent) || /^[\d\s.+\-*/()=]+$/.test(mathContent.trim()))
+    if (looksMath && mathInlineMatch && (earliest === -1 || mathInlineMatch.index < earliest)) {
       earliest = mathInlineMatch.index
       matchType = 'math-inline'
       matchData = mathInlineMatch
@@ -273,7 +330,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
         remaining = remaining.slice(earliest + matchData[0].length)
         break
       case 'math-inline': {
-        let inlineExpr = matchData[1]
+        let inlineExpr = escapeHtml(matchData[1])
           .replace(/\\text\{([^}]+)\}/g, '$1')
           .replace(/\\mathbf\{([^}]+)\}/g, '<strong>$1</strong>')
           .replace(/\\times/g, '×')
@@ -285,7 +342,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
         parts.push(
           <span 
             key={`${keyPrefix}-mi-${keyIdx++}`} 
-            className="inline-flex items-center px-2 py-0.5 mx-0.5 bg-primary/10 text-primary rounded font-mono text-[13px] border border-primary/20"
+            className="font-mono text-[13px]"
             dangerouslySetInnerHTML={{ __html: inlineExpr }}
           />
         )
@@ -302,7 +359,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
         break
       case 'code':
         parts.push(
-          <code key={`${keyPrefix}-c-${keyIdx++}`} className="px-1.5 py-0.5 rounded bg-surface-container-high text-primary text-[13px] font-mono">
+          <code key={`${keyPrefix}-c-${keyIdx++}`} className="font-mono text-[13px]">
             {matchData[1]}
           </code>
         )
@@ -310,15 +367,20 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
         break
       case 'link':
         parts.push(
-          <a
-            key={`${keyPrefix}-l-${keyIdx++}`}
-            href={matchData[2]}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-primary hover:text-primary/80 underline underline-offset-2 transition-colors"
-          >
-            {matchData[1]}
-          </a>
+          isSafeHttpUrl(matchData[2]) ? (
+            <a
+              key={`${keyPrefix}-l-${keyIdx++}`}
+              href={matchData[2]}
+              onClick={(e) => { e.preventDefault(); openUrlInZenithBrowser(matchData[2]) }}
+              
+              rel="noopener noreferrer"
+              className="text-primary hover:text-primary/80 underline underline-offset-2 transition-colors"
+            >
+              {matchData[1]}
+            </a>
+          ) : (
+            <span key={`${keyPrefix}-l-${keyIdx++}`} className="text-on-surface">{matchData[1]}</span>
+          )
         )
         remaining = remaining.slice(earliest + matchData[0].length)
         break
@@ -327,7 +389,8 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
           <a
             key={`${keyPrefix}-u-${keyIdx++}`}
             href={matchData[1]}
-            target="_blank"
+            onClick={(e) => { e.preventDefault(); openUrlInZenithBrowser(matchData[1]) }}
+            
             rel="noopener noreferrer"
             className="text-primary hover:text-primary/80 underline underline-offset-2 break-all transition-colors"
           >
@@ -343,7 +406,8 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
 }
 
 function renderBlocks(content: string): React.ReactNode[] {
-  const blocks = parseBlocks(content)
+  const cleaned = content.replace(/<tool_call>[\s\S]*?<\/tool_call>/g, '').replace(/<tool_call>[\s\S]*$/, '')
+  const blocks = parseBlocks(cleaned)
   return blocks.map((block, idx) => {
     switch (block.type) {
       case 'heading': {
@@ -422,15 +486,25 @@ function renderBlocks(content: string): React.ReactNode[] {
       }
       case 'blank':
         return <div key={idx} className="h-2" />
-      case 'svg':
+      case 'svg': {
+        const rawSvg = block.content || ''
+        const safeSvg = rawSvg
+          .replace(/<script[\s\S]*?(<\/script>)?>/gi, '')
+          .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+          .replace(/href\s*=\s*("javascript:[^"]*"|'javascript:[^']*')/gi, 'href="#"')
         return (
-          <div key={idx} className="my-3 flex justify-center">
-            <div dangerouslySetInnerHTML={{ __html: block.content || '' }} className="max-w-full overflow-x-auto" />
-          </div>
+          <div
+            key={idx}
+            className="my-3 flex justify-center rounded-xl bg-[#101012] p-2 [&>svg]:h-auto [&>svg]:max-w-full"
+            dangerouslySetInnerHTML={{ __html: safeSvg }}
+          />
         )
+      }
       case 'chart':
         return block.chartData ? (
-          <InteractiveChart key={idx} data={block.chartData as any} />
+          <Suspense key={idx} fallback={<div className="py-6 text-center text-sm text-on-surface-variant">Loading chart…</div>}>
+            <InteractiveChart data={block.chartData as any} />
+          </Suspense>
         ) : null
       case 'math':
         return renderMathBlock(block.content || '', `math-${idx}`)
@@ -441,5 +515,5 @@ function renderBlocks(content: string): React.ReactNode[] {
 }
 
 export function RenderMessage({ content }: { content: string }) {
-  return <div className="space-y-2">{renderBlocks(content)}</div>
+  return <div className="space-y-2">{renderBlocks(cleanChatText(content))}</div>
 }

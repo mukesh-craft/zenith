@@ -1,25 +1,55 @@
 import { useState } from 'react'
 import { useChatStore } from '@/state/useChatStore'
-import { PROVIDER_MODELS, PROVIDER_NAMES } from '@shared/providerModels'
+import { PROVIDER_NAMES } from '@shared/providerModels'
 
 export default function Onboarding() {
   const { setHasCompletedOnboarding, initializeApp } = useChatStore()
   const [provider, setProvider] = useState('openai')
   const [apiKey, setApiKey] = useState('')
-  const [model, setModel] = useState('gpt-4o')
+  const [model, setModel] = useState('')
   const [showKey, setShowKey] = useState(false)
+  const [fetchedModels, setFetchedModels] = useState<string[]>([])
+  const [fetchingModels, setFetchingModels] = useState(false)
+  const [fetchError, setFetchError] = useState('')
 
-  const providers: Record<string, { name: string; models: string[]; needsKey: boolean }> = Object.fromEntries(
-    Object.entries(PROVIDER_MODELS).map(([id, models]) => [
+  const [customBaseUrl, setCustomBaseUrl] = useState('')
+  const providers: Record<string, { name: string; needsKey: boolean }> = Object.fromEntries(
+    Object.entries(PROVIDER_NAMES).filter(([id]) => id !== 'nim').map(([id, name]) => [
       id,
-      { name: PROVIDER_NAMES[id], models, needsKey: id !== 'ollama' && id !== 'lmstudio' },
+      { name, needsKey: id !== 'ollama' && id !== 'lmstudio' },
     ])
   )
 
+  const fetchModels = async () => {
+    if (!window.api) return
+    setFetchingModels(true)
+    setFetchError('')
+    try {
+      if (providers[provider].needsKey && apiKey.trim()) {
+        const saved = await window.api.saveApiKey(provider, apiKey.trim())
+        if (!saved) {
+          setFetchError('Could not save the API key.')
+          return
+        }
+      }
+      const ms = await window.api.getModels(provider)
+      const ids = (ms || []).map((m: any) => (typeof m === 'string' ? m : m.id)).filter(Boolean)
+      setFetchedModels(ids)
+      if (ids.length > 0) setModel(ids[0])
+      else setFetchError('No models returned — check the API key (and base URL for custom endpoints).')
+    } catch {
+      setFetchError('Could not fetch models. Check your connection and API key.')
+    } finally {
+      setFetchingModels(false)
+    }
+  }
+
   const handleComplete = () => {
     if (window.api) {
-      window.api.setSetting('accessMode', 'byok').catch(() => {})
       window.api.setSetting('selectedProvider', provider).catch(() => {})
+      if (provider === 'custom' && customBaseUrl.trim()) {
+        window.api.setSetting('customBaseUrl', customBaseUrl.trim()).catch(() => {})
+      }
       window.api.setSetting('selectedModel', model).catch(() => {})
       window.api.setSetting('onboardingCompleted', 'true').catch(() => {})
       if (providers[provider].needsKey && apiKey.trim()) {
@@ -35,9 +65,7 @@ export default function Onboarding() {
       <div className="w-full max-w-lg">
         {/* Logo */}
         <div className="flex justify-center mb-8">
-          <div className="w-20 h-20 rounded-lg bg-brass flex items-center justify-center">
-            <span className="material-symbols-outlined text-ink text-[40px]">account_balance</span>
-          </div>
+          <img src="/logo.png" alt="Zenith Finance" className="h-16 w-16 aspect-square drop-shadow-[0_12px_28px_rgba(0,0,0,0.5)]" />
         </div>
 
         <div className="text-center mb-8">
@@ -56,13 +84,14 @@ export default function Onboarding() {
               value={provider}
               onChange={(e) => {
                 setProvider(e.target.value)
-                const p = providers[e.target.value]
-                if (p.models.length > 0) setModel(p.models[0])
+                setFetchedModels([])
+                setModel('')
+                setFetchError('')
                 setApiKey('')
               }}
               className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory font-body focus:border-brass"
             >
-              {Object.entries(providers).filter(([id]) => id !== 'nim').map(([id, p]) => (
+              {Object.entries(providers).map(([id, p]) => (
                 <option key={id} value={id}>{p.name}</option>
               ))}
             </select>
@@ -89,20 +118,33 @@ export default function Onboarding() {
               {provider === 'custom' && (
                 <div className="mt-3">
                   <label className="block text-[11px] text-ash font-body mb-1">Base URL</label>
-                  <input type="text" placeholder="http://localhost:11434/v1" className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2 text-[12px] text-ivory placeholder:text-ash font-mono focus:border-brass" />
+                  <input type="text" value={customBaseUrl} onChange={(e) => setCustomBaseUrl(e.target.value)} placeholder="http://localhost:11434/v1" className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2 text-[12px] text-ivory placeholder:text-ash font-mono focus:border-brass" />
                 </div>
               )}
             </div>
           )}
 
-          {providers[provider].models.length > 0 && (
-            <div className="mb-6">
-              <label className="block text-[12px] text-fog font-body mb-1.5">Model</label>
-              <select value={model} onChange={(e) => setModel(e.target.value)} className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory font-body focus:border-brass">
-                {providers[provider].models.map((m) => (<option key={m} value={m}>{m}</option>))}
-              </select>
+          <div className="mb-6">
+            <div className="mb-1.5 flex items-center justify-between">
+              <label className="block text-[12px] text-fog font-body">Model</label>
+              <button type="button" onClick={fetchModels} disabled={fetchingModels} className="text-[12px] text-brass font-body disabled:opacity-50">
+                {fetchingModels ? 'Fetching…' : 'Fetch models'}
+              </button>
             </div>
-          )}
+            {fetchedModels.length > 0 ? (
+              <select value={model} onChange={(e) => setModel(e.target.value)} className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory font-body focus:border-brass">
+                {fetchedModels.map((m) => (<option key={m} value={m}>{m}</option>))}
+              </select>
+            ) : (
+              <input
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                placeholder="Fetch models after entering your key, or type a model name"
+                className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-mono focus:border-brass"
+              />
+            )}
+            {fetchError && <p className="mt-1.5 text-[11px] text-loss font-body">{fetchError}</p>}
+          </div>
 
           <button onClick={handleComplete} className="btn-brass w-full py-2.5 rounded-[6px] text-[14px] font-body font-medium">
             Launch Zenith

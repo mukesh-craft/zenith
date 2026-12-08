@@ -19,15 +19,13 @@ export default function Support() {
 
   return (
     <div className="max-w-4xl mx-auto pb-20 md:pb-0">
-      <h2 className="font-display text-[22px] font-semibold text-ivory tracking-tight mb-6">Support</h2>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+      <div className="resp-stack-12 grid grid-cols-1 lg:grid-cols-3 gap-4">
         {/* Left Column */}
         <div className="flex flex-col gap-4">
           {/* FAQ */}
           <div className="bg-slate border border-hairline rounded-lg p-5">
             <div className="flex items-center gap-2 mb-4">
-              <span className="material-symbols-outlined text-[18px] text-brass">help</span>
+              <span className="material-symbols-outlined text-[18px] text-accent">help</span>
               <h3 className="text-[14px] font-semibold text-ivory font-body">FAQ</h3>
             </div>
             <div className="space-y-3">
@@ -48,7 +46,7 @@ export default function Support() {
           {/* Resources */}
           <div className="bg-slate border border-hairline rounded-lg p-5">
             <div className="flex items-center gap-2 mb-4">
-              <span className="material-symbols-outlined text-[18px] text-brass">library_books</span>
+              <span className="material-symbols-outlined text-[18px] text-accent">library_books</span>
               <h3 className="text-[14px] font-semibold text-ivory font-body">Resources</h3>
             </div>
             <div className="space-y-1">
@@ -59,9 +57,9 @@ export default function Support() {
                 { icon: 'group', label: 'Community', desc: 'Join our Discord server' },
               ].map((item, i) => (
                 <a key={i} href="#" className="flex items-center gap-3 p-2 rounded-[6px] hover:bg-white/[0.04] transition-colors group">
-                  <span className="material-symbols-outlined text-[18px] text-fog group-hover:text-brass transition-colors">{item.icon}</span>
+                  <span className="material-symbols-outlined text-[18px] text-fog group-hover:text-accent transition-colors">{item.icon}</span>
                   <div>
-                    <p className="text-[13px] text-ivory group-hover:text-brass transition-colors font-body">{item.label}</p>
+                    <p className="text-[13px] text-ivory group-hover:text-accent transition-colors font-body truncate">{item.label}</p>
                     <p className="text-[11px] text-ash font-body">{item.desc}</p>
                   </div>
                 </a>
@@ -72,15 +70,15 @@ export default function Support() {
           {/* Status */}
           <div className="bg-slate border border-hairline rounded-lg p-5">
             <div className="flex items-center gap-2 mb-4">
-              <span className="material-symbols-outlined text-[18px] text-brass">status_check</span>
-              <h3 className="text-[14px] font-semibold text-ivory font-body">System Status</h3>
+              <span className="material-symbols-outlined text-[18px] text-accent">status_check</span>
+              <h3 className="min-w-0 truncate text-[14px] font-semibold text-ivory font-body">System Status</h3>
             </div>
             <div className="space-y-2">
               {statusItems.map((item) => (
                 <div key={item.label} className="flex flex-col gap-0.5 p-3 bg-ink rounded-[6px] border border-hairline">
                   <div className="flex items-center justify-between">
-                    <span className="text-[12px] font-medium text-ivory font-body">{item.label}</span>
-                    <span className="flex items-center gap-1 text-[10px] font-medium text-gain bg-gain/10 px-2 py-0.5 rounded-full font-body">
+                    <span className="min-w-0 truncate text-[12px] font-medium text-ivory font-body">{item.label}</span>
+                    <span className="flex shrink-0 items-center gap-1 text-[10px] font-medium text-gain bg-gain/10 px-2 py-0.5 rounded-full font-body">
                       <span className="w-1.5 h-1.5 rounded-full bg-gain shrink-0" />
                       {item.status}
                     </span>
@@ -109,7 +107,7 @@ export default function Support() {
                       onChange={(e) => setName(e.target.value)}
                       required
                       placeholder="Your name"
-                      className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-body focus:border-brass"
+                      className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-body focus:border-accent/60"
                     />
                   </div>
                   <div>
@@ -120,7 +118,7 @@ export default function Support() {
                       onChange={(e) => setEmail(e.target.value)}
                       required
                       placeholder="your@email.com"
-                      className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-body focus:border-brass"
+                      className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-body focus:border-accent/60"
                     />
                   </div>
                 </div>
@@ -130,7 +128,7 @@ export default function Support() {
                   <select
                     value={category}
                     onChange={(e) => setCategory(e.target.value)}
-                    className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory font-body focus:border-brass"
+                    className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory font-body focus:border-accent/60"
                   >
                     <option value="general">General Inquiry</option>
                     <option value="bug">Bug Report</option>
@@ -148,7 +146,7 @@ export default function Support() {
                     onChange={(e) => setSubject(e.target.value)}
                     required
                     placeholder="Brief description of your issue"
-                    className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-body focus:border-brass"
+                    className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-body focus:border-accent/60"
                   />
                 </div>
 
@@ -160,11 +158,11 @@ export default function Support() {
                     required
                     rows={5}
                     placeholder="Describe your issue in detail..."
-                    className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-body focus:border-brass resize-none"
+                    className="w-full bg-ink border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-body focus:border-accent/60 resize-none"
                   />
                 </div>
 
-                <button type="submit" disabled className="btn-brass w-full py-2.5 rounded-[6px] text-[14px] font-body font-medium flex items-center justify-center gap-2 opacity-50 cursor-not-allowed">
+                <button type="submit" disabled className="rounded-[8px] bg-accent font-semibold text-[#04211E] transition hover:brightness-110 w-full py-2.5 rounded-[6px] text-[14px] font-body font-medium flex items-center justify-center gap-2 opacity-50 cursor-not-allowed">
                   <span className="material-symbols-outlined text-[18px]">hourglass_empty</span>
                   Coming Soon
                 </button>

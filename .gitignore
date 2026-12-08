@@ -45,3 +45,12 @@ temp/
 
 # Project specific
 !src/renderer/public/logo.jpeg
+
+# Tauri
+src-tauri/target/
+src-tauri/gen/
+
+__pycache__/
+*.pyc
+src-tauri/hermes/
+src-tauri/binaries/

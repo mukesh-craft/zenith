@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, AreaChart, Area, XAxis, YAxis, CartesianGrid } from 'recharts'
 import { useChatStore } from '@/state/useChatStore'
+import { cacheGetStale, cacheSet, cacheInvalidate } from '@/utils/pageCache'
+import { getCurrencySymbol } from '@/utils/currency'
 
 
 interface EnrichedHolding {
@@ -18,24 +20,12 @@ interface EnrichedHolding {
   day_change_percent: number
 }
 
-function getCurrencySymbol(currency?: string): string {
-  if (!currency) return '$'
-  const c = currency.toUpperCase()
-  if (c === 'INR') return '₹'
-  if (c === 'EUR') return '€'
-  if (c === 'GBP') return '£'
-  if (c === 'JPY') return '¥'
-  if (c === 'CNY') return '¥'
-  if (c === 'HKD') return 'HK$'
-  return '$'
-}
-
 function fmt(val?: number, decimals = 2): string {
   if (val == null || isNaN(val)) return '—'
   return val.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })
 }
 
-const PIE_COLORS = ['#c9a84c', '#5b8a72', '#8b6d47', '#4a7c6f', '#a67c52', '#3d6b5e', '#d4a76a', '#2d5a4e']
+const PIE_COLORS = ['#3CD1C6', '#2a9d8f', '#57c4ad', '#1f7a6d', '#7dd3c8', '#14655a', '#a7e8e0', '#0d4f45']
 
 export default function Portfolio() {
   const setCurrentPage = useChatStore((s) => s.setCurrentPage)
@@ -46,6 +36,8 @@ export default function Portfolio() {
   const [importText, setImportText] = useState('')
   const [importResult, setImportResult] = useState<any>(null)
   const [lastRefresh, setLastRefresh] = useState<Date | null>(null)
+  const [brokerSyncing, setBrokerSyncing] = useState(false)
+  const [brokerSyncError, setBrokerSyncError] = useState('')
   const [baseCurrency, setBaseCurrency] = useState('INR')
   const [exchangeRates, setExchangeRates] = useState<Record<string, number>>({})
   const [resolving, setResolving] = useState(false)
@@ -88,15 +80,24 @@ export default function Portfolio() {
     return () => { cancelled = true; if (tickerDebounceRef.current) clearTimeout(tickerDebounceRef.current) }
   }, [newTicker])
 
-  const loadHoldings = useCallback(async () => {
+  const loadHoldings = useCallback(async (force = false) => {
     try {
-      // Fetch exchange rates
-      const rates = await window.api.getExchangeRates(baseCurrency)
+      const cached = cacheGetStale<EnrichedHolding[]>('portfolio-holdings')
+      if (cached && !force) {
+        setHoldings(cached.data)
+        setLoading(false)
+        if (cached.ageMs < 30_000) return
+      }
+      // Rates and holdings are independent — fetch together, then prices.
+      const [rates, raw] = await Promise.all([
+        window.api.getExchangeRates(baseCurrency),
+        window.api.getHoldings(),
+      ])
       setExchangeRates(rates || {})
 
-      const raw = await window.api.getHoldings()
       if (!raw || raw.length === 0) {
         setHoldings([])
+        cacheSet('portfolio-holdings', [])
         setLoading(false)
         setLastRefresh(new Date())
         return
@@ -135,6 +136,7 @@ export default function Portfolio() {
       })
 
       setHoldings(enriched)
+      cacheSet('portfolio-holdings', enriched)
       setLastRefresh(new Date())
     } catch (e) { console.error(e) }
     setLoading(false)
@@ -143,7 +145,7 @@ export default function Portfolio() {
   // Initial load + auto-refresh every 60s
   useEffect(() => {
     loadHoldings()
-    refreshRef.current = setInterval(loadHoldings, 60_000)
+    refreshRef.current = setInterval(() => { if ((useChatStore.getState() as any).currentPage === 'portfolio') loadHoldings() }, 60_000)
     return () => { if (refreshRef.current) clearInterval(refreshRef.current) }
   }, [loadHoldings])
 
@@ -179,7 +181,7 @@ export default function Portfolio() {
 
       await window.api.addHolding(symbol, assetType, qty, price, currency)
       setNewTicker(''); setNewQty(''); setNewPrice(''); setResolvedInfo(null)
-      loadHoldings()
+      loadHoldings(true)
     } catch (e) {
       console.error(e)
       alert('Failed to add holding. Please try again.')
@@ -188,8 +190,14 @@ export default function Portfolio() {
   }
 
   const handleRemove = async (id: string) => {
-    await window.api.removeHolding(id)
-    loadHoldings()
+    try {
+      cacheInvalidate('portfolio-holdings')
+      await window.api.removeHolding(id)
+      await loadHoldings(true)
+    } catch (e) {
+      console.error(e)
+      alert('Failed to remove holding. Please try again.')
+    }
   }
 
   const handleImport = async () => {
@@ -197,7 +205,8 @@ export default function Portfolio() {
     const result = await window.api.importCsv(importText)
     setImportResult(result)
     if (result?.imported > 0) {
-      loadHoldings()
+      cacheInvalidate('portfolio-holdings')
+      loadHoldings(true)
     }
   }
 
@@ -253,7 +262,7 @@ export default function Portfolio() {
   if (loading) {
     return (
       <div className="max-w-6xl mx-auto text-center py-16">
-        <div className="w-8 h-8 border-2 border-brass/30 border-t-brass rounded-full animate-spin mx-auto mb-4" />
+        <div className="w-8 h-8 border-2 border-accent/30 border-t-accent rounded-full animate-spin mx-auto mb-4" />
         <p className="text-fog text-[13px]">Loading portfolio...</p>
       </div>
     )
@@ -264,7 +273,6 @@ export default function Portfolio() {
       {/* Header */}
       <div className="flex items-center justify-between mb-6 flex-wrap gap-2">
         <div className="min-w-0">
-          <h2 className="font-display text-[22px] font-semibold text-ivory tracking-tight">Portfolio</h2>
           <div className="flex items-center gap-3 mt-1">
             <span className="text-[12px] text-ash font-body">
               {holdings.length} holding{holdings.length !== 1 ? 's' : ''}
@@ -274,29 +282,39 @@ export default function Portfolio() {
                 Updated {lastRefresh.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}
               </span>
             )}
-            <button onClick={loadHoldings} className="text-[11px] text-brass hover:text-ivory transition-colors">
+            <button onClick={() => loadHoldings(true)} className="text-[11px] text-accent hover:text-ivory transition-colors">
               Refresh
             </button>
+            {brokerSyncError && <span className="text-[11px] text-loss font-body">{brokerSyncError}</span>}
           </div>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <button
+            onClick={async () => { setBrokerSyncing(true); setBrokerSyncError(''); try { await window.api.brokerSync(); await loadHoldings(true) } catch (e: any) { setBrokerSyncError(e?.message || 'Broker sync failed — connect Zerodha in Settings') } finally { setBrokerSyncing(false) } }}
+            disabled={brokerSyncing}
+            title="Sync holdings from Zerodha Kite (connect in Settings)"
+            className="px-3 py-1.5 rounded-[6px] text-[12px] font-body text-ash hover:text-ivory border border-hairline hover:border-accent/40 transition-colors flex items-center gap-1.5 disabled:opacity-40"
+          >
+            <span className="material-symbols-outlined" style={{ fontSize: 14 }}>sync</span>
+            {brokerSyncing ? 'Syncing…' : 'Sync Broker'}
+          </button>
+          <button
             onClick={() => setShowImport(!showImport)}
-            className="px-3 py-1.5 rounded-[6px] text-[12px] font-body text-ash hover:text-ivory border border-hairline hover:border-brass/30 transition-colors flex items-center gap-1.5"
+            className="px-3 py-1.5 rounded-[6px] text-[12px] font-body text-ash hover:text-ivory border border-hairline hover:border-accent/40 transition-colors flex items-center gap-1.5"
           >
             <span className="material-symbols-outlined" style={{ fontSize: 14 }}>upload</span>
             Import CSV
           </button>
           <button
             onClick={() => setShowAddForm(!showAddForm)}
-            className="px-3 py-1.5 rounded-[6px] text-[12px] font-body bg-brass/20 text-brass border border-brass/30 hover:bg-brass/30 transition-colors flex items-center gap-1.5"
+            className="px-3 py-1.5 rounded-[6px] text-[12px] font-body bg-accent/15 text-accent border border-accent/30 hover:bg-accent/25 transition-colors flex items-center gap-1.5"
           >
             <span className="material-symbols-outlined" style={{ fontSize: 14 }}>add</span>
             Add Holding
           </button>
           <button
             onClick={() => { useChatStore.setState({ pendingBacktestPortfolio: true }); setCurrentPage('backtester') }}
-            className="px-3 py-1.5 rounded-[6px] text-[12px] font-body border border-brass/30 text-brass hover:bg-brass/10 transition-colors flex items-center gap-1.5"
+            className="px-3 py-1.5 rounded-[6px] text-[12px] font-body border border-accent/30 text-accent hover:bg-accent/10 transition-colors flex items-center gap-1.5"
           >
             <span className="material-symbols-outlined" style={{ fontSize: 14 }}>insights</span>
             Backtest Portfolio
@@ -306,7 +324,7 @@ export default function Portfolio() {
 
       {/* CSV Import */}
       {showImport && (
-        <div className="bg-obsidian border border-hairline rounded-[10px] p-5 mb-5">
+        <div className="rounded-[12px] border border-white/[0.08] bg-white/[0.02] p-5 mb-5">
           <h3 className="text-[13px] text-ash font-body uppercase tracking-wider mb-3">Import from Trading App</h3>
           <p className="text-[12px] text-fog font-body mb-3">
             Paste CSV data with columns: ticker, quantity, avg_price (and optionally type, currency). Or upload a file.
@@ -314,7 +332,7 @@ export default function Portfolio() {
           <div className="flex gap-2 mb-3">
             <button
               onClick={handleFileImport}
-              className="px-3 py-1.5 rounded-[6px] text-[12px] font-body text-ash hover:text-ivory border border-hairline hover:border-brass/30 transition-colors"
+              className="px-3 py-1.5 rounded-[6px] text-[12px] font-body text-ash hover:text-ivory border border-hairline hover:border-accent/40 transition-colors"
             >
               Upload CSV File
             </button>
@@ -324,12 +342,12 @@ export default function Portfolio() {
             value={importText}
             onChange={(e) => setImportText(e.target.value)}
             placeholder={"ticker,quantity,avg_price,type,currency\nRELIANCE.NS,10,2500.00,stock,INR\nTCS.NS,5,3800.00,stock,INR\nBTC,0.5,45000,crypto,USD"}
-            className="w-full h-32 bg-slate border border-hairline rounded-[6px] px-3 py-2 text-[12px] text-ivory font-mono placeholder:text-ash/50 outline-none focus:border-brass/30 resize-none"
+            className="w-full h-32 rounded-[8px] border border-white/[0.08] bg-black/40 px-3 py-2 text-[12px] text-ivory font-mono placeholder:text-ash/50 outline-none focus:border-accent/70 resize-none"
           />
           <div className="flex items-center gap-2 mt-3">
             <button
               onClick={handleImport}
-              className="px-4 py-1.5 rounded-[6px] text-[12px] font-body bg-brass/20 text-brass border border-brass/30 hover:bg-brass/30 transition-colors"
+              className="px-4 py-1.5 rounded-[6px] text-[12px] font-body bg-accent/15 text-accent border border-accent/30 hover:bg-accent/25 transition-colors"
             >
               Import
             </button>
@@ -353,7 +371,7 @@ export default function Portfolio() {
 
       {/* Add Form */}
       {showAddForm && (
-        <div className="bg-obsidian border border-hairline rounded-[10px] p-5 mb-5">
+        <div className="rounded-[12px] border border-white/[0.08] bg-white/[0.02] p-5 mb-5">
           <h3 className="text-[13px] text-ash font-body uppercase tracking-wider mb-2">Add Holding</h3>
           <p className="text-[11px] text-fog font-body mb-3">Type a name or ticker — price &amp; currency auto-detected</p>
 
@@ -362,7 +380,7 @@ export default function Portfolio() {
             value={newTicker}
             onChange={(e) => setNewTicker(e.target.value)}
             placeholder="Search any asset (e.g. AAPL, gold, bitcoin, Reliance)..."
-            className="bg-slate border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory font-mono placeholder:text-ash/50 outline-none focus:border-brass/30 w-full"
+            className="rounded-[8px] border border-white/[0.08] bg-black/40 px-3 py-2.5 text-[13px] text-ivory font-mono placeholder:text-ash/50 outline-none focus:border-accent/70 w-full"
             disabled={resolving}
           />
 
@@ -370,9 +388,9 @@ export default function Portfolio() {
           {resolvedInfo && (
             <div className="flex items-center gap-3 bg-gain/5 border border-gain/20 rounded-[6px] px-3 py-2 mt-2">
               <span className="text-[13px] text-gain font-mono font-medium">{resolvedInfo.symbol}</span>
-              <span className="text-[9px] px-1.5 py-0.5 rounded bg-brass/20 text-brass font-body uppercase">{resolvedInfo.assetType}</span>
+              <span className="text-[9px] px-1.5 py-0.5 rounded bg-accent/20 text-accent font-body uppercase">{resolvedInfo.assetType}</span>
               <span className="text-[12px] text-ivory">{resolvedInfo.name}</span>
-              <span className="text-[12px] text-brass ml-auto font-mono">{getCurrencySymbol(resolvedInfo.currency)}{fmt(resolvedInfo.price)}</span>
+              <span className="text-[12px] text-accent ml-auto font-mono">{getCurrencySymbol(resolvedInfo.currency)}{fmt(resolvedInfo.price)}</span>
             </div>
           )}
 
@@ -383,19 +401,19 @@ export default function Portfolio() {
               onChange={(e) => setNewQty(e.target.value)}
               placeholder="Quantity"
               type="number"
-              className="bg-slate border border-hairline rounded-[6px] px-3 py-2 text-[13px] text-ivory font-mono placeholder:text-ash/50 outline-none focus:border-brass/30 w-32"
+              className="rounded-[8px] border border-white/[0.08] bg-black/40 px-3 py-2 text-[13px] text-ivory font-mono placeholder:text-ash/50 outline-none focus:border-accent/70 w-32"
             />
             <input
               value={newPrice}
               onChange={(e) => setNewPrice(e.target.value)}
               placeholder="Buy Price"
               type="number"
-              className={`bg-slate border rounded-[6px] px-3 py-2 text-[13px] text-ivory font-mono placeholder:text-ash/50 outline-none w-40 ${resolvedInfo ? 'border-gain/40' : 'border-hairline'}`}
+              className={`rounded-[8px] border border-white/[0.08] bg-black/40 px-3 py-2 text-[13px] text-ivory font-mono placeholder:text-ash/50 outline-none w-40 focus:border-accent/70 ${resolvedInfo ? 'border-gain/40' : ''}`}
             />
             <button
               onClick={handleAdd}
               disabled={resolving || !resolvedInfo}
-              className="px-5 py-2 rounded-[6px] text-[12px] font-body bg-brass/20 text-brass border border-brass/30 hover:bg-brass/30 transition-colors disabled:opacity-50 shrink-0"
+              className="px-5 py-2 rounded-[6px] text-[12px] font-body bg-accent/15 text-accent border border-accent/30 hover:bg-accent/25 transition-colors disabled:opacity-50 shrink-0"
             >
               {resolving ? 'Searching...' : 'Add'}
             </button>
@@ -409,7 +427,7 @@ export default function Portfolio() {
         <select
           value={baseCurrency}
           onChange={(e) => setBaseCurrency(e.target.value)}
-          className="bg-slate border border-hairline rounded-[6px] px-2 py-1 text-[12px] text-ivory outline-none focus:border-brass/30"
+          className="min-w-[132px] rounded-[8px] border border-white/[0.08] bg-black/40 px-2 py-1 pr-8 text-[12px] text-ivory outline-none focus:border-accent/70"
         >
           <option value="INR">INR (₹)</option>
           <option value="USD">USD ($)</option>
@@ -417,29 +435,29 @@ export default function Portfolio() {
           <option value="GBP">GBP (£)</option>
           <option value="JPY">JPY (¥)</option>
         </select>
-        <button onClick={loadHoldings} className="text-[11px] text-brass hover:text-ivory transition-colors">
+        <button onClick={() => loadHoldings(true)} className="text-[11px] text-accent hover:text-ivory transition-colors">
           Convert
         </button>
       </div>
 
-      <div className="grid grid-cols-4 gap-4 mb-5">
-        <div className="bg-obsidian border border-hairline rounded-[10px] p-4">
+      <div className="resp-stats-4 mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <div className="rounded-[12px] border border-white/[0.08] bg-white/[0.02] p-4">
           <p className="text-[11px] text-fog font-body uppercase tracking-wider mb-1">Total Value</p>
-          <p className="text-[18px] text-ivory font-display font-bold tabular-nums">{getCurrencySymbol(baseCurrency)}{fmt(totalValue)}</p>
+          <p className="text-[15px] resp-stat-value text-ivory font-display font-bold tabular-nums">{getCurrencySymbol(baseCurrency)}{fmt(totalValue)}</p>
         </div>
-        <div className="bg-obsidian border border-hairline rounded-[10px] p-4">
+        <div className="rounded-[12px] border border-white/[0.08] bg-white/[0.02] p-4">
           <p className="text-[11px] text-fog font-body uppercase tracking-wider mb-1">Total Cost</p>
-          <p className="text-[18px] text-ivory font-display font-bold tabular-nums">{getCurrencySymbol(baseCurrency)}{fmt(totalCost)}</p>
+          <p className="text-[15px] resp-stat-value text-ivory font-display font-bold tabular-nums">{getCurrencySymbol(baseCurrency)}{fmt(totalCost)}</p>
         </div>
-        <div className="bg-obsidian border border-hairline rounded-[10px] p-4">
+        <div className="rounded-[12px] border border-white/[0.08] bg-white/[0.02] p-4">
           <p className="text-[11px] text-fog font-body uppercase tracking-wider mb-1">Unrealized P&L</p>
-          <p className={`text-[18px] font-display font-bold tabular-nums ${totalPnl >= 0 ? 'text-gain' : 'text-loss'}`}>
+          <p className={`text-[15px] resp-stat-value font-display font-bold tabular-nums ${totalPnl >= 0 ? 'text-gain' : 'text-loss'}`}>
             {totalPnl >= 0 ? '+' : ''}{getCurrencySymbol(baseCurrency)}{fmt(totalPnl)}
           </p>
         </div>
-        <div className="bg-obsidian border border-hairline rounded-[10px] p-4">
+        <div className="rounded-[12px] border border-white/[0.08] bg-white/[0.02] p-4">
           <p className="text-[11px] text-fog font-body uppercase tracking-wider mb-1">Return</p>
-          <p className={`text-[18px] font-display font-bold tabular-nums ${totalPnl >= 0 ? 'text-gain' : 'text-loss'}`}>
+          <p className={`text-[15px] resp-stat-value font-display font-bold tabular-nums ${totalPnl >= 0 ? 'text-gain' : 'text-loss'}`}>
             {totalCost > 0 ? `${totalPnl >= 0 ? '+' : ''}${((totalPnl / totalCost) * 100).toFixed(2)}%` : '—'}
           </p>
         </div>
@@ -447,9 +465,9 @@ export default function Portfolio() {
 
       {/* Charts */}
       {holdings.length > 0 && (
-        <div className="grid grid-cols-2 gap-4 mb-5">
+        <div className="resp-stack-2 grid grid-cols-2 gap-4 mb-5">
           {/* Allocation Pie */}
-          <div className="bg-obsidian border border-hairline rounded-[10px] p-5">
+          <div className="rounded-[12px] border border-white/[0.08] bg-white/[0.02] p-5">
             <h3 className="text-[13px] text-ash font-body uppercase tracking-wider mb-3">Allocation</h3>
             <div className="h-48">
               <ResponsiveContainer width="100%" height="100%">
@@ -495,19 +513,19 @@ export default function Portfolio() {
           </div>
 
           {/* Asset Type Breakdown */}
-          <div className="bg-obsidian border border-hairline rounded-[10px] p-5">
+          <div className="rounded-[12px] border border-white/[0.08] bg-white/[0.02] p-5">
             <h3 className="text-[13px] text-ash font-body uppercase tracking-wider mb-3">By Asset Type</h3>
             <div className="space-y-3">
               {Object.entries(typeBreakdown).sort((a, b) => b[1] - a[1]).map(([type, value]) => {
                 return (
                   <div key={type}>
-                    <div className="flex justify-between items-center mb-1">
+                    <div className="resp-asset-row flex justify-between items-center gap-2 mb-1">
                       <span className="text-[12px] text-ivory font-body capitalize">{type.replace('_', ' ')}</span>
-                      <span className="text-[12px] text-ash font-mono">{getCurrencySymbol(baseCurrency)}{fmt(value)} ({totalValue > 0 ? ((value / totalValue) * 100).toFixed(1) : 0}%)</span>
+                      <span className="text-[12px] text-ash font-mono min-w-0 truncate text-right">{getCurrencySymbol(baseCurrency)}{fmt(value)} ({totalValue > 0 ? ((value / totalValue) * 100).toFixed(1) : 0}%)</span>
                     </div>
-                  <div className="w-full bg-slate rounded-full h-1.5">
+                  <div className="w-full bg-white/[0.06] rounded-full h-1.5">
                     <div
-                      className="bg-brass rounded-full h-1.5 transition-all"
+                      className="bg-accent rounded-full h-1.5 transition-all"
                       style={{ width: `${totalValue > 0 ? (value / totalValue) * 100 : 0}%` }}
                     />
                   </div>
@@ -521,28 +539,28 @@ export default function Portfolio() {
 
       {/* Holdings Table */}
       {holdings.length === 0 ? (
-        <div className="bg-obsidian border border-hairline rounded-[10px] p-12 text-center">
+        <div className="rounded-[12px] border border-white/[0.08] bg-white/[0.02] p-12 text-center">
           <span className="material-symbols-outlined text-[48px] text-ash/30 mb-3 block">account_balance</span>
           <p className="text-[14px] text-fog font-body mb-2">No holdings yet</p>
           <p className="text-[12px] text-ash font-body mb-4">Add your first holding or import from a CSV file</p>
           <div className="flex justify-center gap-2">
             <button
               onClick={() => setShowImport(true)}
-              className="px-4 py-2 rounded-[6px] text-[12px] font-body text-ash hover:text-ivory border border-hairline hover:border-brass/30 transition-colors"
+              className="px-4 py-2 rounded-[6px] text-[12px] font-body text-ash hover:text-ivory border border-hairline hover:border-accent/40 transition-colors"
             >
               Import CSV
             </button>
             <button
               onClick={() => setShowAddForm(true)}
-              className="px-4 py-2 rounded-[6px] text-[12px] font-body bg-brass/20 text-brass border border-brass/30 hover:bg-brass/30 transition-colors"
+              className="px-4 py-2 rounded-[6px] text-[12px] font-body bg-accent/15 text-accent border border-accent/30 hover:bg-accent/25 transition-colors"
             >
               Add Holding
             </button>
           </div>
         </div>
       ) : (
-        <div className="bg-obsidian border border-hairline rounded-[10px] overflow-hidden">
-          <table className="w-full">
+        <div className="overflow-x-auto rounded-[10px] border border-white/[0.08] bg-white/[0.02]">
+          <table className="w-full min-w-[560px]">
             <thead>
               <tr className="border-b border-hairline">
                 <th className="text-left px-4 py-3 text-[11px] text-ash font-body uppercase tracking-wider">Ticker</th>
@@ -565,7 +583,7 @@ export default function Portfolio() {
                       <span className="text-[13px] text-ivory font-mono font-medium">{h.ticker}</span>
                     </td>
                     <td className="px-4 py-3">
-                      <span className="text-[11px] text-fog bg-slate px-2 py-0.5 rounded capitalize">{h.asset_type.replace('_', ' ')}</span>
+                      <span className="text-[11px] text-fog bg-white/[0.06] px-2 py-0.5 rounded capitalize">{h.asset_type.replace('_', ' ')}</span>
                     </td>
                     <td className="px-4 py-3 text-right">
                       <span className="text-[13px] text-ivory font-mono tabular-nums">{h.quantity}</span>

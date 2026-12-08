@@ -1,96 +1,119 @@
 import { useChatStore } from '@/state/useChatStore'
 import { useState, useRef, useEffect } from 'react'
 
+// Effort picker lives in the chat composer (slider pill), not the TopBar.
+
+// Unified toolbar (HIG): sidebar toggle, view title, search field, actions,
+// account menu. Vibrancy material, 52pt height, standard controls.
 export default function TopBar() {
   const currentUser = useChatStore((s) => s.currentUser)
   const logoutAction = useChatStore((s) => s.logoutAction)
   const setCurrentPage = useChatStore((s) => s.setCurrentPage)
-  const currentConversation = useChatStore((s) => s.currentConversation)
-  const [showDropdown, setShowDropdown] = useState(false)
-  const dropdownRef = useRef<HTMLDivElement>(null)
+  const sidebarOpen = useChatStore((s) => s.sidebarOpen)
+  const setSidebarOpen = useChatStore((s) => s.setSidebarOpen)
+  const [showMenu, setShowMenu] = useState(false)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const [browserOpen, setBrowserOpen] = useState(false)
+  const [localOnly, setLocalOnly] = useState(false)
 
   useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
-        setShowDropdown(false)
-      }
-    }
-    document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
+    window.api?.getSetting?.('localOnlyMode').then((v: any) => setLocalOnly(v === 'true' || v === '1')).catch(() => {})
   }, [])
 
-  const handleLogout = async () => {
-    await logoutAction()
-    setShowDropdown(false)
+  const toggleBrowser = () => {
+    window.dispatchEvent(new CustomEvent('zenith:toggle-browser-panel'))
   }
 
-  const handleNewChat = () => {
-    useChatStore.setState({ currentConversation: null, streamingContent: '', isStreaming: false })
-    setCurrentPage('chat')
+  useEffect(() => {
+    const onState = (e: Event) => setBrowserOpen(!!(e as CustomEvent).detail?.open)
+    window.addEventListener('zenith:browser-panel-state', onState as EventListener)
+    return () => window.removeEventListener('zenith:browser-panel-state', onState as EventListener)
+  }, [])
+
+  // ⌘⇧B shortcut is owned by App (panel state lives there).
+
+  useEffect(() => {
+    if (!showMenu) return
+    const onPointer = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setShowMenu(false)
+    }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setShowMenu(false) }
+    document.addEventListener('mousedown', onPointer)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onPointer)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [showMenu])
+
+  const handleLogout = async () => {
+    setShowMenu(false)
+    await logoutAction()
   }
 
   return (
-    <>
-      <header
-        className="hidden md:flex fixed top-0 left-0 right-0 h-16 px-8 z-30 items-center justify-between bg-ink/80 backdrop-blur-md"
+    <header className="mac-toolbar relative z-40 flex h-[52px] shrink-0 items-center gap-3 px-3 md:px-4">
+      <button
+        onClick={() => setSidebarOpen(!sidebarOpen)}
+        aria-label={sidebarOpen ? 'Hide Sidebar' : 'Show Sidebar'}
+        aria-expanded={sidebarOpen}
+        className="resp-hide-xs hidden md:flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-md text-fog hover:bg-white/[0.08] hover:text-ivory active:bg-white/[0.14]"
       >
-        {/* Spacer */}
-        <div className="flex-1" />
+        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">view_sidebar</span>
+      </button>
 
-        {/* New Chat button */}
+      <div className="flex-1" />
+
+      {localOnly && (
+        <span className="resp-hide-xs hidden md:inline-flex items-center gap-1 text-[11px] text-accent border border-accent/40 bg-accent/10 rounded-full px-2 py-[3px] font-body shrink-0" title="Local-Only mode: only Ollama/LM Studio on this Mac; cloud providers and Yahoo disabled">
+          <span className="material-symbols-outlined" style={{ fontSize: 12 }} aria-hidden="true">lock</span>
+          Local only
+        </span>
+      )}
+
+      <button
+        onClick={toggleBrowser}
+        aria-pressed={browserOpen}
+        aria-label="Zenith Browser"
+        title="Zenith Browser (⌘⇧B)"
+        className={'resp-hide-xs flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[8px] transition-colors ' + (browserOpen ? 'bg-accent/15 text-accent' : 'text-fog hover:bg-white/[0.08] hover:text-ivory')}
+      >
+        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">explore</span>
+      </button>
+
+      <div className="relative shrink-0" ref={menuRef}>
         <button
-          onClick={handleNewChat}
-          className="flex items-center gap-2 px-4 py-2 rounded-[6px] border border-hairline text-fog hover:text-ivory hover:border-brass/40 hover:bg-brass/5 transition-all text-[13px] font-body mr-4"
-          title="New Chat"
+          onClick={() => setShowMenu(!showMenu)}
+          aria-label="Account menu"
+          aria-haspopup="menu"
+          aria-expanded={showMenu}
+          className="flex h-[28px] w-[28px] items-center justify-center rounded-full border border-white/[0.1] bg-white/[0.08] text-fog hover:bg-white/[0.14] hover:text-ivory active:bg-white/[0.04]"
         >
-          <span className="material-symbols-outlined" style={{ fontSize: 16 }}>add</span>
-          <span className="hidden md:inline">New Chat</span>
+          <span className="material-symbols-outlined text-[16px]" aria-hidden="true">person</span>
         </button>
 
-        {/* Right side: avatar + dropdown */}
-        <div className="relative" ref={dropdownRef}>
-          <button
-            onClick={() => setShowDropdown(!showDropdown)}
-            className="w-9 h-9 rounded-full bg-slate flex items-center justify-center border border-hairline cursor-pointer hover:bg-slateRaised transition-colors"
-          >
-            <span className="material-symbols-outlined text-fog" style={{ fontSize: 18 }}>person</span>
-          </button>
-
-          {showDropdown && (
-            <div className="absolute right-0 top-full mt-2 w-48 bg-slate border border-hairline rounded-lg py-1 shadow-hover z-50">
-              <div className="px-3 py-2 border-b border-hairline">
-                <p className="text-[11px] text-ash font-mono">Signed in as</p>
-                <p className="text-[13px] font-medium text-ivory truncate font-body">{currentUser?.username}</p>
-              </div>
-              <button
-                onClick={() => { setCurrentPage('settings'); setShowDropdown(false) }}
-                className="w-full flex items-center gap-2 px-3 py-2 text-[13px] text-fog hover:bg-white/[0.04] transition-colors font-body"
-              >
-                <span className="material-symbols-outlined text-[16px]">settings</span>
-                Settings
-              </button>
-              <button
-                onClick={handleLogout}
-                className="w-full flex items-center gap-2 px-3 py-2 text-[13px] text-loss hover:bg-white/[0.04] transition-colors font-body"
-              >
-                <span className="material-symbols-outlined text-[16px]">logout</span>
-                Sign Out
-              </button>
+        {showMenu && (
+          <div className="mac-menu-popover absolute right-0 top-[calc(100%+6px)] z-50 w-56" role="menu" aria-label="Account">
+            <div className="px-3 py-2">
+              <p className="text-[11px] text-fog">Signed in as</p>
+              <p className="truncate text-[13px] font-medium text-ivory">{currentUser?.username ?? '—'}</p>
             </div>
-          )}
-        </div>
-      </header>
-
-      {/* Mobile Top Nav */}
-      <nav className="md:hidden bg-ink/90 backdrop-blur-xl fixed top-0 w-full flex justify-between items-center px-4 h-16 z-50 border-b border-hairline">
-        <button onClick={() => setCurrentPage('chat')} className="flex items-center gap-2 cursor-pointer">
-          <img src="/logo.jpeg" alt="Z" className="w-7 h-7 rounded object-cover" />
-          <span className="font-display text-[15px] font-semibold text-ivory">Zenith</span>
-        </button>
-        <div className="w-8 h-8 rounded-full bg-slate flex items-center justify-center border border-hairline">
-          <span className="material-symbols-outlined text-fog" style={{ fontSize: 16 }}>person</span>
-        </div>
-      </nav>
-    </>
+            <div className="mac-menu-separator" role="separator" />
+            <button
+              role="menuitem"
+              onClick={() => { setCurrentPage('settings'); setShowMenu(false) }}
+              className="mac-menu-item"
+            >
+              <span className="material-symbols-outlined text-[16px] text-fog" aria-hidden="true">settings</span>
+              Settings
+            </button>
+            <button role="menuitem" onClick={handleLogout} className="mac-menu-item">
+              <span className="material-symbols-outlined text-[16px] text-fog" aria-hidden="true">logout</span>
+              Sign Out
+            </button>
+          </div>
+        )}
+      </div>
+    </header>
   )
 }
