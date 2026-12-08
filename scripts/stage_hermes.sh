@@ -24,6 +24,11 @@ if ! [ -f "$PYCOPY" ]; then PYCOPY="$(command -v python3 || command -v python)";
 echo "PYCOPY=$PYCOPY exists=$([ -f "$PYCOPY" ] && echo yes || echo no)"
 echo "PYCOPY version: $("$PYCOPY" --version 2>&1)"
 "$PYCOPY" -u scripts/stage_copy.py "$SRC" "$DEST" "$PYDIR"
+echo "STAGE-MARKER: python-tree-cp"
+df -h | head -n 3 || true
+mkdir -p "$DEST/python"
+cp -a "$PYDIR/." "$DEST/python/"
+echo "STAGE-MARKER: python-tree-done"
 echo "STAGE-MARKER: python-copy-done"
 find "$DEST/.venv/lib" -name '__editable__*hermes*' -delete 2>/dev/null || true
 find "$DEST/.venv/lib" -name '*.pth' -path '*site-packages*' -exec grep -l "$SRC" {} \; -delete 2>/dev/null || true 2>/dev/null || true

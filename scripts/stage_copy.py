@@ -57,7 +57,7 @@ try:
     print('copy main done', flush=True)
     shutil.copytree(os.path.join(src, '.venv'), os.path.join(dest, '.venv'), symlinks=True, dirs_exist_ok=True, ignore_dangling_symlinks=True)
     print('copy venv done', flush=True)
-    _copy_tree(pydir, os.path.join(dest, 'python'))
+    print('python tree copied by shell cp -a', flush=True)
     print('copy python done', flush=True)
 except Exception as e:
     print('STAGE-COPY-FAILED:', repr(e), flush=True)
