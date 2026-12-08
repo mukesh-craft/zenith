@@ -397,11 +397,14 @@ From [GitHub Releases](https://github.com/mukesh-craft/zenith/releases):
 
 - **macOS (Apple Silicon):** `Zenith.Finance_0.1.0_aarch64.dmg` — open the
   DMG and drag Zenith Finance to Applications.
-- **Windows and Linux:** downloadable builds are produced with
-  [OmniBuild](https://github.com/mukesh-craft/omnibuild) (build orchestration +
-  artifact verification) and added to the release as each platform build verifies —
-  check the [release page](https://github.com/mukesh-craft/zenith/releases/tag/v0.1.0)
-  for the current assets.
+- **Windows (x86_64):** **Zenith.Finance_0.1.0_windows-x86_64.zip** — portable
+  build produced with [OmniBuild](https://github.com/mukesh-craft/omnibuild):
+  unzip anywhere and launch zenith-finance.exe (requires the Microsoft Edge
+  WebView2 Runtime; keep the bundled hermes/ folder in place).
+- **Linux (x86_64):** **Zenith.Finance_0.1.0_linux-x86_64.zip** — portable build
+  produced with OmniBuild on a native Linux runner: unzip, install the
+  WebKitGTK 4.1 / GTK 3 runtime libraries (see the bundled
+  PORTABLE-README.txt), and launch ./zenith-finance.
 
 ## Build from source
 
