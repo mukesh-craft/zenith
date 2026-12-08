@@ -1701,3 +1701,27 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   whole panel chrome (tabs, nav buttons, menu/close, resize
   handle) - text color shifts only; active-tab pill remains.
 - cargo 68/68, typecheck clean, frontend 7/7.
+
+
+## Single-tone inputs, globe links drawn, one empty session max, subtle drag highlight, Backtester/Benchmark/Options reskin (2026-12-08)
+
+- Inputs are single-tone now: the base inset box-shadow that made
+  every field look like two nested boxes (double frame) is removed
+  globally - one background, one 1px border, thin mint on focus.
+- News globe links: frontend-computed related stories (ticker/
+  keyword overlap fallback) are merged into the rendered graph
+  links, so selecting a story draws lines to its related points
+  instead of listing them with no visible connection.
+- New session guard: clicking New session (sidebar, Chat, or the
+  keyboard shortcut path) while the current chat is still an
+  empty, unsent session no longer piles up duplicate "New
+  session" rows - it just focuses the existing empty chat.
+  Once a chat has messages, New session creates freely again.
+- Browser resize handle gets exactly one subtle highlight
+  (hover white/10%, same tone as the sidebar handle); no other
+  chrome highlights were reintroduced.
+- Backtester, Benchmark, and Options Lab reskinned to the Agent
+  Creator language: rounded-12 grouped cards on white/2%, black/40
+  inputs with thin mint focus, mint-family accents throughout.
+  Logic, state, and handlers untouched.
+- typecheck clean, frontend 7/7.

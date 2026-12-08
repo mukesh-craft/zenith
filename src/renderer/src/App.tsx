@@ -491,7 +491,7 @@ function App() {
       {panelOpen && (
         <div className="relative shrink-0 flex flex-col border-l border-hairline bg-[#0a0a0c]" style={{ width: panelWidth }} aria-label="Browser panel">
           <div
-            className="absolute left-[-3px] top-0 bottom-0 w-[6px] cursor-col-resize z-20 transition-colors"
+            className="absolute left-[-3px] top-0 bottom-0 w-[6px] cursor-col-resize z-20 transition-colors hover:bg-white/[0.10]"
             onPointerDown={onPanelDragStart}
           />
           <div className="shrink-0 border-b border-hairline bg-[#0a0a0c]">

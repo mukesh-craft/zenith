@@ -143,9 +143,9 @@ export default function OptionsLab() {
     return { breakevens: bes, maxProfit: payoff.length ? hi : 0, maxLoss: payoff.length ? lo : 0 }
   }, [payoff])
 
-  const card = 'bg-slate border border-hairline rounded-[10px] p-5'
+  const card = 'rounded-[12px] border border-white/[0.08] bg-white/[0.02] p-5'
   const label = 'text-[11px] uppercase tracking-wide text-ash font-body'
-  const inputCls = 'bg-ink border border-hairline rounded-md px-2 py-1.5 text-sm text-ivory font-body outline-none focus:border-accent/60 w-full'
+  const inputCls = 'bg-black/40 border border-white/[0.08] rounded-[8px] px-2.5 py-1.5 text-sm text-ivory font-body outline-none focus:border-accent/70 w-full'
 
   return (
     <div className="max-w-6xl mx-auto">
@@ -178,12 +178,12 @@ export default function OptionsLab() {
           {priced && !priced.error && (
             <div className="resp-greeks mt-4 grid grid-cols-3 gap-2 text-center">
               <div className="rounded-lg bg-accent/10 p-2"><div className={label}>Price</div><div className="text-lg font-semibold text-accent tabular-nums">{priced.price?.toFixed(2)}</div></div>
-              <div className="rounded-lg bg-ink/60 border border-hairline p-2"><div className={label}>Sigma (vol)</div><div className="text-lg text-ivory tabular-nums">{priced.impliedVol?.toFixed(3)}</div></div>
-              <div className="rounded-lg bg-ink/60 border border-hairline p-2"><div className={label}>Delta</div><div className="text-lg text-ivory tabular-nums">{priced.greeks?.delta?.toFixed(3)}</div></div>
-              <div className="rounded-lg bg-ink/60 border border-hairline p-2"><div className={label}>Gamma</div><div className="text-lg text-ivory tabular-nums">{priced.greeks?.gamma?.toFixed(4)}</div></div>
-              <div className="rounded-lg bg-ink/60 border border-hairline p-2"><div className={label}>Vega</div><div className="text-lg text-ivory tabular-nums">{priced.greeks?.vega?.toFixed(3)}</div></div>
-              <div className="rounded-lg bg-ink/60 border border-hairline p-2"><div className={label}>Theta</div><div className="text-lg text-ivory tabular-nums">{priced.greeks?.theta?.toFixed(3)}</div></div>
-              <div className="rounded-lg bg-ink/60 border border-hairline p-2"><div className={label}>Rho</div><div className="text-lg text-ivory tabular-nums">{priced.greeks?.rho?.toFixed(3)}</div></div>
+              <div className="rounded-lg bg-black/40/60 border border-hairline p-2"><div className={label}>Sigma (vol)</div><div className="text-lg text-ivory tabular-nums">{priced.impliedVol?.toFixed(3)}</div></div>
+              <div className="rounded-lg bg-black/40/60 border border-hairline p-2"><div className={label}>Delta</div><div className="text-lg text-ivory tabular-nums">{priced.greeks?.delta?.toFixed(3)}</div></div>
+              <div className="rounded-lg bg-black/40/60 border border-hairline p-2"><div className={label}>Gamma</div><div className="text-lg text-ivory tabular-nums">{priced.greeks?.gamma?.toFixed(4)}</div></div>
+              <div className="rounded-lg bg-black/40/60 border border-hairline p-2"><div className={label}>Vega</div><div className="text-lg text-ivory tabular-nums">{priced.greeks?.vega?.toFixed(3)}</div></div>
+              <div className="rounded-lg bg-black/40/60 border border-hairline p-2"><div className={label}>Theta</div><div className="text-lg text-ivory tabular-nums">{priced.greeks?.theta?.toFixed(3)}</div></div>
+              <div className="rounded-lg bg-black/40/60 border border-hairline p-2"><div className={label}>Rho</div><div className="text-lg text-ivory tabular-nums">{priced.greeks?.rho?.toFixed(3)}</div></div>
             </div>
           )}
           {priced && !priced.error && typeof priced.breakeven === 'number' && (
@@ -258,7 +258,7 @@ export default function OptionsLab() {
                 {suggestions.map((r, i) => (
                   <button key={i} onMouseDown={(e) => { e.preventDefault(); pickSymbol(r.symbol) }} className="w-full px-3 py-2 flex items-center justify-between hover:bg-white/[0.04] rounded text-left">
                     <span className="min-w-0"><span className="text-[12px] text-ivory font-mono font-medium">{r.symbol}</span><span className="text-[11px] text-ash ml-2">{r.name}</span></span>
-                    <span className="text-[10px] text-fog bg-slate px-1.5 py-0.5 rounded shrink-0 ml-2">{r.exchange || r.type || ''}</span>
+                    <span className="text-[10px] text-fog bg-white/[0.06] px-1.5 py-0.5 rounded shrink-0 ml-2">{r.exchange || r.type || ''}</span>
                   </button>
                 ))}
               </div>
@@ -286,7 +286,7 @@ export default function OptionsLab() {
               <h3 className="text-xs font-semibold uppercase text-ash font-body mb-2">{side === 'calls' ? 'Calls' : 'Puts'}</h3>
               <div className="overflow-auto max-h-80 rounded-lg border border-hairline">
                 <table className="w-full text-xs font-mono tabular-nums">
-                  <thead className="text-ash sticky top-0 bg-slateRaised">
+                  <thead className="text-ash sticky top-0 bg-white/[0.03]">
                     <tr><th className="text-left p-2">Strike</th><th className="text-right p-2">Last</th><th className="text-right p-2">Bid</th><th className="text-right p-2">Ask</th><th className="text-right p-2">IV</th><th className="text-right p-2">Δ</th><th className="text-right p-2">γ</th><th className="text-right p-2">Vega</th><th className="text-right p-2">Θ</th><th className="text-right p-2">OI</th></tr>
                   </thead>
                   <tbody>

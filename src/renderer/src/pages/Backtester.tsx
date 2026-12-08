@@ -543,7 +543,7 @@ export default function Backtester() {
         {/* Left: Configuration */}
         <div className="col-span-4">
           {/* Symbol Search */}
-          <div className="bg-obsidian border border-hairline rounded-[10px] p-4 mb-4">
+          <div className="bg-white/[0.02] border border-hairline rounded-[12px] p-4 mb-4">
             <label className="text-[12px] text-ash font-body uppercase tracking-wider mb-2 block">
               {mode === 'single' ? 'Asset Symbol' : 'Add to Portfolio'}
             </label>
@@ -553,7 +553,7 @@ export default function Backtester() {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search symbol (e.g., AAPL, RELIANCE.NS)..."
-                className="w-full bg-slate border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-body focus:border-accent/60 focus:outline-none transition-colors"
+                className="w-full bg-black/40 border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-body focus:border-accent/60 focus:outline-none transition-colors"
               />
               {searchResults.length > 0 && (
                 <div className="mac-popover absolute left-0 right-0 top-full z-50 mt-1 max-h-48 overflow-y-auto p-1">
@@ -592,13 +592,13 @@ export default function Backtester() {
                   Load My Portfolio
                 </button>
                 {portfolioSymbols.map(s => (
-                  <div key={s} className="flex items-center gap-2 bg-slate/50 rounded-[6px] px-2 py-1.5">
+                  <div key={s} className="flex items-center gap-2 bg-white/[0.04] rounded-[6px] px-2 py-1.5">
                     <span className="text-[12px] text-accent font-mono flex-1">{s}</span>
                     <input
                       type="number"
                       value={weights[s] ?? 100}
                       onChange={(e) => setWeights(prev => ({ ...prev, [s]: Number(e.target.value) }))}
-                      className="w-14 bg-slate border border-hairline rounded px-1.5 py-1 text-[11px] text-ivory font-mono text-center"
+                      className="w-14 bg-black/40 border border-hairline rounded px-1.5 py-1 text-[11px] text-ivory font-mono text-center"
                       title="Weight"
                     />
                     <span className="text-[10px] text-ash">%</span>
@@ -615,7 +615,7 @@ export default function Backtester() {
           </div>
 
           {/* Strategy Selection */}
-          <div className="bg-obsidian border border-hairline rounded-[10px] p-4 mb-4 max-h-72 overflow-y-auto">
+          <div className="bg-white/[0.02] border border-hairline rounded-[12px] p-4 mb-4 max-h-72 overflow-y-auto">
             <label className="text-[12px] text-ash font-body uppercase tracking-wider mb-3 block">Strategy</label>
             <div className="resp-text-safe space-y-2">
               {STRATEGIES.map(s => (
@@ -640,7 +640,7 @@ export default function Backtester() {
 
           {/* Strategy Parameters */}
           {currentStrategy.params.length > 0 && (
-            <div className="bg-obsidian border border-hairline rounded-[10px] p-4 mb-4">
+            <div className="bg-white/[0.02] border border-hairline rounded-[12px] p-4 mb-4">
               <label className="text-[12px] text-ash font-body uppercase tracking-wider mb-3 block">Parameters</label>
               <div className="space-y-3">
                 {currentStrategy.params.map(p => (
@@ -664,7 +664,7 @@ export default function Backtester() {
           )}
 
           {/* Slippage & Fees */}
-          <div className="bg-obsidian border border-hairline rounded-[10px] p-4 mb-4">
+          <div className="bg-white/[0.02] border border-hairline rounded-[12px] p-4 mb-4">
             <label className="text-[12px] text-ash font-body uppercase tracking-wider mb-3 block">Slippage & Fees</label>
             <div className="space-y-3">
               <div>
@@ -693,12 +693,12 @@ export default function Backtester() {
                     value={commission}
                     min={0}
                     onChange={(e) => setCommission(Number(e.target.value))}
-                    className="flex-1 bg-slate border border-hairline rounded-[6px] px-2 py-1.5 text-[12px] text-ivory font-mono focus:border-accent/60 focus:outline-none"
+                    className="flex-1 bg-black/40 border border-hairline rounded-[6px] px-2 py-1.5 text-[12px] text-ivory font-mono focus:border-accent/60 focus:outline-none"
                   />
                   <select
                     value={commissionType}
                     onChange={(e) => setCommissionType(e.target.value as 'flat' | 'percent')}
-                    className="bg-slate border border-hairline rounded-[6px] px-2 py-1.5 text-[12px] text-ivory font-body focus:border-accent/60 focus:outline-none"
+                    className="bg-black/40 border border-hairline rounded-[6px] px-2 py-1.5 text-[12px] text-ivory font-body focus:border-accent/60 focus:outline-none"
                   >
                     <option value="flat">Flat $</option>
                     <option value="percent">% Value</option>
@@ -709,7 +709,7 @@ export default function Backtester() {
           </div>
 
           {/* Capital + Range */}
-          <div className="bg-obsidian border border-hairline rounded-[10px] p-4 mb-4">
+          <div className="bg-white/[0.02] border border-hairline rounded-[12px] p-4 mb-4">
             <label className="text-[12px] text-ash font-body uppercase tracking-wider mb-3 block">Configuration</label>
             <div className="space-y-3">
               <div>
@@ -718,7 +718,7 @@ export default function Backtester() {
                   type="number"
                   value={initialCapital}
                   onChange={(e) => setInitialCapital(Number(e.target.value))}
-                  className="w-full bg-slate border border-hairline rounded-[6px] px-3 py-2 text-[13px] text-ivory font-mono focus:border-accent/60 focus:outline-none"
+                  className="w-full bg-black/40 border border-hairline rounded-[6px] px-3 py-2 text-[13px] text-ivory font-mono focus:border-accent/60 focus:outline-none"
                 />
               </div>
               <div>
@@ -741,7 +741,7 @@ export default function Backtester() {
           </div>
 
           {/* Walk-forward / Out-of-sample toggle */}
-          <div className="bg-obsidian border border-hairline rounded-[10px] p-4 mb-4">
+          <div className="bg-white/[0.02] border border-hairline rounded-[12px] p-4 mb-4">
             <label className="flex items-center gap-2 cursor-pointer">
               <input
                 type="checkbox"
@@ -756,7 +756,7 @@ export default function Backtester() {
 
           {/* Parameter optimization */}
           {mode === 'single' && optGrid.length > 0 && (
-            <div className="bg-obsidian border border-hairline rounded-[10px] p-4 mb-4">
+            <div className="bg-white/[0.02] border border-hairline rounded-[12px] p-4 mb-4">
               <label className="text-[12px] text-ash font-body uppercase tracking-wider mb-3 block">Optimize Parameters</label>
               <div className="space-y-3">
                 {optGrid.map((g, gi) => (
@@ -769,7 +769,7 @@ export default function Backtester() {
                         const vals = e.target.value.split(',').map(s => Number(s.trim())).filter(n => !isNaN(n))
                         setOptGrid(prev => prev.map((p, i) => i === gi ? { ...p, values: vals } : p))
                       }}
-                      className="w-full bg-slate border border-hairline rounded-[6px] px-2 py-1.5 text-[12px] text-ivory font-mono focus:border-accent/60 focus:outline-none"
+                      className="w-full bg-black/40 border border-hairline rounded-[6px] px-2 py-1.5 text-[12px] text-ivory font-mono focus:border-accent/60 focus:outline-none"
                     />
                   </div>
                 ))}
@@ -866,7 +866,7 @@ export default function Backtester() {
           )}
 
           {evolveResult && (
-            <div className="mt-3 p-4 bg-accent/[0.06] border border-accent/25 rounded-[10px]">
+            <div className="mt-3 p-4 bg-accent/[0.06] border border-accent/25 rounded-[12px]">
               <div className="flex items-center gap-2 mb-2">
                 <span className="material-symbols-outlined text-accent" style={{ fontSize: 16 }}>auto_fix_high</span>
                 <h3 className="text-[13px] text-accent font-display">Self-Evolution</h3>
@@ -924,7 +924,7 @@ export default function Backtester() {
               </div>
 
               {summary && (
-                <div className="bg-accent/[0.06] border border-accent/25 rounded-[10px] p-4 mb-5">
+                <div className="bg-accent/[0.06] border border-accent/25 rounded-[12px] p-4 mb-5">
                   <div className="flex items-center gap-2 mb-2">
                     <span className="material-symbols-outlined text-accent" style={{ fontSize: 16 }}>auto_awesome</span>
                     <h3 className="text-[13px] text-accent font-display">AI Summary</h3>
@@ -935,7 +935,7 @@ export default function Backtester() {
 
               {/* Summary Cards */}
               <div className="resp-stats-4 grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 mb-5">
-                <div className="bg-obsidian border border-hairline rounded-[8px] p-3">
+                <div className="bg-white/[0.02] border border-hairline rounded-[8px] p-3">
                   <span className="text-[11px] text-ash font-body uppercase">Total Return</span>
                   <div className={`text-[20px] font-display font-bold tabular-nums ${result.totalReturnPercent >= 0 ? 'text-gain' : 'text-loss'}`}>
                     {result.totalReturnPercent >= 0 ? '+' : ''}{result.totalReturnPercent.toFixed(2)}%
@@ -943,7 +943,7 @@ export default function Backtester() {
                   <span className="text-[11px] text-fog font-mono">${result.totalReturn.toFixed(0)}</span>
                 </div>
                 {!isPortfolioResult(result) && (
-                  <div className="bg-obsidian border border-hairline rounded-[8px] p-3">
+                  <div className="bg-white/[0.02] border border-hairline rounded-[8px] p-3">
                     <span className="text-[11px] text-ash font-body uppercase">Buy & Hold</span>
                     <div className={`text-[20px] font-display font-bold tabular-nums ${result.buyHoldReturnPercent >= 0 ? 'text-gain' : 'text-loss'}`}>
                       {result.buyHoldReturnPercent >= 0 ? '+' : ''}{result.buyHoldReturnPercent.toFixed(2)}%
@@ -951,20 +951,20 @@ export default function Backtester() {
                     <span className="text-[11px] text-fog font-mono">${result.buyHoldReturn.toFixed(0)}</span>
                   </div>
                 )}
-                <div className="bg-obsidian border border-hairline rounded-[8px] p-3">
+                <div className="bg-white/[0.02] border border-hairline rounded-[8px] p-3">
                   <span className="text-[11px] text-ash font-body uppercase">Max Drawdown</span>
                   <div className="text-[20px] font-display font-bold tabular-nums text-loss">
                     -{result.maxDrawdown.toFixed(2)}%
                   </div>
                 </div>
-                <div className="bg-obsidian border border-hairline rounded-[8px] p-3">
+                <div className="bg-white/[0.02] border border-hairline rounded-[8px] p-3">
                   <span className="text-[11px] text-ash font-body uppercase">Sharpe Ratio</span>
                   <div className="text-[20px] font-display font-bold tabular-nums text-ivory">
                     {result.sharpeRatio.toFixed(2)}
                   </div>
                 </div>
                 {(result as any).totalFees !== undefined && (
-                  <div className="bg-obsidian border border-hairline rounded-[8px] p-3">
+                  <div className="bg-white/[0.02] border border-hairline rounded-[8px] p-3">
                     <span className="text-[11px] text-ash font-body uppercase">Total Fees</span>
                     <div className="text-[20px] font-display font-bold tabular-nums text-ivory">
                       ${((result as any).totalFees || 0).toFixed(2)}
@@ -972,7 +972,7 @@ export default function Backtester() {
                   </div>
                 )}
                 {!isPortfolioResult(result) && result.exposurePct !== undefined && (
-                  <div className="bg-obsidian border border-hairline rounded-[8px] p-3">
+                  <div className="bg-white/[0.02] border border-hairline rounded-[8px] p-3">
                     <span className="text-[11px] text-ash font-body uppercase">Exposure</span>
                     <div className="text-[20px] font-display font-bold tabular-nums text-ivory">
                       {(result.exposurePct || 0).toFixed(1)}%
@@ -984,25 +984,25 @@ export default function Backtester() {
 
               {/* Out-of-sample / Walk-forward metrics */}
               {!isPortfolioResult(result) && oos && (
-                <div className="bg-accent/[0.06] border border-accent/25 rounded-[10px] p-4 mb-5">
+                <div className="bg-accent/[0.06] border border-accent/25 rounded-[12px] p-4 mb-5">
                   <div className="flex items-center gap-2 mb-3">
                     <span className="material-symbols-outlined text-accent" style={{ fontSize: 16 }}>insights</span>
                     <h3 className="text-[13px] text-accent font-display">Out-of-Sample / Walk-forward</h3>
                   </div>
                   <div className="grid grid-cols-3 gap-3">
-                    <div className="bg-obsidian border border-hairline rounded-[8px] p-3">
+                    <div className="bg-white/[0.02] border border-hairline rounded-[8px] p-3">
                       <span className="text-[11px] text-ash font-body uppercase">OOS Return</span>
                       <div className={`text-[18px] font-display font-bold tabular-nums ${oos.oosReturn >= 0 ? 'text-gain' : 'text-loss'}`}>
                         {oos.oosReturn >= 0 ? '+' : ''}{oos.oosReturn.toFixed(2)}%
                       </div>
                     </div>
-                    <div className="bg-obsidian border border-hairline rounded-[8px] p-3">
+                    <div className="bg-white/[0.02] border border-hairline rounded-[8px] p-3">
                       <span className="text-[11px] text-ash font-body uppercase">OOS Sharpe</span>
                       <div className="text-[18px] font-display font-bold tabular-nums text-ivory">
                         {oos.oosSharpe.toFixed(2)}
                       </div>
                     </div>
-                    <div className="bg-obsidian border border-hairline rounded-[8px] p-3">
+                    <div className="bg-white/[0.02] border border-hairline rounded-[8px] p-3">
                       <span className="text-[11px] text-ash font-body uppercase">Folds</span>
                       <div className="text-[18px] font-display font-bold tabular-nums text-ivory">
                         {oos.folds}
@@ -1013,7 +1013,7 @@ export default function Backtester() {
               )}
 
               {/* Equity Curve */}
-              <div className="bg-obsidian border border-hairline rounded-[10px] p-5 mb-5">
+              <div className="bg-white/[0.02] border border-hairline rounded-[12px] p-5 mb-5">
                 <h3 className="text-[14px] text-ivory font-display mb-3">Equity Curve</h3>
                 <div className="h-64">
                   <ResponsiveContainer width="100%" height="100%">
@@ -1038,7 +1038,7 @@ export default function Backtester() {
 
               {/* Monthly returns */}
               {!isPortfolioResult(result) && result.monthlyReturns && result.monthlyReturns.length > 0 && (
-                <div className="bg-obsidian border border-hairline rounded-[10px] p-5 mb-5">
+                <div className="bg-white/[0.02] border border-hairline rounded-[12px] p-5 mb-5">
                   <div className="flex items-baseline justify-between mb-3 flex-wrap gap-2">
                     <h3 className="text-[14px] text-ivory font-display">Monthly Returns</h3>
                     <div className="flex gap-4 text-[11px] font-body">
@@ -1068,11 +1068,11 @@ export default function Backtester() {
 
               {/* Portfolio allocation */}
               {isPortfolioResult(result) && (
-                <div className="bg-obsidian border border-hairline rounded-[10px] p-4 mb-5">
+                <div className="bg-white/[0.02] border border-hairline rounded-[12px] p-4 mb-5">
                   <h3 className="text-[13px] text-ash font-body uppercase tracking-wider mb-3">Allocation</h3>
                   <div className="flex flex-wrap gap-2">
                     {result.allocation.map(a => (
-                      <div key={a.symbol} className="px-3 py-1.5 rounded-[6px] bg-slate/50 border border-hairline">
+                      <div key={a.symbol} className="px-3 py-1.5 rounded-[6px] bg-white/[0.04] border border-hairline">
                         <span className="text-[12px] text-accent font-mono">{a.symbol}</span>
                         <span className="text-[12px] text-fog ml-2">{a.weight.toFixed(1)}%</span>
                       </div>
@@ -1083,7 +1083,7 @@ export default function Backtester() {
 
               {/* Trade Stats */}
               <div className="grid grid-cols-2 gap-4 mb-5">
-                <div className="bg-obsidian border border-hairline rounded-[10px] p-4">
+                <div className="bg-white/[0.02] border border-hairline rounded-[12px] p-4">
                   <h3 className="text-[13px] text-ash font-body uppercase tracking-wider mb-3">Trade Statistics</h3>
                   <div className="space-y-2">
                     {[
@@ -1101,7 +1101,7 @@ export default function Backtester() {
                   </div>
                 </div>
 
-                <div className="bg-obsidian border border-hairline rounded-[10px] p-4">
+                <div className="bg-white/[0.02] border border-hairline rounded-[12px] p-4">
                   <h3 className="text-[13px] text-ash font-body uppercase tracking-wider mb-3">Performance</h3>
                   <div className="space-y-2">
                     {[
@@ -1121,7 +1121,7 @@ export default function Backtester() {
 
               {/* Per-asset breakdown for portfolio */}
               {isPortfolioResult(result) && result.assetResults.length > 0 && (
-                <div className="bg-obsidian border border-hairline rounded-[10px] p-4 mb-5">
+                <div className="bg-white/[0.02] border border-hairline rounded-[12px] p-4 mb-5">
                   <h3 className="text-[13px] text-ash font-body uppercase tracking-wider mb-3">Per-Asset Results</h3>
                   <div className="overflow-x-auto">
                     <table className="w-full">
@@ -1154,7 +1154,7 @@ export default function Backtester() {
 
               {/* Trades Log (single asset) */}
               {!isPortfolioResult(result) && result.trades.length > 0 && (
-                <div className="bg-obsidian border border-hairline rounded-[10px] p-4">
+                <div className="bg-white/[0.02] border border-hairline rounded-[12px] p-4">
                   <h3 className="text-[13px] text-ash font-body uppercase tracking-wider mb-3">Trade Log</h3>
                   <div className="max-h-48 overflow-y-auto">
                     <table className="w-full">
@@ -1188,7 +1188,7 @@ export default function Backtester() {
               )}
             </>
           ) : (
-            <div className="bg-obsidian border border-hairline rounded-[10px] p-8 flex flex-col items-center justify-center h-full min-h-[500px]">
+            <div className="bg-white/[0.02] border border-hairline rounded-[12px] p-8 flex flex-col items-center justify-center h-full min-h-[500px]">
               <span className="material-symbols-outlined text-[48px] text-ash/30 mb-4">analytics</span>
               <p className="text-[14px] text-fog font-body text-center">Configure a strategy and run the backtest</p>
               <p className="text-[12px] text-ash font-body text-center mt-1">Results will show equity curve, trade statistics, and performance metrics</p>
@@ -1197,7 +1197,7 @@ export default function Backtester() {
 
           {/* Saved comparisons */}
           {showSaved && (
-            <div ref={savedPanelRef} className="mt-5 bg-obsidian border border-hairline rounded-[10px] p-4">
+            <div ref={savedPanelRef} className="mt-5 bg-white/[0.02] border border-hairline rounded-[12px] p-4">
               <h3 className="text-[13px] text-ash font-body uppercase tracking-wider mb-3">Saved Backtests & Compare</h3>
               {saved.length === 0 ? (
                 <p className="text-[12px] text-ash font-body">No saved backtests yet. Run one and click Save.</p>
@@ -1209,7 +1209,7 @@ export default function Backtester() {
                       const isPort = isPortfolioResult(r)
                       const sym = isPort ? (r as PortfolioBacktestResult).symbols.join(', ') : (r as BacktestResult).symbol
                       return (
-                        <div key={s.id} className="flex items-center gap-2 bg-slate/50 rounded-[6px] px-3 py-2">
+                        <div key={s.id} className="flex items-center gap-2 bg-white/[0.04] rounded-[6px] px-3 py-2">
                           <input
                             type="checkbox"
                             checked={compareIds.includes(s.id)}

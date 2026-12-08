@@ -60,6 +60,8 @@ export default function Sidebar() {
 
   const goHome = () => setCurrentPage('chat')
   const newSession = () => {
+    const cur = useChatStore.getState().currentConversation
+    if (cur && (cur.messages || []).length === 0) { setCurrentPage('chat'); return }
     const id = crypto.randomUUID()
     const now = new Date()
     const conv = { id, title: '', messages: [], createdAt: now, updatedAt: now }
@@ -82,7 +84,7 @@ export default function Sidebar() {
 
   return (
     <aside className="mac-sidebar relative hidden md:flex shrink-0 flex-col h-screen" style={{ width }} aria-label="Sidebar">
-      <div className="absolute right-[-3px] top-0 bottom-0 z-20 w-[6px] cursor-col-resize transition-colors hover:bg-accent/30" onPointerDown={onResizeStart} aria-hidden="true" />
+      <div className="absolute right-[-3px] top-0 bottom-0 z-20 w-[6px] cursor-col-resize transition-colors hover:bg-white/[0.10]" onPointerDown={onResizeStart} aria-hidden="true" />
       <div className="h-[52px] shrink-0" aria-hidden="true" />
 
       <div className="flex items-center gap-2 px-4 pb-4">

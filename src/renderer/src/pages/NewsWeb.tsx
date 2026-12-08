@@ -127,6 +127,14 @@ export default function NewsWeb() {
       .map((x) => ({ id: x.n.id, reason: x.sharedTicker.length ? 'Shares ' + x.sharedTicker.join(', ') : 'Related topic: ' + x.sharedWords.slice(0, 3).join(', ') }))
     return [...base, ...extra]
   }, [selectedId, nodes, adjacency])
+  const displayLinks = useMemo(() => {
+    if (!selectedId || related.length === 0) return links
+    const have = new Set(links.map((l: any) => String(l.source?.id ?? l.source) + '->' + String(l.target?.id ?? l.target)))
+    const extra = related
+      .filter((r) => !have.has(selectedId + '->' + r.id) && !have.has(r.id + '->' + selectedId))
+      .map((r) => ({ source: selectedId, target: r.id, reason: r.reason, strength: 1 }))
+    return extra.length ? [...links, ...extra] : links
+  }, [links, related, selectedId])
   const selected = nodes.find((n) => n.id === selectedId) || null
 
   const load = async (opts?: { live?: boolean; symbol?: string }) => {
@@ -404,7 +412,7 @@ export default function NewsWeb() {
               ref={fgRef}
               width={size.w}
               height={size.h}
-              graphData={graphData}
+              graphData={{ nodes, links: displayLinks }}
               backgroundColor="rgba(0,0,0,0)"
               nodeLabel={(n: any) => ''}
               nodeColor={nodeColor}
