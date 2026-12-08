@@ -424,7 +424,7 @@ pub(crate) async fn news_explain_node(state: tauri::State<'_, crate::DbState>, p
             json!({"role": "system", "content": needs.join(" ")}),
             json!({"role": "user", "content": user}),
         ];
-        crate::llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, messages, 0.3, 700).await.map(|(c, _, _)| c)
+        crate::llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, messages, 0.3, 2000).await.map(|(c, _, _)| c)
     };
     if let Ok(text) = llm_result {
         let start = text.find('{');

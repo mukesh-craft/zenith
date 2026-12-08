@@ -77,7 +77,6 @@ function App() {
   const panelMenuRef = useRef<HTMLDivElement>(null)
   const ZOOM_STEPS = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200]
   const [zoomIdx, setZoomIdx] = useState(() => { try { const z = parseInt(localStorage.getItem('zenithPanelZoom') || '100'); const i = ZOOM_STEPS.indexOf(z); return i >= 0 ? i : 5 } catch { return 5 } })
-  const [panelAppearance, setPanelAppearance] = useState<'dark' | 'light'>(() => { try { return localStorage.getItem('zenithPanelAppearance') === 'light' ? 'light' : 'dark' } catch { return 'dark' } })
 
   useEffect(() => { panelHistoryRef.current = panelHistory }, [panelHistory])
 
@@ -194,25 +193,14 @@ function App() {
   }, [])
   const applyPanelViewPrefs = () => {
     let zoom = 100
-    let mode = 'dark'
-    try {
-      zoom = parseInt(localStorage.getItem('zenithPanelZoom') || '100') || 100
-      mode = localStorage.getItem('zenithPanelAppearance') === 'light' ? 'light' : 'dark'
-    } catch {}
-    const css = mode === 'dark' ? 'html{color-scheme:dark;background:#000}body{background:#0a0a0c}' : 'html{color-scheme:light;background:#fff}body{background:#fff}'
-    const script = "(function(){try{var s=document.getElementById('zenith-view-style');if(!s){s=document.createElement('style');s.id='zenith-view-style';document.documentElement.appendChild(s);}s.textContent=" + JSON.stringify(css) + ";document.documentElement.style.zoom='" + zoom + "%';}catch(e){}})()"
-    ;(window as any).api?.browserPanelEval?.(script)?.catch?.(() => {})
+    try { zoom = parseInt(localStorage.getItem('zenithPanelZoom') || '100') || 100 } catch {}
+    ;(window as any).api?.browserPanelEval?.("try{document.documentElement.style.zoom='" + zoom + "%'}catch(e){}")?.catch?.(() => {})
   }
   const setZoomStep = (idx: number) => {
     const clamped = Math.max(0, Math.min(ZOOM_STEPS.length - 1, idx))
     setZoomIdx(clamped)
     try { localStorage.setItem('zenithPanelZoom', String(ZOOM_STEPS[clamped])) } catch {}
     ;(window as any).api?.browserPanelEval?.("try{document.documentElement.style.zoom='" + ZOOM_STEPS[clamped] + "%'}catch(e){}")?.catch?.(() => {})
-  }
-  const setAppearance = (mode: 'dark' | 'light') => {
-    setPanelAppearance(mode)
-    try { localStorage.setItem('zenithPanelAppearance', mode) } catch {}
-    applyPanelViewPrefs()
   }
 
   // Keep the address bar showing the panel's real current URL.
@@ -505,7 +493,6 @@ function App() {
           <div
             className="absolute left-[-3px] top-0 bottom-0 w-[6px] cursor-col-resize z-20 hover:bg-brass/40 transition-colors"
             onPointerDown={onPanelDragStart}
-            title="Drag to resize browser"
           />
           <div className="shrink-0 border-b border-hairline bg-[#0a0a0c]">
             <div className="flex h-[38px] items-center gap-1.5 px-2.5 pt-1.5 overflow-x-auto">
@@ -542,7 +529,7 @@ function App() {
             <button onClick={() => window.api?.browserPanelNavigate?.('__reload__').catch(() => {})} aria-label="Reload" title="Reload" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-ash hover:bg-white/[0.08] hover:text-ivory shrink-0">
               <span className="material-symbols-outlined text-[16px]" aria-hidden="true">refresh</span>
             </button>
-              <div className="relative flex flex-1 min-w-0 items-center h-[34px] rounded-[10px] border border-white/[0.12] bg-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] focus-within:border-[#3CD1C6]/70 focus-within:shadow-[0_0_0_3px_rgba(60,209,198,0.14)] transition-[border-color,box-shadow] duration-150 px-3 gap-2 ml-1">
+              <div className="relative flex flex-1 min-w-0 items-center h-[34px] rounded-[10px] border border-white/[0.12] bg-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] focus-within:border-[#3CD1C6]/70 transition-[border-color,box-shadow] duration-150 px-3 gap-2 ml-1">
                 <span className="material-symbols-outlined text-[15px] text-ash shrink-0" aria-hidden="true">language</span>
                 <input value={panelUrl} onChange={(e) => setPanelUrl(e.target.value)} onFocus={() => { addressFocusedRef.current = true }} onBlur={() => { addressFocusedRef.current = false }} onKeyDown={(e) => { if (e.key === 'Enter') navigatePanel() }} placeholder="Search or enter address" className="naked-input flex-1 min-w-0 bg-transparent text-[13px] text-ivory font-body" />
               </div>
@@ -567,17 +554,6 @@ function App() {
                         </button>
                       </span>
                     </div>
-                    <div className="mac-menu-separator" role="separator" />
-                    <button onClick={() => setAppearance('dark')} className="mac-menu-item" role="menuitemradio" aria-checked={panelAppearance === 'dark'}>
-                      <span className="material-symbols-outlined text-[16px] shrink-0" aria-hidden="true">dark_mode</span>
-                      <span className="flex-1 text-left">Dark appearance</span>
-                      {panelAppearance === 'dark' && <span className="material-symbols-outlined text-[15px] shrink-0 text-accent" aria-hidden="true">check</span>}
-                    </button>
-                    <button onClick={() => setAppearance('light')} className="mac-menu-item" role="menuitemradio" aria-checked={panelAppearance === 'light'}>
-                      <span className="material-symbols-outlined text-[16px] shrink-0" aria-hidden="true">light_mode</span>
-                      <span className="flex-1 text-left">Light appearance</span>
-                      {panelAppearance === 'light' && <span className="material-symbols-outlined text-[15px] shrink-0 text-accent" aria-hidden="true">check</span>}
-                    </button>
                     <div className="mac-menu-separator" role="separator" />
                     <button onClick={clearPanelHistory} className="mac-menu-item" role="menuitem">
                       <span className="material-symbols-outlined text-[16px] shrink-0 text-loss" aria-hidden="true">delete</span>

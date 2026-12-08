@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useChatStore } from '@/state/useChatStore'
 
 // Source-list sidebar in the style of modern macOS/OpenCode shells:
@@ -25,6 +26,28 @@ export default function Sidebar() {
   const loadConversation = useChatStore((s) => s.loadConversation)
   const deleteConversationAction = useChatStore((s) => s.deleteConversationAction)
   const streamingByConv = useChatStore((s) => s.streamingByConv)
+  const [width, setWidth] = useState(() => {
+    try {
+      const w = parseInt(localStorage.getItem('zenithSidebarWidth') || '232')
+      return isNaN(w) ? 232 : Math.min(360, Math.max(190, w))
+    } catch { return 232 }
+  })
+  const onResizeStart = (e: { preventDefault: () => void; clientX: number }) => {
+    e.preventDefault()
+    const startX = e.clientX
+    let lastW = width
+    const move = (ev: PointerEvent) => {
+      lastW = Math.min(360, Math.max(190, width + (ev.clientX - startX)))
+      setWidth(lastW)
+    }
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      try { localStorage.setItem('zenithSidebarWidth', String(lastW)) } catch {}
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
 
   if (!sidebarOpen) return null
 
@@ -41,6 +64,7 @@ export default function Sidebar() {
     const now = new Date()
     const conv = { id, title: '', messages: [], createdAt: now, updatedAt: now }
     useChatStore.setState((s: any) => ({ currentConversation: conv, conversations: [conv, ...(s.conversations || []).filter((c: any) => c.id !== id)] }))
+    try { (useChatStore.getState() as any).clearAttachedFiles?.() } catch {}
     setCurrentPage('chat')
   }
 
@@ -57,7 +81,8 @@ export default function Sidebar() {
   const homeActive = currentPage === 'chat' && !currentConversation
 
   return (
-    <aside className="mac-sidebar hidden md:flex w-[232px] shrink-0 flex-col h-screen" aria-label="Sidebar">
+    <aside className="mac-sidebar relative hidden md:flex shrink-0 flex-col h-screen" style={{ width }} aria-label="Sidebar">
+      <div className="absolute right-[-3px] top-0 bottom-0 z-20 w-[6px] cursor-col-resize transition-colors hover:bg-accent/30" onPointerDown={onResizeStart} aria-hidden="true" />
       <div className="h-[52px] shrink-0" aria-hidden="true" />
 
       <div className="flex items-center gap-2 px-4 pb-4">

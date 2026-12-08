@@ -104,7 +104,29 @@ export default function NewsWeb() {
     return map
   }, [links])
 
-  const related = selectedId ? adjacency.get(selectedId) || [] : []
+  const related = useMemo(() => {
+    if (!selectedId) return []
+    const base = adjacency.get(selectedId) || []
+    if (base.length >= 3) return base
+    const node = nodes.find((n) => n.id === selectedId)
+    if (!node) return base
+    const words = new Set((node.title + ' ' + (node.summary || '')).toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 4))
+    const tickers = new Set((node.tickers || []).map((x) => x.toUpperCase()))
+    const extra = nodes
+      .filter((n) => n.id !== selectedId && !base.some((b) => b.id === n.id))
+      .map((n) => {
+        const nt = new Set((n.tickers || []).map((x) => x.toUpperCase()))
+        const sharedTicker = Array.from(tickers).filter((x) => nt.has(x))
+        const titleWords = (n.title || '').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 4)
+        const sharedWords = titleWords.filter((w) => words.has(w))
+        return { n, score: sharedTicker.length * 3 + sharedWords.length, sharedTicker, sharedWords }
+      })
+      .filter((x) => x.score >= 3 || x.sharedTicker.length > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, Math.max(0, 5 - base.length))
+      .map((x) => ({ id: x.n.id, reason: x.sharedTicker.length ? 'Shares ' + x.sharedTicker.join(', ') : 'Related topic: ' + x.sharedWords.slice(0, 3).join(', ') }))
+    return [...base, ...extra]
+  }, [selectedId, nodes, adjacency])
   const selected = nodes.find((n) => n.id === selectedId) || null
 
   const load = async (opts?: { live?: boolean; symbol?: string }) => {
@@ -257,6 +279,7 @@ export default function NewsWeb() {
           title: node.title,
           summary: node.summary,
           source: node.source,
+          url: node.url,
           tickers: node.tickers,
           sector: node.sector,
           sentiment: node.sentiment,

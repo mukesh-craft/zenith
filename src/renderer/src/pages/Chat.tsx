@@ -629,6 +629,7 @@ export default function Chat() {
     const conv = { id, title: '', messages: [], createdAt: now, updatedAt: now }
     useChatStore.setState((s: any) => ({ currentConversation: conv, conversations: [conv, ...(s.conversations || []).filter((c: any) => c.id !== id)] }))
     setInput('')
+    try { (useChatStore.getState() as any).clearAttachedFiles?.() } catch {}
     textareaRef.current?.focus()
   }, [])
 
@@ -973,6 +974,12 @@ export default function Chat() {
                 zenith
               </div>
               <div className="w-full max-w-[720px]">
+                <div className="mb-3 flex justify-end">
+                  <button onClick={newSession} className="flex items-center gap-1.5 rounded-[8px] border border-white/[0.08] bg-white/[0.03] px-3 py-1.5 text-[12px] font-body text-fog transition-colors hover:text-ivory">
+                    <span className="material-symbols-outlined text-[15px]" aria-hidden="true">add</span>
+                    New chat
+                  </button>
+                </div>
                 {composerForm}
                 <div className="mt-3 flex items-center justify-between px-1">
                   <span className="flex items-center gap-2 text-[12px] text-ash font-body">

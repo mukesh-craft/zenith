@@ -1646,3 +1646,29 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   reverted to support_agent (sidebar + mobile nav); Market
   candlestick_chart -> show_chart.
 - typecheck clean, frontend 7/7.
+
+
+## Appearance removed, News AI full-text fix, new-chat affordance, single address highlight, resizable sidebar (2026-12-08)
+
+- Browser three-dot menu: Dark/Light appearance chooser removed
+  (it never worked reliably); menu is now Zoom stepper +
+  Clear browsing history. Zoom-only prefs reapply on navigation.
+- News AI explain fixed: the frontend never passed the article
+  URL, so the backend full-text fetch never ran and summaries were
+  paraphrases of the RSS snippet. URL is now passed (backend
+  already fetches via fetch_page with a 12s timeout), explain
+  token budget raised 700 -> 2000 so reasoning models do not
+  truncate the JSON reply into the deterministic fallback.
+  Related stories now fall back to ticker/keyword overlap when
+  the graph has no links, instead of always showing (0).
+- New chat from a new chat: composer attachments now clear on
+  new-session (both Chat and Sidebar paths), and the empty
+  new-chat screen gains a visible + New chat button.
+- Address bar single highlight: the focus-within glow ring is
+  removed; only the thin mint border remains. The resize-handle
+  tooltip (which popped over page content) is gone.
+- Static default Recent rows removed from browser-start.html:
+  empty history now honestly shows the empty state.
+- App sidebar is drag-resizable (190-360px, right-edge handle,
+  persisted in localStorage; panel rect RO sync covers relayout).
+- cargo 68/68, typecheck clean, frontend 7/7.

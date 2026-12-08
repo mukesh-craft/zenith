@@ -52,7 +52,7 @@ interface Api {
   getAgentHistory: (limit?: number) => Promise<AgentCommandInfo[]>
   clearAgentHistory: () => Promise<{ success?: boolean; error?: string }>
   getNewsGraph: (payload?: { live?: boolean; symbol?: string }) => Promise<NewsGraphInfo>
-  explainNewsNode: (payload: { node: { title: string; summary?: string; source?: string; tickers?: string[]; sector?: string; sentiment?: string }; neighbors: { title: string; reason: string }[] }) => Promise<{ story: string; connections: string; error?: string }>
+  explainNewsNode: (payload: { node: { title: string; summary?: string; source?: string; tickers?: string[]; sector?: string; url?: string; sentiment?: string }; neighbors: { title: string; reason: string }[] }) => Promise<{ story: string; connections: string; error?: string }>
   analyzeBacktest: (symbol: string, strategy: string, config?: any) => Promise<any>
   runStrategyLoop: (symbol: string, baseStrategy?: string, iterations?: number) => Promise<any>
 
