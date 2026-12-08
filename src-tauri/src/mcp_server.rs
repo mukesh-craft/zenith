@@ -6,7 +6,27 @@
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
+#[cfg(unix)]
+type HostStream = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+type HostStream = std::net::TcpStream;
+
+#[cfg(unix)]
+pub(crate) fn host_connect(sock: &str) -> std::io::Result<HostStream> {
+    std::os::unix::net::UnixStream::connect(sock)
+}
+
+/// On Windows there is no std UnixStream: the host listens on a loopback
+/// TCP port it publishes into the sock file (see acp::start_host_socket).
+#[cfg(windows)]
+pub(crate) fn host_connect(sock: &str) -> std::io::Result<HostStream> {
+    let port_text = std::fs::read_to_string(sock)?;
+    let port: u16 = port_text
+        .trim()
+        .parse()
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+    std::net::TcpStream::connect(("127.0.0.1", port))
+}
 
 pub(crate) const LOCAL_ONLY_BLOCKED: &[&str] = &[
     "market_quote", "market_chart", "get_news", "web_search", "fetch_page",
@@ -72,7 +92,7 @@ fn call_tool(sock: &str, token: &str, conv: &str, local_only: bool, name: &str, 
         return (format!("Tool {} is unavailable in Local-Only mode (no cloud/web data). Use local files and calculations instead.", name), true);
     }
     if sock.is_empty() { return ("Zenith host socket unavailable".into(), true); }
-    let mut stream = match UnixStream::connect(sock) {
+    let mut stream = match host_connect(sock) {
         Ok(s) => s,
         Err(e) => return (format!("host unavailable: {}", e), true),
     };
