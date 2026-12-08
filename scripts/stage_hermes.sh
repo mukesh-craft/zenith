@@ -38,12 +38,21 @@ def ignore(dirpath, names):
         elif rel == "." and n in TOP_SKIP:
             out.append(n)
     return out
+def _copy2(s, d):
+    try:
+        shutil.copy2(s, d)
+    except Exception as e:
+        print("SKIP-COPY", s, repr(e), flush=True)
 shutil.copytree(src, dest, ignore=ignore, symlinks=True, dirs_exist_ok=True, ignore_dangling_symlinks=True)
 print("copy main done", flush=True)
 shutil.copytree(os.path.join(src, ".venv"), os.path.join(dest, ".venv"), symlinks=True, dirs_exist_ok=True, ignore_dangling_symlinks=True)
 print("copy venv done", flush=True)
-shutil.copytree(pydir, os.path.join(dest, "python"), symlinks=True, dirs_exist_ok=True, ignore_dangling_symlinks=True)
-print("copy python done", flush=True)
+try:
+    shutil.copytree(pydir, os.path.join(dest, "python"), symlinks=True, dirs_exist_ok=True, ignore_dangling_symlinks=True, copy_function=_copy2)
+    print("copy python done", flush=True)
+except Exception as e:
+    print("COPY-PYTHON-FAILED:", repr(e), flush=True)
+    raise
 PYEOF
 echo "STAGE-MARKER: python-copy-done"
 find "$DEST/.venv/lib" -name '__editable__*hermes*' -delete 2>/dev/null || true
