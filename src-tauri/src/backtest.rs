@@ -20,14 +20,13 @@ use serde_json::{json, Value};
 use tauri::State;
 
 #[derive(Clone, Debug)]
-struct Pt { ts_ms: i64, open: f64, high: f64, low: f64, close: f64, volume: f64 }
+struct Pt { ts_ms: i64, high: f64, low: f64, close: f64, volume: f64 }
 
 fn points_from_values(values: &[Value]) -> Vec<Pt> {
     values.iter().filter_map(|v| {
         let close = v.get("close").and_then(|x| x.as_f64())?;
         Some(Pt {
             ts_ms: v.get("timestamp").and_then(|x| x.as_i64()).unwrap_or(0),
-            open: v.get("open").and_then(|x| x.as_f64()).unwrap_or(close),
             high: v.get("high").and_then(|x| x.as_f64()).unwrap_or(close),
             low: v.get("low").and_then(|x| x.as_f64()).unwrap_or(close),
             close,
@@ -802,9 +801,7 @@ pub(crate) async fn backtest_evolve(app: tauri::AppHandle, state: State<'_, crat
     Ok(result)
 }
 
-/// Pure evolve cycle on already-fetched points (testable without network):
-/// baseline walk-forward evaluation, failure trigger, typed mutation probe,
-/// guarded composition. Returns the same JSON shape as the command.
+#[cfg(test)]
 pub(crate) fn evolve_on_points(points: &[Value], base_cfg: &Value, symbol: &str) -> Value {
     evolve_on_points_with_bounds(points, base_cfg, symbol, 0.15, 1.0, &[])
 }
@@ -813,7 +810,6 @@ pub(crate) fn evolve_on_points_with_bounds(points: &[Value], base_cfg: &Value, s
     let strategy = base_cfg.get("type").and_then(|v| v.as_str()).unwrap_or("sma_crossover");
     let mut baseline = eval_folds(points, &base_cfg, &symbol);
     let base_regimes = eval_regimes(points, &base_cfg, &symbol);
-    let worst_regime = base_regimes.get("worstRegimeSharpe").and_then(|v| v.as_f64()).unwrap_or(0.0);
     baseline["regimes"] = base_regimes.clone();
     let base_sharpe = baseline.get("avgSharpe").and_then(|v| v.as_f64()).unwrap_or(0.0);
     let base_dd = baseline.get("avgMaxDD").and_then(|v| v.as_f64()).unwrap_or(0.0);

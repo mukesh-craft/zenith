@@ -22,6 +22,11 @@ rsync -a \
   --exclude=contributors --exclude=plugin-catalog --exclude=optional-skills \
   --exclude=ui-tui --exclude=assets --exclude='README*.md' --exclude='CONTRIBUTING*.md' \
   --exclude='SECURITY*.md' --exclude='*.egg-info' \
+  --exclude=Dockerfile --exclude='docker-compose*' --exclude=/docker --exclude=flake.nix --exclude=flake.lock --exclude=/nix \
+  --exclude=justfile --exclude=lefthook.yml --exclude=eslint.config.shared.mjs --exclude=/evals --exclude=/tests-js \
+  --exclude=setup-hermes.sh --exclude=setup-hermes.ps1 --exclude=/setup.py --exclude=pnpm-lock.yaml --exclude=pnpm-workspace.yaml \
+  --exclude=/scripts --exclude=/web --exclude=/optional-mcps \
+  --exclude=AGENTS.md --exclude=cli-config.yaml.example --exclude=ruff.toml \
   "$SRC"/ "$DEST"/
 rsync -a "$SRC/.venv/" "$DEST/.venv/"
 find "$DEST/.venv/lib" -name '__editable__*hermes*' -delete 2>/dev/null || true
@@ -37,6 +42,12 @@ else
   echo "WARN: uv not found; staged hermes acp will fail (set HERMES_UV)"
 fi
 rsync -a "$PYDIR/" "$DEST/python/"
+# Slimming: bytecode caches, stdlib extras the agent runtime never
+# imports, non-English locales, and venv test suites.
+find "$DEST" -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
+find "$DEST/.venv/lib/python3.14/site-packages" -maxdepth 2 -type d \( -name tests -o -name test \) -prune -exec rm -rf {} + 2>/dev/null || true
+rm -rf "$DEST/python/lib/python3.14/idlelib" "$DEST/python/lib/python3.14/tkinter" "$DEST/python/lib/python3.14/turtledemo" "$DEST/python/lib/python3.14/ensurepip" "$DEST/python/lib/python3.14/site-packages" "$DEST/python/include"
+find "$DEST/locales" -maxdepth 1 -type f ! -name 'en.yaml' -delete 2>/dev/null || true
 mkdir -p "$DEST/bin"
 cat > "$DEST/bin/hermes" <<'EOS'
 #!/bin/sh

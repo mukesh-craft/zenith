@@ -41,7 +41,7 @@ const POPULAR_CRYPTO: &[(&str, &str, &str)] = &[
     ("avalanche-2", "AVAX", "Avalanche"), ("chainlink", "LINK", "Chainlink"),
 ];
 
-fn client() -> Result<reqwest::Client, String> {
+pub(crate) fn client() -> Result<reqwest::Client, String> {
     client_timeout(20)
 }
 

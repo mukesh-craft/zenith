@@ -316,8 +316,7 @@ const MessageItem = React.memo(({ msg, isLastAssistant, onRegenerate }: { msg: a
   }
   const ts = msg.timestamp instanceof Date ? msg.timestamp : new Date(msg.timestamp)
   const durMs = msg.turnMs || msg.thinkingMs || 0
-  const estTokens = msg.outputTokens || Math.ceil(((msg.content || '').length + (msg.reasoning || '').length) / 4)
-  const tokRate = msg.tokPerSec || (durMs > 0 && estTokens > 0 ? estTokens / (durMs / 1000) : 0)
+  const tokRate = msg.tokPerSec || 0
   const footerParts = [msg.model, durMs ? fmtDuration(durMs) : null, tokRate ? tokRate.toFixed(1) + ' tok/s' : null].filter(Boolean)
   return (
     <div className="mb-6 group">

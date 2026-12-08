@@ -161,16 +161,6 @@ pub(crate) fn provider_context(provider: &str, model: &str) -> Option<u32> {
     None
 }
 
-/// Cache-first, then the persisted `modelCtx` setting (user-scoped).
-pub(crate) fn provider_context_conn(conn: &Connection, provider: &str, model: &str) -> Option<u32> {
-    if let Some(v) = provider_context(provider, model) { return Some(v); }
-    let raw = scoped_setting(conn, &format!("modelCtx:{}", provider))?;
-    let v: Value = serde_json::from_str(&raw).ok()?;
-    let n = v.get(model).and_then(|x| x.as_u64()).map(|n| n as u32)?;
-    set_provider_context(provider, model, n);
-    Some(n)
-}
-
 /// Load every persisted `modelCtx:*` setting into the in-memory cache
 /// (startup hydration so paths work before/without a fresh prefetch).
 pub(crate) fn hydrate_provider_contexts(conn: &Connection) {
@@ -410,19 +400,6 @@ pub(crate) async fn effort_options(state: State<'_, crate::DbState>) -> Result<V
     }
     Ok(json!({"provider": pid, "model": mdl, "options": effort_options_for(&pid, &mdl)}))
 }
-pub(crate) async fn chat_complete(
-    conn: &Connection,
-    provider_override: Option<&str>,
-    model_override: Option<&str>,
-    messages: Vec<Value>,
-    temperature: f64,
-    max_tokens: u32,
-) -> Result<(String, String, String), String> {
-    let (provider_id, model, base_url, api_key) = resolve_provider(conn, provider_override, model_override);
-    let content = chat_complete_with(&provider_id, &model, &base_url, &api_key, messages, temperature, max_tokens).await?;
-    Ok((content, provider_id, model))
-}
-
 pub(crate) fn provider_models(conn: &Connection, provider_id: &str) -> Vec<String> {
     let models_json: Option<String> = conn.query_row("SELECT models FROM providers WHERE id = ?1", rusqlite::params![provider_id], |r| r.get::<_, String>(0)).optional().ok().flatten();
     match models_json {
@@ -455,34 +432,6 @@ pub(crate) async fn chat_complete_cascade_with(
     for model in &ordered {
         tried.push(model.clone());
         match chat_complete_with(provider_id, model, base_url, api_key, messages.clone(), temperature, max_tokens).await {
-            Ok(content) => return Ok((content, provider_id.to_string(), model.clone())),
-            Err(e) => last_err = e,
-        }
-    }
-    Err(format!("{} (tried models: {})", last_err, tried.join(", ")))
-}
-
-pub(crate) async fn chat_complete_cascade_with_effort(
-    provider_id: &str,
-    base_url: &str,
-    api_key: &str,
-    first_model: &str,
-    candidates: &[String],
-    messages: Vec<Value>,
-    temperature: f64,
-    max_tokens: u32,
-    effort: Option<EffortConfig>,
-) -> Result<(String, String, String), String> {
-    let mut tried: Vec<String> = Vec::new();
-    let mut ordered: Vec<String> = Vec::new();
-    for m in std::iter::once(first_model.to_string()).chain(candidates.iter().cloned()) {
-        if !m.is_empty() && !ordered.contains(&m) { ordered.push(m); }
-    }
-    ordered.truncate(5);
-    let mut last_err = String::new();
-    for model in &ordered {
-        tried.push(model.clone());
-        match chat_complete_with_effort(provider_id, model, base_url, api_key, messages.clone(), temperature, max_tokens, effort).await {
             Ok(content) => return Ok((content, provider_id.to_string(), model.clone())),
             Err(e) => last_err = e,
         }

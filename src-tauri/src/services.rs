@@ -727,8 +727,8 @@ pub(crate) async fn agent_run(app: AppHandle, state: State<'_, crate::DbState>, 
     let conv_tag = ps(&payload, "conversationId");
     let rig_result = crate::acp::run_acp_chat(app.clone(), &state, &pid, &mdl, &base, &key, &system_prompt, &[], &command_text, (!conv_tag.trim().is_empty()).then_some(conv_tag.clone()), effort, allowed_tools.clone()).await;
     let result = match rig_result {
-        Ok((content, _sources, used_model, reasoning, activities, thinking_ms, segments, _ot)) if !content.trim().is_empty() => { rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; rig_segments = segments; Ok((content, pid.clone(), used_model)) }
-        Err(e) if mdl.is_empty() && cands.is_empty() => Err("No model selected, and no models are loaded for this provider yet. Add your API key in Settings and pick a model.".to_string()),
+        Ok((content, _sources, used_model, reasoning, activities, thinking_ms, segments, _ot, _tps)) if !content.trim().is_empty() => { rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; rig_segments = segments; Ok((content, pid.clone(), used_model)) }
+        Err(_) if mdl.is_empty() && cands.is_empty() => Err("No model selected, and no models are loaded for this provider yet. Add your API key in Settings and pick a model.".to_string()),
         Err(e) if e == "cancelled" => Err(e),
         _ => llm::chat_complete_cascade_with(&pid, &base, &key, &mdl, &cands, vec![json!({"role": "system", "content": system_prompt}), json!({"role": "user", "content": command_text.clone()})], 0.4, crate::llm::CHAT_MAX_TOKENS).await,
     };
@@ -1463,7 +1463,7 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
     let hist_msgs: Vec<Value> = convo[..convo.len().saturating_sub(1)].to_vec();
     let turn_start = std::time::Instant::now();
     let mut rig_output_tokens: i64 = 0;
-    let mut fast_quote = false;
+    let mut rig_tok_per_sec: f64 = 0.0;
     let fast_hit = {
         let local_only = lock_conn(&state).map(|c| llm::local_only_enabled(&c)).unwrap_or(false);
         if local_only { None } else { continuation_fast_quote(&prompt_text, &hist_msgs) }
@@ -1472,18 +1472,18 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
     let agent_result: Result<(String, String, String), String> = match fast_hit {
         Some((sym, want_ratios)) => match try_fast_quote(&sym, want_ratios).await {
             Some((content, activities, segments, _srcs)) => {
-                rig_activities = activities; rig_segments = segments; rig_streamed = true; fast_quote = true;
+                rig_activities = activities; rig_segments = segments; rig_streamed = true;
                 rig_thinking_ms = turn_start.elapsed().as_millis() as i64;
                 Ok((content, pid.clone(), mdl.clone()))
             }
             None => match crate::acp::run_acp_chat(app.clone(), &state, &pid, &mdl, &base, &key, &preamble, &hist_msgs, &prompt_text, Some(conversation_id.clone()), effort, None).await {
-                Ok((content, sources, used_model, reasoning, activities, thinking_ms, segments, output_tokens)) if !content.trim().is_empty() => { tool_sources = sources; rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; rig_segments = segments; rig_output_tokens = output_tokens; rig_streamed = true; Ok((content, pid.clone(), used_model)) }
+                Ok((content, sources, used_model, reasoning, activities, thinking_ms, segments, output_tokens, tok_per_sec)) if !content.trim().is_empty() => { tool_sources = sources; rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; rig_segments = segments; rig_output_tokens = output_tokens; rig_tok_per_sec = tok_per_sec; rig_streamed = true; Ok((content, pid.clone(), used_model)) }
                 Ok(_) => Err("empty agent response".to_string()),
                 Err(e) => { if e == "cancelled" { agent_cancelled = true; } Err(e) },
             },
         },
         None => match crate::acp::run_acp_chat(app.clone(), &state, &pid, &mdl, &base, &key, &preamble, &hist_msgs, &prompt_text, Some(conversation_id.clone()), effort, None).await {
-            Ok((content, sources, used_model, reasoning, activities, thinking_ms, segments, output_tokens)) if !content.trim().is_empty() => { tool_sources = sources; rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; rig_segments = segments; rig_output_tokens = output_tokens; rig_streamed = true; Ok((content, pid.clone(), used_model)) }
+            Ok((content, sources, used_model, reasoning, activities, thinking_ms, segments, output_tokens, tok_per_sec)) if !content.trim().is_empty() => { tool_sources = sources; rig_reasoning = reasoning; rig_activities = activities; rig_thinking_ms = thinking_ms; rig_segments = segments; rig_output_tokens = output_tokens; rig_tok_per_sec = tok_per_sec; rig_streamed = true; Ok((content, pid.clone(), used_model)) }
             Ok(_) => Err("empty agent response".to_string()),
             Err(e) => { if e == "cancelled" { agent_cancelled = true; } Err(e) },
         },
@@ -1545,8 +1545,11 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
         let _ = app.emit("chat-chunk", json!({"text": full_response.clone(), "conversationId": conversation_id}));
     }
     let turn_ms = turn_start.elapsed().as_millis() as i64;
-    let output_tokens_est = if rig_output_tokens > 0 { rig_output_tokens } else if fast_quote { 0 } else { (((full_response.chars().count() + rig_reasoning.chars().count()) as f64) / 4.0).ceil() as i64 };
-    let tok_per_sec = if output_tokens_est > 0 && turn_ms > 0 { (output_tokens_est as f64) / ((turn_ms as f64) / 1000.0) } else { 0.0 };
+    // Native Hermes/provider-reported tokens only (session counter delta
+    // + host-measured active generation rate). No chars-based estimates:
+    // they produced impossible rates (~600 tok/s). 0 = unknown, UI hides.
+    let output_tokens_est = rig_output_tokens.max(0);
+    let tok_per_sec = rig_tok_per_sec.max(0.0);
     let message_id = uid();
     {
         let conn = lock_conn(&state)?;

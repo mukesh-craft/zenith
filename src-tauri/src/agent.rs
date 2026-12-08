@@ -4,20 +4,15 @@
 // provider's own reasoning knob, and termination safeguards are stuck
 // detection (repeated calls/errors, narration) plus evidence synthesis.
 
-use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 
 pub(crate) mod extra_tools;
 
 
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum AgentToolError {
-    #[error("{0}")]
-    Msg(String),
-}
+pub(crate) type AgentToolError = String;
 
 /// Tool contract for Zenith tools, dispatched host-side from the MCP
 /// bridge (acp::tool_call_op). Replaces rig::tool::Tool (Phase 6: the
@@ -51,11 +46,6 @@ fn already_attempted(attempts: &Attempts, key: &str) -> bool {
         Ok(mut g) => !g.insert(key.to_string()),
         Err(_) => false,
     }
-}
-
-fn host_of(url: &str) -> String {
-    let after = url.split("://").nth(1).unwrap_or(url);
-    after.split('/').next().unwrap_or("").split(':').next().unwrap_or("").to_lowercase()
 }
 
 fn resolve_index_alias(symbol: &str) -> String {
@@ -138,7 +128,7 @@ fn collapse_ws(s: &str) -> String {
 fn symbol_variants(symbol: &str) -> Vec<String> {
     let aliased = resolve_index_alias(symbol);
     let mut out: Vec<String> = Vec::new();
-    let mut push = |v: &str, out: &mut Vec<String>| {
+    let push = |v: &str, out: &mut Vec<String>| {
         if !v.is_empty() && !out.iter().any(|x| x == v) { out.push(v.to_string()); }
     };
     push(&aliased, &mut out);
@@ -971,10 +961,6 @@ fn browser_type_js(text: &str, submit: bool, label: Option<&str>, selector: Opti
     out
 }
 
-async fn cursor_move<R: tauri::Runtime>(wv: &tauri::Webview<R>, id: &str, x: f64, y: f64) {
-    cursor_show(wv, id, x, y).await;
-}
-
 fn window_around_query(text: &str, query: Option<&str>) -> String {
     let truncated: String = text.chars().take(9000).collect();
     let Some(q) = query.map(|s| s.trim()).filter(|s| !s.is_empty()) else { return truncated };
@@ -1120,9 +1106,8 @@ async fn tool_browser_type<R: tauri::Runtime>(app: &AppHandle<R>, text: &str, la
     let cid = new_cursor_id();
     cursor_show(&wv, &cid, cx, cy).await;
     let trusted = human_move_to(app, cx, cy).await;
-    let mut ok = false;
     let mut used_js_fallback = false;
-    match trusted {
+    let ok: bool = match trusted {
         Some((sx, sy)) => {
             jitter_wait_ms(120, 280).await;
             #[cfg(target_os = "macos")]
@@ -1132,15 +1117,20 @@ async fn tool_browser_type<R: tauri::Runtime>(app: &AppHandle<R>, text: &str, la
                 let owned = text.to_string();
                 let _ = tokio::task::spawn_blocking(move || macos_input::type_text(&owned)).await;
                 if submit { jitter_wait_ms(220, 420).await; macos_input::key_enter(); }
-                ok = true;
+                true
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (sx, sy);
+                false
             }
         }
         None => {
             used_js_fallback = true;
             let out = eval_json(&wv, browser_type_js(text, submit, label, selector, parse_ref_idx(ref_id))).await;
-            ok = out.as_ref().and_then(|v| v.get("ok")).and_then(|b| b.as_bool()).unwrap_or(false);
+            out.as_ref().and_then(|v| v.get("ok")).and_then(|b| b.as_bool()).unwrap_or(false)
         }
-    }
+    };
     jitter_wait_ms(if submit { 1200 } else { 450 }, if submit { 1800 } else { 750 }).await;
     cursor_remove(&wv, &cid).await;
     json!({"action": "type", "target": desc, "ok": ok, "trustedInput": !used_js_fallback, "url": panel_url_string(&wv), "page": if submit { browser_dom_extract(&wv, sources, None).await } else { json!({"skipped": "read the field with browser_read after typing"}) }})
@@ -1178,6 +1168,36 @@ async fn tool_browser_scroll<R: tauri::Runtime>(app: &AppHandle<R>, direction: &
     cursor_remove(&wv, &cid).await;
     json!({"action": "scroll", "direction": direction, "amount": amount, "trustedInput": used_trusted, "url": panel_url_string(&wv), "hint": "browser_read returns the page text at the new scroll position context."})
 }
+/// Google News RSS fallback (verified live endpoint): used when Yahoo
+/// company news comes back empty, so get_news/research still surface
+/// current articles instead of "no news found".
+pub(crate) async fn tool_google_news(query: &str, sources: &Sources) -> Vec<Value> {
+    let encoded = query.split_whitespace().map(|w| w.replace('&', "%26")).collect::<Vec<_>>().join("+");
+    let url = format!("https://news.google.com/rss/search?q={}&hl=en-US&gl=US&ceid=US:en", encoded);
+    let client = match crate::yahoo::client() { Ok(c) => c, Err(_) => return Vec::new() };
+    let text = match client.get(&url).header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15").send().await {
+        Ok(r) if r.status().is_success() => match r.text().await { Ok(x) => x, Err(_) => return Vec::new() },
+        _ => return Vec::new(),
+    };
+    let doc = match roxmltree::Document::parse(&text) { Ok(d) => d, Err(_) => return Vec::new() };
+    let txt = |node: roxmltree::Node| -> String {
+        node.children().filter(|c| c.is_text()).map(|c| c.text().unwrap_or("")).collect::<String>().trim().to_string()
+    };
+    let mut out = Vec::new();
+    for item in doc.descendants().filter(|n| n.tag_name().name() == "item") {
+        let get = |tag: &str| -> String { item.children().find(|c| c.tag_name().name() == tag).map(txt).unwrap_or_default() };
+        let title = get("title");
+        let link = get("link");
+        if title.is_empty() || link.is_empty() { continue; }
+        let source = get("source");
+        let pub_date = get("pubDate");
+        push_source(sources, &link, &title, &source);
+        out.push(json!({"title": title, "source": source, "url": link, "publishedAt": pub_date, "sector": "macro", "sentiment": "neu"}));
+        if out.len() >= 10 { break; }
+    }
+    out
+}
+
 async fn tool_stock_news(symbol: &str, sources: &Sources) -> Value {
     let items = crate::yahoo::get_stock_news(symbol).await;
     for it in &items {
@@ -1219,8 +1239,12 @@ async fn tool_research_symbol(symbol: &str, sources: &Sources) -> Value {
         }
     }
     let symbol = resolved_owned.as_str();
-    let detail = crate::yahoo::get_stock_detail(symbol).await;
-    let points = crate::yahoo::get_chart(symbol, "1y", "1d").await;
+    let name_for_news = quote.as_ref().and_then(|q| q.get("name")).and_then(|v| v.as_str()).unwrap_or(symbol).to_string();
+    let (detail, points, news_items) = tokio::join!(
+        crate::yahoo::get_stock_detail(symbol),
+        crate::yahoo::get_chart(symbol, "1y", "1d"),
+        crate::yahoo::get_stock_news(&name_for_news),
+    );
     let closes: Vec<f64> = points.iter().filter_map(|p| p.get("close").and_then(|v| v.as_f64())).collect();
     let ret_days = |n: usize| -> Option<f64> {
         if closes.len() > n && closes[closes.len() - 1 - n] > 0.0 {
@@ -1237,8 +1261,6 @@ async fn tool_research_symbol(symbol: &str, sources: &Sources) -> Value {
     let lo = closes.iter().cloned().fold(f64::INFINITY, f64::min);
     let last = closes.last().cloned().unwrap_or(0.0);
     let pos_in_range = if hi > lo && last > 0.0 { Some((last - lo) / (hi - lo) * 100.0) } else { None };
-    let name_for_news = quote.as_ref().and_then(|q| q.get("name")).and_then(|v| v.as_str()).unwrap_or(symbol).to_string();
-    let news_items = crate::yahoo::get_stock_news(&name_for_news).await;
     for it in &news_items {
         push_source(sources,
             it.get("link").and_then(|v| v.as_str()).unwrap_or(""),
@@ -1319,7 +1341,7 @@ async fn tool_research_symbol(symbol: &str, sources: &Sources) -> Value {
 #[derive(Deserialize)]
 pub(crate) struct SymbolArgs { symbol: String }
 #[derive(Deserialize)]
-pub(crate) struct SymbolActionArgs { symbol: String, action: Option<String>, name: Option<String> }
+pub(crate) struct SymbolActionArgs { symbol: String, action: Option<String> }
 #[derive(Deserialize)]
 pub(crate) struct ChartArgs { symbol: String, range: Option<String> }
 #[derive(Deserialize)]
@@ -1374,7 +1396,7 @@ impl ZenithTool for MarketQuoteTool {
 }
 
 #[derive(Clone)]
-pub(crate) struct MarketChartTool { pub(crate) sources: Sources }
+pub(crate) struct MarketChartTool;
 impl ZenithTool for MarketChartTool {
     const NAME: &'static str = "market_chart";
     type Error = AgentToolError;
@@ -1538,7 +1560,6 @@ fn run_code_sandboxed(py: &std::path::Path, code: &str, timeout_secs: u64) -> St
         .filter(|x| x.as_os_str() != "/")
         .map(|x| x.to_string_lossy().to_string())
         .unwrap_or_else(|| "/usr".to_string());
-    let root_s = root.to_string_lossy().to_string();
     let code_path = root.join("code.py");
     let runner_path = root.join("runner.py");
     let runner = format!(r##"import resource, sys, os, runpy
@@ -1885,17 +1906,6 @@ impl ZenithTool for ResearchSymbolTool {
 // ---------------------------------------------------------------------------
 // Rig agent run with model cascade
 // ---------------------------------------------------------------------------
-
-/// Narration-only endings ("Let me fetch live pages...", "Now let me
-/// get...") mean the model reported progress instead of answering -
-/// treat as unfinished so the forced-finish synthesis replaces it.
-fn looks_like_narration_only(text: &str) -> bool {
-    let t = text.trim();
-    if t.is_empty() { return true; }
-    if t.len() > 900 || t.contains("##") || t.contains('|') { return false; }
-    let lower = t.to_lowercase();
-    lower.contains("let me") || lower.starts_with("i'll ") || lower.starts_with("i will ") || ["now let me", "good data. now", "excellent"].iter().any(|c| lower.contains(c))
-}
 
 /// Last-resort symbol resolution via Yahoo search (scored results, best
 /// first): probe candidates until one returns a real quote.

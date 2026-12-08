@@ -24,7 +24,6 @@ struct ToolDef {
 fn tool_defs() -> Vec<ToolDef> {
     use crate::agent::extra_tools as x;
     use crate::agent::*;
-    use crate::agent::ZenithTool;
     fn def<T>(t: &T) -> ToolDef
     where
         T: crate::agent::ZenithTool,
@@ -35,7 +34,7 @@ fn tool_defs() -> Vec<ToolDef> {
     let at = new_attempts();
     vec![
         def(&MarketQuoteTool { sources: s.clone() }),
-        def(&MarketChartTool { sources: s.clone() }),
+        def(&MarketChartTool),
         def(&WebSearchTool { sources: s.clone(), attempts: at.clone() }),
         def(&FetchPageTool { sources: s.clone(), attempts: at.clone() }),
         def(&ExecuteCodeTool::<tauri::Wry> { app: None }),

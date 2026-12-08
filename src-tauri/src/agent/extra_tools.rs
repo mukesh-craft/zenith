@@ -146,6 +146,10 @@ async fn tool_get_news(symbol: Option<&str>, _live: bool, sources: &Sources) -> 
                 })
                 .collect();
             if items.is_empty() {
+                let fallback = super::tool_google_news(&format!("{} stock", sym), sources).await;
+                if !fallback.is_empty() {
+                    return json!({"scope": format!("company:{}", sym), "count": fallback.len(), "items": fallback});
+                }
                 return json!({"message": format!("No news found for {}.", sym), "scope": format!("company:{}", sym), "count": 0, "items": []});
             }
             json!({"scope": format!("company:{}", sym), "count": items.len(), "items": items})
@@ -621,17 +625,17 @@ impl ExprParser {
         Ok(v)
     }
     fn parse_term(&mut self) -> Result<f64, String> {
-        let mut v = self.parse_factor()?;
+        let mut v = self.parse_power()?;
         loop {
             self.skip_ws();
             match self.peek() {
                 Some('*') => {
                     self.next();
-                    v *= self.parse_factor()?;
+                    v *= self.parse_power()?;
                 }
                 Some('/') => {
                     self.next();
-                    let d = self.parse_factor()?;
+                    let d = self.parse_power()?;
                     if d == 0.0 {
                         return Err("division by zero".into());
                     }
@@ -639,7 +643,7 @@ impl ExprParser {
                 }
                 Some('%') => {
                     self.next();
-                    let d = self.parse_factor()?;
+                    let d = self.parse_power()?;
                     if d == 0.0 {
                         return Err("division by zero".into());
                     }
@@ -650,7 +654,37 @@ impl ExprParser {
         }
         Ok(v)
     }
+    fn parse_power(&mut self) -> Result<f64, String> {
+        let base = self.parse_factor()?;
+        self.skip_ws();
+        if self.peek() == Some('^') {
+            self.next();
+            let exp = self.parse_power()?;
+            let v = base.powf(exp);
+            if !v.is_finite() {
+                return Err("power result is not finite (check domain)".into());
+            }
+            return Ok(v);
+        }
+        Ok(base)
+    }
     fn parse_factor(&mut self) -> Result<f64, String> {
+        let mut v = self.parse_primary()?;
+        loop {
+            if self.peek() != Some('%') { break; }
+            // Postfix percent only when the next non-space char cannot be
+            // a modulo operand (digit, '.', or '('): "200*10%" is percent,
+            // "10 % 3" stays modulo handled by parse_term.
+            let mut j = self.pos + 1;
+            while j < self.chars.len() && self.chars[j].is_whitespace() { j += 1; }
+            match self.chars.get(j) {
+                Some(c) if c.is_ascii_digit() || *c == '.' || *c == '(' => break,
+                _ => { self.next(); v /= 100.0; }
+            }
+        }
+        Ok(v)
+    }
+    fn parse_primary(&mut self) -> Result<f64, String> {
         self.skip_ws();
         match self.peek() {
             Some('-') => {
@@ -672,8 +706,28 @@ impl ExprParser {
             }
             Some(c) if c.is_ascii_digit() || c == '.' => {
                 let mut s = String::new();
-                while matches!(self.peek(), Some(c) if c.is_ascii_digit() || c == '.') {
+                while match self.peek() {
+                    Some(c) if c.is_ascii_digit() || c == '.' => true,
+                    Some(',') => matches!(self.chars.get(self.pos + 1), Some(d) if d.is_ascii_digit()),
+                    _ => false,
+                } {
+                    let c = self.next().unwrap();
+                    if c != ',' { s.push(c); }
+                }
+                if matches!(self.peek(), Some('e') | Some('E')) {
+                    let save_pos = self.pos;
+                    let save_len = s.len();
                     s.push(self.next().unwrap());
+                    if matches!(self.peek(), Some('+') | Some('-')) { s.push(self.next().unwrap()); }
+                    let mut exp_digits = false;
+                    while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+                        exp_digits = true;
+                        s.push(self.next().unwrap());
+                    }
+                    if !exp_digits {
+                        self.pos = save_pos;
+                        s.truncate(save_len);
+                    }
                 }
                 s.parse::<f64>().map_err(|_| format!("bad number {}", s))
             }
@@ -710,10 +764,18 @@ impl ExprParser {
                             Ok(v.sqrt())
                         }
                         "pow" => Ok(a(0)?.powf(a(1)?)),
-                        "round" => Ok(a(0)?.round()),
+                        "round" => {
+                            let v = a(0)?;
+                            if fargs.len() > 1 {
+                                let m = 10f64.powf(a(1)?);
+                                Ok((v * m).round() / m)
+                            } else {
+                                Ok(v.round())
+                            }
+                        }
                         "floor" => Ok(a(0)?.floor()),
                         "ceil" => Ok(a(0)?.ceil()),
-                        "log" => {
+                        "log" | "ln" => {
                             let v = a(0)?;
                             if v <= 0.0 {
                                 return Err("log of non-positive".into());
@@ -2608,5 +2670,31 @@ impl ZenithTool for RunStrategyLoopTool {
         let base = args.base_strategy.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "sma_crossover".into());
         let iters = args.iterations.map(|v| v as usize).unwrap_or(3);
         Ok(tool_run_strategy_loop(&args.symbol, &base, iters).await.to_string())
+    }
+}
+
+
+#[cfg(test)]
+mod tests_calc_upgrades {
+    use super::*;
+
+    #[test]
+    fn power_postfix_percent_and_sci_notation() {
+        let close = |expr: &str, want: f64| {
+            let got = eval_expression(expr).unwrap_or_else(|e| panic!("{} failed: {}", expr, e));
+            assert!((got - want).abs() < 1e-9, "{} = {} want {}", expr, got, want);
+        };
+        close("2^10", 1024.0);
+        close("2^3^2", 512.0);
+        close("(1+0.12)^5", 1.7623416832);
+        close("200*10%", 20.0);
+        close("50% + 1", 1.5);
+        close("10 % 3", 1.0);
+        close("1.5e3", 1500.0);
+        close("2E-2", 0.02);
+        close("1,000 + 5", 1005.0);
+        close("round(3.14159, 2)", 3.14);
+        close("ln(2.718281828)", 1.0);
+        close("sqrt(144) + pow(2, 3)", 20.0);
     }
 }

@@ -1442,3 +1442,50 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   (legacy rows with only thinking_ms now show duration + estimated
   tok/s instead of nothing).
 - cargo 65/65, renderer typecheck clean, frontend 7/7.
+
+
+## Native tok/s, SQLCipher app-data encryption, size/perf/tools round (2026-12-08)
+
+- tok/s is now native-only: Hermes provider-reported output tokens
+  (session_usage delta per turn, result-override removed) divided by
+  active generation time measured in the host script (stream/reasoning
+  chunk-active seconds, tool pauses capped out at 2s gaps). All
+  chars/4 estimates deleted (backend, frontend display, cancel path) -
+  they produced impossible ~600 tok/s readings. Unknown paths
+  (gateway/direct/fast-quote) report 0 and the UI hides tok/s.
+- App-data encryption (Rust): zenith.db is now SQLCipher-encrypted at
+  rest (rusqlite bundled-sqlcipher). The 32-byte raw key lives in the
+  macOS Keychain (service com.zenith.finance, account
+  zenith-db-key-v1; 0600 key-file fallback in appdata), DB file is
+  0600. Existing plaintext DBs migrate via sqlcipher_export on first
+  launch, verify-open, then the plaintext backup is destroyed.
+  Verified live: header no longer "SQLite format 3", no .plain.bak
+  left, keychain key present (64 chars).
+- Size: stage script prunes dev-only trees (docker/nix/evals/scripts/
+  web/docs), all __pycache__, venv test suites, stdlib extras
+  (idlelib/tkinter/ensurepip/include/site-packages), non-English
+  locales. Runtime-imported dirs tried by the pruner (pm, bots,
+  speech, terminal_backends) were restored after smoke failures;
+  one unanchored setup.py exclude that deleted
+  hermes_cli.subcommands.setup was anchored to root. Staged runtime
+  263M -> 213M; smoke-verified (hermes --help, cron list, acp --check,
+  run_agent imports). Installed app 323M (orig) -> 272M, DMG 173M.
+  Release profile gains thin LTO + codegen-units=1: main binary
+  21.5MB -> 17.6MB.
+- Dead code removed (compiler-verified): host_of, cursor_move,
+  looks_like_narration_only, hermes_enabled, evolve_on_points
+  (now cfg(test)), provider_context_conn, chat_complete,
+  chat_complete_cascade_with_effort, AgentToolError::Msg variant
+  (now a String alias), SymbolActionArgs.name, MarketChartTool.sources,
+  backtest Pt.open, unused imports/vars. Warnings 20 -> 0 cleanups
+  left (only the xml5ever future-incompat note remains).
+- Tool upgrades (web-search tool quota was exhausted HTTP 402, so
+  endpoints were verified directly over HTTP): get_news falls back
+  to Google News RSS when Yahoo company news is empty (verified
+  live); research_symbol fetches detail/chart/news in parallel
+  (tokio::join); calculate gains ^ power (right-associative),
+  postfix % (modulo preserved), scientific notation, thousands
+  separators, round(x, places), and ln alias. Stooq was evaluated
+  and rejected (all endpoints 404 from here).
+- cargo 67/67 (incl. SQLCipher migration round-trip + calculator +
+  sandbox tests), renderer typecheck clean, frontend 7/7.

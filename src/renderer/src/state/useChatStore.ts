@@ -360,7 +360,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
       toolCalls: entry.toolCalls.length ? entry.toolCalls : undefined,
       segments: entry.segments?.length ? entry.segments.map((sg: any) => sg.kind === 'reasoning' && sg._startedAt ? { kind: 'reasoning', text: sg.text, ms: Date.now() - sg._startedAt } : sg) : undefined,
       turnMs: entry.startedAt ? Date.now() - entry.startedAt : undefined,
-      tokPerSec: entry.startedAt ? Math.round((((partial.length + (entry.reasoning || '').length) / 4) / Math.max((Date.now() - entry.startedAt) / 1000, 0.01)) * 10) / 10 : undefined,
       model: entry.model,
       provider: entry.provider,
       timestamp: new Date(),

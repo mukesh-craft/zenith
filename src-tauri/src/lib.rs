@@ -1815,6 +1815,105 @@ pub(crate) async fn confirm_with_user<R: tauri::Runtime>(app: &tauri::AppHandle<
     approved
 }
 
+
+fn db_key_for(data_dir: &std::path::Path) -> Result<String, String> {
+    if let Ok(entry) = keyring_entry("zenith-db-key-v1") {
+        if let Ok(k) = entry.get_password() {
+            if k.len() == 64 && k.chars().all(|c| c.is_ascii_hexdigit()) { return Ok(k); }
+        }
+        let k = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+        if entry.set_password(&k).is_ok() { return Ok(k); }
+    }
+    let key_path = data_dir.join(".zenith-db-key");
+    if let Ok(k) = std::fs::read_to_string(&key_path) {
+        let k = k.trim().to_string();
+        if k.len() == 64 && k.chars().all(|c| c.is_ascii_hexdigit()) { return Ok(k); }
+    }
+    let k = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&key_path).map_err(|e| e.to_string())?;
+    f.write_all(k.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(k)
+}
+
+/// Open zenith.db encrypted at rest (SQLCipher, raw 32-byte key from
+/// the macOS Keychain, 0600 key-file fallback). A pre-existing
+/// plaintext DB is migrated via sqlcipher_export, verified, swapped
+/// in only after the encrypted copy opens with the key, and the
+/// plaintext backup is then destroyed.
+fn open_encrypted_db(data_dir: &std::path::Path, db_path: &std::path::Path) -> Result<Connection, String> {
+    let key = db_key_for(data_dir)?;
+    open_encrypted_db_with_key(data_dir, db_path, &key)
+}
+
+fn open_encrypted_db_with_key(data_dir: &std::path::Path, db_path: &std::path::Path, key_in: &str) -> Result<Connection, String> {
+    let key = key_in.to_string();
+    let pragma = format!("PRAGMA key = \"x'{}'\"", key);
+    let is_plain = std::fs::read(db_path).map(|b| b.len() >= 16 && &b[..16] == b"SQLite format 3\0").unwrap_or(false);
+    if is_plain {
+        let tmp = data_dir.join("zenith.db.enc-tmp");
+        let bak = data_dir.join("zenith.db.plain.bak");
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(&bak);
+        {
+            let plain = Connection::open(db_path).map_err(|e| e.to_string())?;
+            let _ = plain.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            plain.execute(&format!("ATTACH DATABASE '{}' AS enc", tmp.display().to_string().replace('\'', "''")), []).map_err(|e| e.to_string())?;
+            plain.execute_batch(&format!("PRAGMA enc.key = \"x'{}'\"", key)).map_err(|e| e.to_string())?;
+            {
+                let mut stmt = plain.prepare("SELECT sqlcipher_export('enc')").map_err(|e| e.to_string())?;
+                let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+                while let Some(_row) = rows.next().map_err(|e| e.to_string())? {}
+            }
+            plain.execute("DETACH DATABASE enc", []).map_err(|e| e.to_string())?;
+        }
+        {
+            let c = Connection::open(&tmp).map_err(|e| e.to_string())?;
+            c.execute_batch(&pragma).map_err(|e| e.to_string())?;
+            c.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?;
+        }
+        std::fs::rename(db_path, &bak).map_err(|e| e.to_string())?;
+        for suf in ["-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{}", db_path.display(), suf));
+            let _ = std::fs::remove_file(format!("{}{}", tmp.display(), suf));
+        }
+        std::fs::rename(&tmp, db_path).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(&bak);
+    }
+    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    conn.execute_batch(&pragma).map_err(|e| e.to_string())?;
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).map_err(|e| format!("zenith.db key/open failed: {}", e))?;
+    Ok(conn)
+}
+
+#[cfg(test)]
+mod tests_db_encryption {
+    use super::*;
+
+    #[test]
+    fn plain_db_migrates_to_sqlcipher_and_roundtrips() {
+        let dir = std::env::temp_dir().join(format!("zenith-enc-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("zenith.db");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT); INSERT INTO t(v) VALUES('hello');").unwrap();
+        }
+        let key = "00".repeat(32);
+        let conn = open_encrypted_db_with_key(&dir, &path, &key).unwrap();
+        let v: String = conn.query_row("SELECT v FROM t WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, "hello");
+        drop(conn);
+        let head = std::fs::read(&path).unwrap();
+        assert!(!(head.len() >= 16 && &head[..16] == b"SQLite format 3\0"), "db file must not be plaintext after migration");
+        let conn2 = open_encrypted_db_with_key(&dir, &path, &key).unwrap();
+        let n: i64 = conn2.query_row("SELECT count(*) FROM t", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1824,8 +1923,9 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
             let db_path = data_dir.join("zenith.db");
-            let conn = Connection::open(&db_path)?;
+            let conn = open_encrypted_db(&data_dir, &db_path)?;
             init_db(&conn)?;
+            { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o600)); }
             crate::llm::refresh_local_only_static(&conn);
             app.manage(DbState(Mutex::new(conn)));
             {
