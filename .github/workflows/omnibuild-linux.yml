@@ -99,7 +99,7 @@ jobs:
       - name: Upload to release
         shell: bash
         env:
-          GH_TOKEN: $${ secrets.GITHUB_TOKEN }
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release upload v0.1.0 Zenith.Finance_0.1.0_linux-x86_64.zip --clobber
 
       - uses: actions/upload-artifact@v4
