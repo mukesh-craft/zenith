@@ -201,7 +201,7 @@ export default function Settings() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-4xl pb-20 md:pb-0">
+    <div className="stagger-in mx-auto w-full max-w-4xl pb-20 md:pb-0">
 
 
       {/* Provider Selection */}

@@ -468,6 +468,16 @@ function App() {
     support: <Support />,
   }
   const activePage = currentPage in pageElements ? currentPage : 'chat'
+  const pageEnterRef = useRef<HTMLDivElement>(null)
+  const firstPageRef = useRef(true)
+  useEffect(() => {
+    const el = pageEnterRef.current
+    if (!el) return
+    if (firstPageRef.current) { firstPageRef.current = false; return }
+    el.classList.remove('page-enter')
+    void el.offsetWidth
+    el.classList.add('page-enter')
+  }, [activePage])
 
   return (
     <div className="flex h-screen overflow-hidden bg-black text-ivory">
@@ -475,7 +485,7 @@ function App() {
       <div className="zenith-page flex min-w-0 flex-1 flex-col">
         <TopBar />
         <main className="relative flex-1 overflow-y-auto overflow-x-hidden" aria-label="Content">
-          <div className={activePage === 'chat' ? 'zenith-page flex h-full min-h-0 min-w-0 flex-col' : 'zenith-page min-w-0 px-4 pb-24 pt-4 md:px-6 md:pb-8 md:pt-5'}>
+          <div ref={pageEnterRef} className={activePage === 'chat' ? 'zenith-page flex h-full min-h-0 min-w-0 flex-col' : 'zenith-page min-w-0 px-4 pb-24 pt-4 md:px-6 md:pb-8 md:pt-5'}>
             <Suspense fallback={<LoadingSpinner />}>
               {Object.entries(pageElements)
                 .filter(([id]) => visitedPages.has(id))
@@ -489,7 +499,7 @@ function App() {
         </main>
       </div>
       {panelOpen && (
-        <div className="relative shrink-0 flex flex-col border-l border-hairline bg-[#0a0a0c]" style={{ width: panelWidth }} aria-label="Browser panel">
+        <div className="panel-in relative shrink-0 flex flex-col border-l border-hairline bg-[#0a0a0c]" style={{ width: panelWidth }} aria-label="Browser panel">
           <div
             className="absolute left-[-3px] top-0 bottom-0 w-[6px] cursor-col-resize z-20 transition-colors hover:bg-white/[0.10]"
             onPointerDown={onPanelDragStart}
@@ -575,7 +585,7 @@ function App() {
       <MobileNav />
       {confirmReq && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4" role="alertdialog" aria-label="Agent action confirmation">
-          <div className="w-full max-w-sm rounded-2xl border border-white/[0.12] bg-[#141415] p-5 shadow-2xl">
+          <div className="pop-in w-full max-w-sm rounded-2xl border border-white/[0.12] bg-[#141415] p-5 shadow-2xl">
             <div className="mb-1 flex items-center gap-2">
               <span className="material-symbols-outlined text-[20px] text-accent" aria-hidden="true">shield</span>
               <h2 className="text-[15px] font-semibold text-ivory">Allow the agent to continue?</h2>

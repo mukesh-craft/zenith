@@ -1740,3 +1740,30 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   captions break-words inside tiles; Local-Only checkbox aligns
   to the top of its two-line label.
 - typecheck clean, frontend 7/7.
+
+
+## App-wide motion system (2026-12-08)
+
+Research note: web-search quota (HTTP 402) and JS-heavy doc sites
+(Apple HIG, MDN, web.dev returned shells/404s to direct fetch)
+blocked live citation; implemented from established Apple
+HIG/spring-easing principles instead.
+
+- Global motion primitives in index.css: zenith-fade-up,
+  zenith-pop-in (spring-back overshoot curve), zenith-menu-in,
+  zenith-panel-in keyframes - transform+opacity only,
+  GPU-cheap, durations 160-260ms. The existing
+  prefers-reduced-motion block neutralizes all durations.
+- Every mac-menu-popover (model/provider/skill/browser menus)
+  now animates in with a subtle scale+rise from top-right.
+- Page transitions: switching pages replays a 220ms fade-up on
+  the content wrapper (class re-trigger via reflow, no remount -
+  page state/scroll untouched).
+- Browser panel slides/fades in on open (the ResizeObserver rect
+  sync tracks the transform, webview follows).
+- Confirmation dialog pops in with the spring-back curve.
+- Chat messages and tool rows fade-up on mount (streaming updates
+  to existing nodes do not re-animate).
+- Settings and Agent Creator cards stagger in (40ms steps) on
+  first mount.
+- cargo 68/68, typecheck clean, frontend 7/7.

@@ -202,7 +202,7 @@ function TurnActivity({ reasoning, toolCalls, thinkingMs, segments, live }: {
             <div className="ml-[26px] max-h-56 overflow-y-auto whitespace-pre-wrap border-l border-white/10 py-1 pl-3 text-[12.5px] italic leading-relaxed text-fog">{seg.text}</div>
           </details>
         ) : (
-          <div key={seg.id || i} className="mb-1">
+          <div key={seg.id || i} className="msg-in mb-1">
             <div className="flex items-center gap-2 rounded-md px-2 py-[5px] text-[12.5px] transition-colors hover:bg-white/[0.03]">
               <span className="material-symbols-outlined shrink-0 text-[15px] text-ash" aria-hidden="true">{TOOL_ICONS[seg.name] || 'build'}</span>
               <span className="shrink-0 font-body text-fog">{TOOL_LABELS[seg.name] || String(seg.name || 'Tool').replace(/_/g, ' ')}</span>
@@ -307,7 +307,7 @@ const MessageItem = React.memo(({ msg, isLastAssistant, onRegenerate }: { msg: a
   }, [msg.content])
   if (msg.role === 'user') {
     return (
-      <div className="flex justify-end mb-5">
+      <div className="msg-in flex justify-end mb-5">
         <div className="max-w-[78%] rounded-[18px] rounded-br-md border border-white/[0.08] bg-white/[0.06] px-3.5 py-2.5">
           <p className="whitespace-pre-wrap text-[14px] leading-relaxed text-ivory font-body">{msg.content}</p>
         </div>
@@ -319,7 +319,7 @@ const MessageItem = React.memo(({ msg, isLastAssistant, onRegenerate }: { msg: a
   const tokRate = msg.tokPerSec || 0
   const footerParts = [msg.model, durMs ? fmtDuration(durMs) : null, tokRate ? tokRate.toFixed(1) + ' tok/s' : null].filter(Boolean)
   return (
-    <div className="mb-6 group">
+    <div className="msg-in mb-6 group">
       <div className="mb-2 flex items-center gap-2">
         <img src="/logo.png" alt="" className="h-5 w-5 aspect-square shrink-0" />
         <span className="text-[13px] font-semibold text-ivory font-body">Zenith</span>

@@ -321,7 +321,7 @@ export default function AgentCreator() {
   return (
     <div className="mx-auto w-full max-w-6xl">
 
-      <div className="resp-stack-12 grid grid-cols-1 gap-5 lg:grid-cols-[272px_minmax(0,1fr)]">
+      <div className="stagger-in resp-stack-12 grid grid-cols-1 gap-5 lg:grid-cols-[272px_minmax(0,1fr)]">
         {/* Source list */}
         <aside className="overflow-hidden rounded-[12px] border border-white/[0.08] bg-white/[0.02]">
           <div className="border-b border-white/[0.06] p-3">
