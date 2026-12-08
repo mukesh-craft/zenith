@@ -1,0 +1,128 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            args: "--target aarch64-apple-darwin"
+          - platform: macos-latest
+            target: x86_64-apple-darwin
+            args: "--target x86_64-apple-darwin"
+          - platform: ubuntu-22.04
+            target: ""
+            args: ""
+          - platform: windows-latest
+            target: ""
+            args: ""
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout Hermes agent runtime sources
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.hermes/hermes-agent"
+          cd "$HOME/.hermes/hermes-agent"
+          git init -q
+          git remote add origin https://github.com/NousResearch/hermes-agent.git
+          git fetch --depth 1 origin a6d60eda2aa6d0bf59189a79647ca8e35600a141
+          git checkout FETCH_HEAD
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.platform == 'macos-latest'
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.platform != 'macos-latest'
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Prepare Python 3.14 + Hermes venv
+        shell: bash
+        run: |
+          uv python install 3.14
+          PYBIN=$(uv python find 3.14)
+          case "$PYBIN" in */bin/*) PYDIR=$(dirname $(dirname "$PYBIN"));; *) PYDIR=$(dirname "$PYBIN");; esac
+          PYDIR=$(printf %s "$PYDIR" | tr '\\' '/')
+          echo "HERMES_PYTHON_DIR=$PYDIR" >> "$GITHUB_ENV"
+          cd "$HOME/.hermes/hermes-agent"
+          uv sync --python 3.14
+
+      - name: Install Linux build dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - name: Free disk space (Linux runners)
+        if: matrix.platform == 'ubuntu-22.04'
+        shell: bash
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h | head -n 6
+
+      - name: Install frontend dependencies
+        shell: bash
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund > npm.log 2>&1 || { echo "::warning::npm install failed once (cache EEXIST flake?), cleaning cache and retrying"; npm cache clean --force >> npm.log 2>&1 || true; npm install --ignore-scripts --no-audit --no-fund >> npm.log 2>&1 || { tail -n 10 npm.log | while IFS= read -r line; do echo "::error::npm: $line"; done; exit 1; }; }
+
+      - name: Free disk space (macOS runners)
+        if: matrix.platform == 'macos-latest'
+        shell: bash
+        run: |
+          sudo rm -rf /Library/Developer/CoreSimulator || true
+          df -h | head -n 4
+
+      - name: Stage Hermes runtime + MCP sidecar
+        shell: bash
+        env:
+          HERMES_BUILD_TARGET: $${{ matrix.target }}
+        run: |
+          ec=0; bash -x scripts/stage_hermes.sh > stage.log 2>&1 || ec=$?
+          if [ $ec -ne 0 ]; then
+            echo "::error::stage failed (exit $ec)"
+            echo "::error::stage-lines: $(wc -l < stage.log)";
+            tail -n 10 stage.log | while IFS= read -r line; do echo "::error::stage: $line"; done
+            df -h | head -n 4 | while IFS= read -r line; do echo "::error::df: $line"; done
+          fi
+          exit $ec
+
+      - name: Failure diagnostics
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo "=== df ==="; df -h | head -n 6
+            echo "=== stage.log tail ==="; tail -n 80 stage.log 2>/dev/null
+            echo "=== npm.log tail ==="; tail -n 30 npm.log 2>/dev/null
+          } > diag.txt
+          B64=$(gzip -c diag.txt | base64 | tr -d '\n')
+          printf %s "$B64" | fold -w 180 | while IFS= read -r chunk; do echo "::error::DIAG:$chunk"; done
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.1.0' }}
+          releaseName: Zenith Finance ${{ github.ref_type == 'tag' && github.ref_name || 'v0.1.0' }}
+          releaseBody: Local-first finance research agent. See the README for features, downloads, and build notes.
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}

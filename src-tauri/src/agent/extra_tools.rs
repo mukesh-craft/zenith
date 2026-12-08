@@ -2358,7 +2358,7 @@ impl<R: tauri::Runtime> ZenithTool for SaveSkillTool<R> {
     type Args = SaveSkillArgs;
     type Output = String;
     fn description(&self) -> String {
-        "Save or update a remembered skill in Zenith memory (durable finance facts, conclusions, or a how-to procedure). Use when the user asks you to remember something, create a skill, or install/download a skill: fetch the source first (fetch_page for a SKILL.md URL), then save its name and body here. Skills are recalled into future chats and can be invoked by typing @skill-name.".into()
+        "Save or update a remembered skill in Zenith memory (durable finance facts, conclusions, or a how-to procedure). Use when the user asks you to remember something, create a skill, or install/download a skill: fetch the source first (fetch_page for a SKILL.md URL), then save its name and body here. For user-provided facts you cannot verify, record them attributed ('User stated: ...') instead of refusing. Skills are recalled into future chats and can be invoked by typing @skill-name.".into()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {"name": {"type": "string"}, "trigger": {"type": "string", "description": "Optional space-separated keywords/tickers for matching"}, "procedure": {"type": "string", "description": "Skill body: durable facts/procedure bullets"}}, "required": ["name", "procedure"]})

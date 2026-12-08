@@ -16,32 +16,36 @@ if [ ! -d "$SRC/.venv" ]; then echo "Hermes venv missing at $SRC/.venv"; exit 1;
 
 rm -rf "$DEST"
 mkdir -p "$DEST"
-rsync -a \
-  --exclude=.git --exclude=node_modules --exclude=apps --exclude=website \
-  --exclude=tests --exclude=__pycache__ --exclude=.venv --exclude=.hermes \
-  --exclude=contributors --exclude=plugin-catalog --exclude=optional-skills \
-  --exclude=ui-tui --exclude=assets --exclude='README*.md' --exclude='CONTRIBUTING*.md' \
-  --exclude='SECURITY*.md' --exclude='*.egg-info' \
-  --exclude=Dockerfile --exclude='docker-compose*' --exclude=/docker --exclude=flake.nix --exclude=flake.lock --exclude=/nix \
-  --exclude=justfile --exclude=lefthook.yml --exclude=eslint.config.shared.mjs --exclude=/evals --exclude=/tests-js \
-  --exclude=setup-hermes.sh --exclude=setup-hermes.ps1 --exclude=/setup.py --exclude=pnpm-lock.yaml --exclude=pnpm-workspace.yaml \
-  --exclude=/scripts --exclude=/web --exclude=/optional-mcps \
-  --exclude=AGENTS.md --exclude=cli-config.yaml.example --exclude=ruff.toml \
-  "$SRC"/ "$DEST"/
-rsync -a "$SRC/.venv/" "$DEST/.venv/"
+echo "STAGE-MARKER: dest-ready"
+echo "STAGE-MARKER: before-python-copy"
+PYCOPY="$PYDIR/bin/python3.14"
+if [ -f "$PYDIR/python.exe" ]; then PYCOPY="$PYDIR/python.exe"; fi
+if ! [ -f "$PYCOPY" ]; then PYCOPY="$(command -v python3 || command -v python)"; fi
+echo "PYCOPY=$PYCOPY exists=$([ -f "$PYCOPY" ] && echo yes || echo no)"
+echo "PYCOPY version: $("$PYCOPY" --version 2>&1)"
+"$PYCOPY" -u scripts/stage_copy.py "$SRC" "$DEST" "$PYDIR"
+echo "STAGE-MARKER: python-tree-cp"
+df -h | head -n 3 || true
+mkdir -p "$DEST/python"
+cp -a "$PYDIR/." "$DEST/python/"
+echo "STAGE-MARKER: python-tree-done"
+echo "STAGE-MARKER: python-copy-done"
 find "$DEST/.venv/lib" -name '__editable__*hermes*' -delete 2>/dev/null || true
-find "$DEST/.venv/lib" -name '*.pth' -path '*site-packages*' -exec grep -l "$SRC" {} \; -delete 2>/dev/null || true
+find "$DEST/.venv/lib" -name '*.pth' -path '*site-packages*' -exec grep -l "$SRC" {} \; -delete 2>/dev/null || true 2>/dev/null || true
 # ACP extra is optional upstream; install the pinned SDK into the staged venv.
 UV_BIN="${HERMES_UV:-}"
-if [ -z "$UV_BIN" ]; then UV_BIN="$(ls "$HOME"/.hermes/tools/uv-*/uv 2>/dev/null | head -n 1)"; fi
+if [ -z "$UV_BIN" ]; then UV_BIN="$(ls "$HOME"/.hermes/tools/uv-*/uv 2>/dev/null | head -n 1 || true)"; fi
+if [ -z "$UV_BIN" ]; then UV_BIN="$(command -v uv || true)"; fi
+echo "STAGE-MARKER: before-uv-pip"
+PYVENV="$DEST/.venv/bin/python3.14"
+if [ -f "$DEST/.venv/Scripts/python.exe" ]; then PYVENV="$DEST/.venv/Scripts/python.exe"; fi
 if [ -n "$UV_BIN" ]; then
-  "$UV_BIN" pip install --python "$DEST/.venv/bin/python3.14" "agent-client-protocol==0.9.0" "mcp==2.3.0"
+  "$UV_BIN" pip install --python "$PYVENV" "agent-client-protocol==0.9.0" "mcp==2.3.0"
   # Drop heavy optional provider extras Zenith never uses (image/relay stacks).
-  "$UV_BIN" pip uninstall --python "$DEST/.venv/bin/python3.14" -y nemo-relay pillow-heif || true
+  "$UV_BIN" pip uninstall --python "$PYVENV" -y nemo-relay pillow-heif || true
 else
   echo "WARN: uv not found; staged hermes acp will fail (set HERMES_UV)"
 fi
-rsync -a "$PYDIR/" "$DEST/python/"
 # Slimming: bytecode caches, stdlib extras the agent runtime never
 # imports, non-English locales, and venv test suites.
 find "$DEST" -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
@@ -56,15 +60,33 @@ export PYTHONPATH="$DIR:$DIR/.venv/lib/python3.14/site-packages${PYTHONPATH:+:$P
 exec "$DIR/python/bin/python3.14" -m hermes_cli.main "$@"
 EOS
 chmod +x "$DEST/bin/hermes"
+cat > "$DEST/bin/hermes.cmd" <<'EOS'
+@echo off
+setlocal
+set "DIR=%~dp0.."
+if defined PYTHONPATH (set "PYTHONPATH=%DIR%;%DIR%\.venv\Lib\site-packages;%PYTHONPATH%") else (set "PYTHONPATH=%DIR%;%DIR%\.venv\Lib\site-packages")
+"%DIR%\python\python.exe" -m hermes_cli.main %*
+EOS
 
 TARGET_TRIPLE_PRE="$(rustc -vV | sed -n 's/host: //p')"
 mkdir -p src-tauri/binaries
 touch "src-tauri/binaries/zenith-mcp-\${TARGET_TRIPLE_PRE}"
-cargo build --release --manifest-path src-tauri/Cargo.toml --bin zenith-mcp
+EXE_SUFFIX=""
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXE_SUFFIX=".exe" ;; esac
+touch "src-tauri/binaries/zenith-mcp-$TARGET_TRIPLE_PRE$EXE_SUFFIX"
+echo "STAGE-MARKER: before-cargo-build"
+CARGO_TARGET="$(printenv HERMES_BUILD_TARGET || true)"
 TARGET_TRIPLE="$(rustc -vV | sed -n 's/host: //p')"
+if [ -n "$CARGO_TARGET" ]; then TARGET_TRIPLE="$CARGO_TARGET"; fi
 mkdir -p src-tauri/binaries
-cp "src-tauri/target/release/zenith-mcp" "src-tauri/binaries/zenith-mcp-${TARGET_TRIPLE}"
-chmod +x "src-tauri/binaries/zenith-mcp-${TARGET_TRIPLE}"
+if [ -n "$CARGO_TARGET" ]; then
+  cargo build --release --target "$CARGO_TARGET" --manifest-path src-tauri/Cargo.toml --bin zenith-mcp
+  cp "src-tauri/target/$CARGO_TARGET/release/zenith-mcp$EXE_SUFFIX" "src-tauri/binaries/zenith-mcp-$TARGET_TRIPLE$EXE_SUFFIX"
+else
+  cargo build --release --manifest-path src-tauri/Cargo.toml --bin zenith-mcp
+  cp "src-tauri/target/release/zenith-mcp$EXE_SUFFIX" "src-tauri/binaries/zenith-mcp-$TARGET_TRIPLE$EXE_SUFFIX"
+fi
+chmod +x "src-tauri/binaries/zenith-mcp-$TARGET_TRIPLE$EXE_SUFFIX" || true
 
 echo "staged hermes runtime: $(du -sh "$DEST" | cut -f1) -> $DEST"
 echo "staged mcp sidecar: src-tauri/binaries/zenith-mcp-${TARGET_TRIPLE}"

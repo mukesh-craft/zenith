@@ -185,7 +185,7 @@ pub(crate) fn resolve_hermes_bin<R: Runtime>(app: &AppHandle<R>) -> Option<PathB
         if path_exists(&pb) { return Some(pb); }
     }
     if let Ok(res) = app.path().resource_dir() {
-        for rel in ["hermes/bin/hermes", "hermes-runtime/bin/hermes", "hermes/hermes"] {
+        for rel in ["hermes/bin/hermes.cmd", "hermes/bin/hermes", "hermes-runtime/bin/hermes", "hermes/hermes"] {
             let cand = res.join(rel);
             if path_exists(&cand) { return Some(cand); }
         }
@@ -193,7 +193,9 @@ pub(crate) fn resolve_hermes_bin<R: Runtime>(app: &AppHandle<R>) -> Option<PathB
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             for cand in [
+                dir.join("../Resources/hermes/bin/hermes.cmd"),
                 dir.join("../Resources/hermes/bin/hermes"),
+                dir.join("hermes/bin/hermes.cmd"),
                 dir.join("hermes/bin/hermes"),
                 dir.join("hermes"),
             ] {
@@ -206,9 +208,11 @@ pub(crate) fn resolve_hermes_bin<R: Runtime>(app: &AppHandle<R>) -> Option<PathB
         if path_exists(&cand) { return Some(cand); }
     }
     if let Ok(path) = std::env::var("PATH") {
-        for dir in path.split(':') {
+        for dir in std::env::split_paths(&path) {
             if dir.is_empty() { continue; }
-            let cand = PathBuf::from(dir).join("hermes");
+            let cand_cmd = dir.join("hermes.cmd");
+            if path_exists(&cand_cmd) { return Some(cand_cmd); }
+            let cand = dir.join("hermes");
             if path_exists(&cand) { return Some(cand); }
         }
     }
@@ -616,8 +620,10 @@ fn route_update<R: Runtime>(app: &AppHandle<R>, sink: &Arc<SessionSink>, update:
 /// (~/.hermes/hermes-agent + ~/.hermes/tools/python-*).
 pub(crate) fn resolve_local_runtime(bin: &Path) -> Option<(PathBuf, PathBuf)> {
     if let Some(root) = bin.parent().and_then(|b| b.parent()) {
-        let py = root.join("python/bin/python3.14");
-        if path_exists(&py) { return Some((py, root.to_path_buf())); }
+        for rel in ["python/bin/python3.14", "python/python.exe", ".venv/Scripts/python.exe"] {
+            let py = root.join(rel);
+            if path_exists(&py) { return Some((py, root.to_path_buf())); }
+        }
     }
     if let Some(home) = std::env::var_os("HOME") {
         let root = PathBuf::from(&home).join(".hermes/hermes-agent");
@@ -625,8 +631,10 @@ pub(crate) fn resolve_local_runtime(bin: &Path) -> Option<(PathBuf, PathBuf)> {
             let tools = PathBuf::from(&home).join(".hermes/tools");
             if let Ok(rd) = std::fs::read_dir(&tools) {
                 for e in rd.flatten() {
-                    let py = e.path().join("bin/python3.14");
-                    if path_exists(&py) { return Some((py, root)); }
+                    for rel in ["bin/python3.14", "python.exe"] {
+                        let py = e.path().join(rel);
+                        if path_exists(&py) { return Some((py, root.clone())); }
+                    }
                 }
             }
         }
@@ -642,6 +650,8 @@ fn site_packages(root: &Path) -> Option<PathBuf> {
             if sp.is_dir() { return Some(sp); }
         }
     }
+    let win_sp = root.join(".venv/Lib/site-packages");
+    if win_sp.is_dir() { return Some(win_sp); }
     None
 }
 
