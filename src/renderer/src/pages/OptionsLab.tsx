@@ -145,17 +145,13 @@ export default function OptionsLab() {
 
   const card = 'bg-slate border border-hairline rounded-[10px] p-5'
   const label = 'text-[11px] uppercase tracking-wide text-ash font-body'
-  const inputCls = 'bg-ink border border-hairline rounded-md px-2 py-1.5 text-sm text-ivory font-body outline-none focus:border-brass w-full'
+  const inputCls = 'bg-ink border border-hairline rounded-md px-2 py-1.5 text-sm text-ivory font-body outline-none focus:border-accent/60 w-full'
 
   return (
     <div className="max-w-6xl mx-auto">
-      <div className="flex items-center justify-between mb-6 flex-wrap gap-2">
-        <div className="min-w-0">
-          <h2 className="font-display text-[22px] font-semibold text-ivory tracking-tight">Options Lab</h2>
-          <p className="text-[12px] text-ash font-body mt-0.5">Black-Scholes pricing, live option chains, Greeks, and multi-leg strategy payoff modeling.</p>
-        </div>
+      <div className="flex items-center justify-end mb-5 flex-wrap gap-2">
         <div className="flex items-center gap-2">
-          <span className="material-symbols-outlined text-brass" style={{ fontSize: 20 }}>candlestick_chart</span>
+          <span className="material-symbols-outlined text-accent" style={{ fontSize: 20 }}>candlestick_chart</span>
           <span className="text-[11px] text-fog font-body">Greeks backfilled from Black-Scholes when a feed omits them</span>
         </div>
       </div>
@@ -181,7 +177,7 @@ export default function OptionsLab() {
           )}
           {priced && !priced.error && (
             <div className="resp-greeks mt-4 grid grid-cols-3 gap-2 text-center">
-              <div className="rounded-lg bg-brass/10 p-2"><div className={label}>Price</div><div className="text-lg font-semibold text-brass tabular-nums">{priced.price?.toFixed(2)}</div></div>
+              <div className="rounded-lg bg-accent/10 p-2"><div className={label}>Price</div><div className="text-lg font-semibold text-accent tabular-nums">{priced.price?.toFixed(2)}</div></div>
               <div className="rounded-lg bg-ink/60 border border-hairline p-2"><div className={label}>Sigma (vol)</div><div className="text-lg text-ivory tabular-nums">{priced.impliedVol?.toFixed(3)}</div></div>
               <div className="rounded-lg bg-ink/60 border border-hairline p-2"><div className={label}>Delta</div><div className="text-lg text-ivory tabular-nums">{priced.greeks?.delta?.toFixed(3)}</div></div>
               <div className="rounded-lg bg-ink/60 border border-hairline p-2"><div className={label}>Gamma</div><div className="text-lg text-ivory tabular-nums">{priced.greeks?.gamma?.toFixed(4)}</div></div>
@@ -194,7 +190,7 @@ export default function OptionsLab() {
             <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-[12px] font-body">
               <span className="text-fog">Intrinsic <b className="text-ivory tabular-nums">{priced.intrinsicValue?.toFixed(2)}</b></span>
               <span className="text-fog">Time value <b className="text-ivory tabular-nums">{priced.extrinsicValue?.toFixed(2)}</b></span>
-              <span className="text-fog">Breakeven <b className="text-brass tabular-nums">{priced.breakeven?.toFixed(2)}</b></span>
+              <span className="text-fog">Breakeven <b className="text-accent tabular-nums">{priced.breakeven?.toFixed(2)}</b></span>
               <span className="text-fog">Moneyness <b className="text-ivory tabular-nums">{priced.moneynessPct?.toFixed(1)}%</b></span>
             </div>
           )}
@@ -240,7 +236,7 @@ export default function OptionsLab() {
           {payoff.length > 0 && (
             <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[12px] font-body">
               {payoffStats.breakevens.length > 0 && (
-                <span className="text-fog">{payoffStats.breakevens.length > 1 ? 'Breakevens' : 'Breakeven'} <b className="text-brass tabular-nums">{payoffStats.breakevens.map((b) => b.toFixed(2)).join(' · ')}</b></span>
+                <span className="text-fog">{payoffStats.breakevens.length > 1 ? 'Breakevens' : 'Breakeven'} <b className="text-accent tabular-nums">{payoffStats.breakevens.map((b) => b.toFixed(2)).join(' · ')}</b></span>
               )}
               <span className="text-fog">Max profit <b className="text-gain tabular-nums">{payoffStats.maxProfit.toFixed(0)}</b></span>
               <span className="text-fog">Max loss <b className="text-loss tabular-nums">{payoffStats.maxLoss.toFixed(0)}</b></span>
@@ -274,7 +270,7 @@ export default function OptionsLab() {
               {expiration && !(expirations.length ? expirations : chain?.expirations || []).includes(expiration) && <option value={expiration}>{expiration}</option>}
             </select>
           </div>
-          <button onClick={() => loadChain(symbol, expiration)} className="btn-brass px-3 py-1.5 text-xs font-body">{loading ? 'Loading…' : 'Refresh'}</button>
+          <button onClick={() => loadChain(symbol, expiration)} className="rounded-[8px] bg-accent font-semibold text-[#04211E] transition hover:brightness-110 px-3 py-1.5 text-xs font-body">{loading ? 'Loading…' : 'Refresh'}</button>
           {chain && <span className="text-xs text-fog/60">Spot: <b className="text-fog">{chain.underlyingPrice?.toFixed(2)}</b></span>}
         </div>
         {error && !loading && (
@@ -296,7 +292,7 @@ export default function OptionsLab() {
                   <tbody>
                     {(chain?.[side as 'calls' | 'puts'] || []).map((row, i) => (
                       <tr key={i} className="border-t border-hairline/50 hover:bg-white/[0.04] cursor-pointer" onClick={() => { setK(row.strike); setS(chain!.underlyingPrice); }}>
-                        <td className={row.inTheMoney ? 'p-2 text-brass font-semibold' : 'p-2 text-ivory'}>{row.strike}</td>
+                        <td className={row.inTheMoney ? 'p-2 text-accent font-semibold' : 'p-2 text-ivory'}>{row.strike}</td>
                         <td className="p-2 text-right text-ivory">{row.lastPrice?.toFixed(2)}</td>
                         <td className="p-2 text-right text-fog">{row.bid?.toFixed(2)}</td>
                         <td className="p-2 text-right text-fog">{row.ask?.toFixed(2)}</td>

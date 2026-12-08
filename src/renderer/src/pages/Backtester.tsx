@@ -516,18 +516,17 @@ export default function Backtester() {
 
   return (
     <div className="max-w-7xl mx-auto">
-      <div className="flex items-center justify-between mb-6 flex-wrap gap-2">
-        <h2 className="font-display text-[22px] font-semibold text-ivory tracking-tight min-w-0">Trading Strategy Backtester</h2>
+      <div className="flex items-center justify-end mb-5 flex-wrap gap-2">
         <div className="flex flex-wrap gap-2">
           <button
             onClick={() => setMode('single')}
-            className={`shrink-0 px-3 py-1.5 rounded-[6px] text-[12px] font-body transition-colors border ${mode === 'single' ? 'bg-brass/10 border-brass/30 text-brass' : 'border-hairline text-ash hover:text-ivory'}`}
+            className={`shrink-0 px-3 py-1.5 rounded-[6px] text-[12px] font-body transition-colors border ${mode === 'single' ? 'bg-accent/10 border-accent/30 text-accent' : 'border-hairline text-ash hover:text-ivory'}`}
           >
             <span className="material-symbols-outlined" style={{ fontSize: 14, verticalAlign: 'middle' }}>show_chart</span> Single
           </button>
           <button
             onClick={() => setMode('portfolio')}
-            className={`shrink-0 px-3 py-1.5 rounded-[6px] text-[12px] font-body transition-colors border ${mode === 'portfolio' ? 'bg-brass/10 border-brass/30 text-brass' : 'border-hairline text-ash hover:text-ivory'}`}
+            className={`shrink-0 px-3 py-1.5 rounded-[6px] text-[12px] font-body transition-colors border ${mode === 'portfolio' ? 'bg-accent/10 border-accent/30 text-accent' : 'border-hairline text-ash hover:text-ivory'}`}
           >
             <span className="material-symbols-outlined" style={{ fontSize: 14, verticalAlign: 'middle' }}>view_module</span> Portfolio
           </button>
@@ -554,7 +553,7 @@ export default function Backtester() {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search symbol (e.g., AAPL, RELIANCE.NS)..."
-                className="w-full bg-slate border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-body focus:border-brass focus:outline-none transition-colors"
+                className="w-full bg-slate border border-hairline rounded-[6px] px-3 py-2.5 text-[13px] text-ivory placeholder:text-ash font-body focus:border-accent/60 focus:outline-none transition-colors"
               />
               {searchResults.length > 0 && (
                 <div className="mac-popover absolute left-0 right-0 top-full z-50 mt-1 max-h-48 overflow-y-auto p-1">
@@ -577,7 +576,7 @@ export default function Backtester() {
             </div>
             {mode === 'single' && symbol && (
               <div className="mt-2 flex items-center gap-2">
-                <span className="text-[13px] text-brass font-mono">{symbol}</span>
+                <span className="text-[13px] text-accent font-mono">{symbol}</span>
                 <button onClick={() => { setSymbol(''); setSearchQuery('') }} className="text-ash hover:text-ivory">
                   <span className="material-symbols-outlined" style={{ fontSize: 14 }}>close</span>
                 </button>
@@ -587,14 +586,14 @@ export default function Backtester() {
               <div className="mt-2 space-y-1.5">
                 <button
                   onClick={loadFromPortfolio}
-                  className="w-full py-1.5 rounded-[6px] text-[12px] font-body border border-brass/30 text-brass hover:bg-brass/10 transition-colors flex items-center justify-center gap-1.5"
+                  className="w-full py-1.5 rounded-[6px] text-[12px] font-body border border-accent/30 text-accent hover:bg-accent/10 transition-colors flex items-center justify-center gap-1.5"
                 >
                   <span className="material-symbols-outlined" style={{ fontSize: 14 }}>account_balance_wallet</span>
                   Load My Portfolio
                 </button>
                 {portfolioSymbols.map(s => (
                   <div key={s} className="flex items-center gap-2 bg-slate/50 rounded-[6px] px-2 py-1.5">
-                    <span className="text-[12px] text-brass font-mono flex-1">{s}</span>
+                    <span className="text-[12px] text-accent font-mono flex-1">{s}</span>
                     <input
                       type="number"
                       value={weights[s] ?? 100}
@@ -625,7 +624,7 @@ export default function Backtester() {
                   onClick={() => setSelectedStrategy(s.id)}
                   className={`w-full max-w-full px-3 py-2.5 rounded-[6px] text-left transition-colors border ${
                     selectedStrategy === s.id
-                      ? 'bg-brass/10 border-brass/30 text-ivory'
+                      ? 'bg-accent/10 border-accent/30 text-ivory'
                       : 'border-transparent text-ash hover:text-ivory hover:bg-white/[0.02]'
                   }`}
                 >
@@ -656,7 +655,7 @@ export default function Backtester() {
                       max={p.max}
                       value={strategyParams[p.key] ?? p.default}
                       onChange={(e) => setStrategyParams(prev => ({ ...prev, [p.key]: Number(e.target.value) }))}
-                      className="w-full accent-brass"
+                      className="w-full accent-[#3CD1C6]"
                     />
                   </div>
                 ))}
@@ -680,7 +679,7 @@ export default function Backtester() {
                   step={0.1}
                   value={slippage}
                   onChange={(e) => setSlippage(Number(e.target.value))}
-                  className="w-full accent-brass"
+                  className="w-full accent-[#3CD1C6]"
                 />
               </div>
               <div>
@@ -694,12 +693,12 @@ export default function Backtester() {
                     value={commission}
                     min={0}
                     onChange={(e) => setCommission(Number(e.target.value))}
-                    className="flex-1 bg-slate border border-hairline rounded-[6px] px-2 py-1.5 text-[12px] text-ivory font-mono focus:border-brass focus:outline-none"
+                    className="flex-1 bg-slate border border-hairline rounded-[6px] px-2 py-1.5 text-[12px] text-ivory font-mono focus:border-accent/60 focus:outline-none"
                   />
                   <select
                     value={commissionType}
                     onChange={(e) => setCommissionType(e.target.value as 'flat' | 'percent')}
-                    className="bg-slate border border-hairline rounded-[6px] px-2 py-1.5 text-[12px] text-ivory font-body focus:border-brass focus:outline-none"
+                    className="bg-slate border border-hairline rounded-[6px] px-2 py-1.5 text-[12px] text-ivory font-body focus:border-accent/60 focus:outline-none"
                   >
                     <option value="flat">Flat $</option>
                     <option value="percent">% Value</option>
@@ -719,7 +718,7 @@ export default function Backtester() {
                   type="number"
                   value={initialCapital}
                   onChange={(e) => setInitialCapital(Number(e.target.value))}
-                  className="w-full bg-slate border border-hairline rounded-[6px] px-3 py-2 text-[13px] text-ivory font-mono focus:border-brass focus:outline-none"
+                  className="w-full bg-slate border border-hairline rounded-[6px] px-3 py-2 text-[13px] text-ivory font-mono focus:border-accent/60 focus:outline-none"
                 />
               </div>
               <div>
@@ -730,7 +729,7 @@ export default function Backtester() {
                       key={r.value}
                       onClick={() => { setTimeRange(r.value); setTimeInterval(r.interval) }}
                       className={`flex-1 py-1.5 rounded text-[12px] font-body transition-colors ${
-                        timeRange === r.value ? 'bg-brass/20 text-brass border border-brass/30' : 'text-ash hover:text-ivory border border-transparent'
+                        timeRange === r.value ? 'bg-accent/15 text-accent border border-accent/30' : 'text-ash hover:text-ivory border border-transparent'
                       }`}
                     >
                       {r.label}
@@ -748,7 +747,7 @@ export default function Backtester() {
                 type="checkbox"
                 checked={walkForwardOn}
                 onChange={(e) => setWalkForwardOn(e.target.checked)}
-                className="accent-brass"
+                className="accent-[#3CD1C6]"
               />
               <span className="text-[12px] text-fog font-body">Out-of-sample / Walk-forward</span>
             </label>
@@ -770,7 +769,7 @@ export default function Backtester() {
                         const vals = e.target.value.split(',').map(s => Number(s.trim())).filter(n => !isNaN(n))
                         setOptGrid(prev => prev.map((p, i) => i === gi ? { ...p, values: vals } : p))
                       }}
-                      className="w-full bg-slate border border-hairline rounded-[6px] px-2 py-1.5 text-[12px] text-ivory font-mono focus:border-brass focus:outline-none"
+                      className="w-full bg-slate border border-hairline rounded-[6px] px-2 py-1.5 text-[12px] text-ivory font-mono focus:border-accent/60 focus:outline-none"
                     />
                   </div>
                 ))}
@@ -778,7 +777,7 @@ export default function Backtester() {
               <button
                 onClick={runOptimize}
                 disabled={optimizing}
-                className="w-full mt-3 py-2 rounded-[6px] border border-brass/30 text-brass text-[12px] font-body hover:bg-brass/10 transition-colors flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+                className="w-full mt-3 py-2 rounded-[6px] border border-accent/30 text-accent text-[12px] font-body hover:bg-accent/10 transition-colors flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 {optimizing ? (
                   <>
@@ -850,7 +849,7 @@ export default function Backtester() {
 
           {mode === 'single' && (
             <label className="flex items-center gap-2 mt-3 text-[12px] text-fog font-body cursor-pointer select-none">
-              <input type="checkbox" checked={autoEvolve} onChange={(e) => setAutoEvolve(e.target.checked)} className="accent-brass" />
+              <input type="checkbox" checked={autoEvolve} onChange={(e) => setAutoEvolve(e.target.checked)} className="accent-[#3CD1C6]" />
               Auto-evolve when a run fails thresholds (Sharpe &lt; 0.3 · max drawdown &gt; 25% · OOS Sharpe &lt; 0.3)
             </label>
           )}
@@ -859,7 +858,7 @@ export default function Backtester() {
               onClick={runEvolve}
               disabled={evolving || running || !symbol}
               title="If walk-forward validation fails, mutate typed risk/period parameters and validate across folds before suggesting a composition"
-              className="w-full mt-2 py-2.5 rounded-[8px] border border-brass/40 text-brass font-display font-semibold text-[13px] hover:bg-brass/10 disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-2"
+              className="w-full mt-2 py-2.5 rounded-[8px] border border-accent/40 text-accent font-display font-semibold text-[13px] hover:bg-accent/10 disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-2"
             >
               <span className="material-symbols-outlined" style={{ fontSize: 18 }}>auto_fix_high</span>
               {evolving ? 'Evolving (walk-forward probing)…' : 'Self-Evolve Parameters'}
@@ -867,10 +866,10 @@ export default function Backtester() {
           )}
 
           {evolveResult && (
-            <div className="mt-3 p-4 bg-brass/[0.06] border border-brass/25 rounded-[10px]">
+            <div className="mt-3 p-4 bg-accent/[0.06] border border-accent/25 rounded-[10px]">
               <div className="flex items-center gap-2 mb-2">
-                <span className="material-symbols-outlined text-brass" style={{ fontSize: 16 }}>auto_fix_high</span>
-                <h3 className="text-[13px] text-brass font-display">Self-Evolution</h3>
+                <span className="material-symbols-outlined text-accent" style={{ fontSize: 16 }}>auto_fix_high</span>
+                <h3 className="text-[13px] text-accent font-display">Self-Evolution</h3>
               </div>
               <p className="text-[12px] text-ivory/90 font-body leading-relaxed whitespace-pre-wrap">{evolveResult.reason || evolveResult.error || ''}</p>
               {evolveResult.baseline && (
@@ -900,13 +899,13 @@ export default function Backtester() {
                       ? `Portfolio: ${result.symbols.join(', ')}`
                       : result.symbol}
                   </span>
-                  <span className="text-[11px] text-brass font-mono px-2 py-0.5 rounded-full bg-brass/10">{strategyLabel(result.strategy)}</span>
+                  <span className="text-[11px] text-accent font-mono px-2 py-0.5 rounded-full bg-accent/10">{strategyLabel(result.strategy)}</span>
                 </div>
                 <div className="flex items-center gap-2">
                   <button
                     onClick={generateSummary}
                     disabled={summarizing}
-                    className="px-3 py-1.5 rounded-[6px] text-[12px] font-body border border-brass/30 text-brass hover:bg-brass/10 transition-colors flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+                    className="px-3 py-1.5 rounded-[6px] text-[12px] font-body border border-accent/30 text-accent hover:bg-accent/10 transition-colors flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     {summarizing ? (
                       <span className="material-symbols-outlined animate-spin" style={{ fontSize: 14 }}>progress_activity</span>
@@ -917,7 +916,7 @@ export default function Backtester() {
                   </button>
                   <button
                     onClick={saveCurrent}
-                    className="px-3 py-1.5 rounded-[6px] text-[12px] font-body border border-brass/30 text-brass hover:bg-brass/10 transition-colors"
+                    className="px-3 py-1.5 rounded-[6px] text-[12px] font-body border border-accent/30 text-accent hover:bg-accent/10 transition-colors"
                   >
                     <span className="material-symbols-outlined" style={{ fontSize: 14, verticalAlign: 'middle' }}>bookmark_add</span> Save
                   </button>
@@ -925,10 +924,10 @@ export default function Backtester() {
               </div>
 
               {summary && (
-                <div className="bg-brass/[0.06] border border-brass/25 rounded-[10px] p-4 mb-5">
+                <div className="bg-accent/[0.06] border border-accent/25 rounded-[10px] p-4 mb-5">
                   <div className="flex items-center gap-2 mb-2">
-                    <span className="material-symbols-outlined text-brass" style={{ fontSize: 16 }}>auto_awesome</span>
-                    <h3 className="text-[13px] text-brass font-display">AI Summary</h3>
+                    <span className="material-symbols-outlined text-accent" style={{ fontSize: 16 }}>auto_awesome</span>
+                    <h3 className="text-[13px] text-accent font-display">AI Summary</h3>
                   </div>
                   <p className="text-[13px] text-ivory/90 font-body leading-relaxed whitespace-pre-wrap">{summary}</p>
                 </div>
@@ -985,10 +984,10 @@ export default function Backtester() {
 
               {/* Out-of-sample / Walk-forward metrics */}
               {!isPortfolioResult(result) && oos && (
-                <div className="bg-brass/[0.06] border border-brass/25 rounded-[10px] p-4 mb-5">
+                <div className="bg-accent/[0.06] border border-accent/25 rounded-[10px] p-4 mb-5">
                   <div className="flex items-center gap-2 mb-3">
-                    <span className="material-symbols-outlined text-brass" style={{ fontSize: 16 }}>insights</span>
-                    <h3 className="text-[13px] text-brass font-display">Out-of-Sample / Walk-forward</h3>
+                    <span className="material-symbols-outlined text-accent" style={{ fontSize: 16 }}>insights</span>
+                    <h3 className="text-[13px] text-accent font-display">Out-of-Sample / Walk-forward</h3>
                   </div>
                   <div className="grid grid-cols-3 gap-3">
                     <div className="bg-obsidian border border-hairline rounded-[8px] p-3">
@@ -1074,7 +1073,7 @@ export default function Backtester() {
                   <div className="flex flex-wrap gap-2">
                     {result.allocation.map(a => (
                       <div key={a.symbol} className="px-3 py-1.5 rounded-[6px] bg-slate/50 border border-hairline">
-                        <span className="text-[12px] text-brass font-mono">{a.symbol}</span>
+                        <span className="text-[12px] text-accent font-mono">{a.symbol}</span>
                         <span className="text-[12px] text-fog ml-2">{a.weight.toFixed(1)}%</span>
                       </div>
                     ))}
@@ -1215,10 +1214,10 @@ export default function Backtester() {
                             type="checkbox"
                             checked={compareIds.includes(s.id)}
                             onChange={() => toggleCompare(s.id)}
-                            className="accent-brass"
+                            className="accent-[#3CD1C6]"
                           />
                           <span className="text-[12px] text-ivory font-mono flex-1">{sym}</span>
-                          <span className="text-[11px] text-brass">{strategyLabel(r.strategy)}</span>
+                          <span className="text-[11px] text-accent">{strategyLabel(r.strategy)}</span>
                           <span className={`text-[12px] font-mono ${r.totalReturnPercent >= 0 ? 'text-gain' : 'text-loss'}`}>
                             {r.totalReturnPercent.toFixed(2)}%
                           </span>

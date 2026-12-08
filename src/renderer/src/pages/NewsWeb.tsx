@@ -293,16 +293,8 @@ export default function NewsWeb() {
   return (
     <div className="max-w-[1400px] mx-auto">
       <div className="mb-5">
-        <h1 className="font-display text-[22px] font-semibold text-ivory tracking-tight">
-          {company ? company + ' news' : 'News globe'}
-        </h1>
-        <p className="text-[12px] text-ash font-body mt-1">
-          {company
-            ? 'Stories about ' + company + ' from many sources. Click a glowing point to read one.'
-            : 'Live news from many sources as points on a globe. Click a glowing point to read that story.'}
-        </p>
         <div className="resp-text-safe flex items-center gap-2 flex-wrap mt-4">
-          <div className="flex min-w-0 max-w-full items-center gap-2 bg-slate rounded-lg pl-3 pr-2 py-2 border border-hairline focus-within:border-brass transition-colors">
+          <div className="flex min-w-0 max-w-full items-center gap-2 bg-slate rounded-lg pl-3 pr-2 py-2 border border-hairline focus-within:border-accent/60 transition-colors">
             <span className="material-symbols-outlined text-[16px] text-fog">search</span>
             <input
               value={symbol}
@@ -323,18 +315,12 @@ export default function NewsWeb() {
           <select
             value={colorMode}
             onChange={(e) => setColorMode(e.target.value as 'source' | 'sector')}
-            className="text-[12px] font-body bg-slate border border-hairline rounded-lg px-3 pr-9 py-2 text-fog focus:outline-none focus:border-brass/50"
+            className="text-[12px] font-body bg-slate border border-hairline rounded-lg px-3 pr-9 py-2 text-fog focus:outline-none focus:border-accent/50"
             aria-label="Point colors"
           >
             <option value="source">All points one color</option>
             <option value="sector">Color by topic</option>
           </select>
-          <button
-            onClick={() => load({})}
-            className="text-[12px] font-body text-fog border border-hairline rounded-lg px-3 py-2 hover:bg-white/[0.04]"
-          >
-            Try sample stories
-          </button>
           <button
             onClick={() => load({ live: true })}
             disabled={loading}
@@ -358,7 +344,7 @@ export default function NewsWeb() {
           {loading && (
             <div className="absolute inset-0 flex items-center justify-center z-10">
               <div className="flex flex-col items-center gap-3">
-                <div className="w-10 h-10 border-2 border-brass/30 border-t-brass rounded-full animate-spin" />
+                <div className="w-10 h-10 border-2 border-accent/60/30 border-t-accent rounded-full animate-spin" />
                 <span className="text-[13px] text-fog font-body">Loading news…</span>
               </div>
             </div>
@@ -385,7 +371,7 @@ export default function NewsWeb() {
             >
               <p className="text-[12px] font-display text-ivory leading-snug">{hover.title}</p>
               <p className="text-[11px] font-body text-fog mt-1 line-clamp-3">{hover.summary || 'Click to read this story.'}</p>
-              <p className="text-[10px] font-body text-brass/80 mt-1">
+              <p className="text-[10px] font-body text-accent/80 mt-1">
                 {hover.source}{hover.sector ? ` · ${SECTOR_LABEL.get(hover.sector) || hover.sector}` : ''}
               </p>
             </div>
@@ -420,24 +406,15 @@ export default function NewsWeb() {
 
         <div className="bg-obsidian border border-hairline rounded-xl p-4 overflow-y-auto" style={{ height: size.h }}>
           {!selected && (
-            <div className="text-fog font-body">
-              <p className="mb-3 text-ivory font-display text-[15px]">How to read this globe</p>
-              <ul className="list-disc pl-4 space-y-2 text-[12px] text-fog leading-relaxed">
-                <li>Each glowing point is one news story.</li>
-                <li>A line between two points means the stories are about the same company or topic.</li>
-                <li>Drag to spin the globe. Scroll to zoom in or out.</li>
-                <li>Click a point to read that story, plus a short AI summary and related stories.</li>
-              </ul>
-              <p className="mt-4 text-[12px] text-ash">
-                {company ? 'For ' + company + ': ' : ''}{nodes.length} stories · {links.length} links
-              </p>
-            </div>
+            <p className="text-[12px] leading-relaxed text-fog font-body">
+              {company ? 'Stories about ' + company + ' from many sources. ' : ''}Click a glowing point to read that story.
+            </p>
           )}
           {selected && (
             <div>
               <button
                 onClick={() => setSelectedId(null)}
-                className="text-[11px] text-fog hover:text-brass mb-3 font-body"
+                className="text-[11px] text-fog hover:text-accent mb-3 font-body"
               >
                 ← All stories
               </button>
@@ -455,7 +432,7 @@ export default function NewsWeb() {
               {selected.tickers && selected.tickers.length > 0 && (
                 <div className="flex flex-wrap gap-1 mt-2">
                   {selected.tickers.map((t) => (
-                    <span key={t} className="text-[10px] font-mono bg-brass/10 text-brass rounded px-1.5 py-0.5">
+                    <span key={t} className="text-[10px] font-mono bg-accent/10 text-accent rounded px-1.5 py-0.5">
                       {t}
                     </span>
                   ))}
@@ -490,7 +467,7 @@ export default function NewsWeb() {
                 href={selected.url}
                 onClick={(e) => { e.preventDefault(); if (selected.url?.startsWith('http')) window.dispatchEvent(new CustomEvent('zenith:open-browser-url', { detail: { url: selected.url } })) }}
                 rel="noreferrer"
-                className="inline-block mt-3 text-[12px] text-brass hover:underline font-body"
+                className="inline-block mt-3 text-[12px] text-accent hover:underline font-body"
               >
                 Read source ↗
               </a>
@@ -513,7 +490,7 @@ export default function NewsWeb() {
                         className="text-left rounded-md border border-hairline px-3 py-2 hover:bg-white/[0.04] transition-colors"
                       >
                         <span className="block text-[12px] text-ivory font-body leading-snug">{rn?.title}</span>
-                        <span className="block text-[10px] text-brass/80 font-body mt-0.5">{r.reason}</span>
+                        <span className="block text-[10px] text-accent/80 font-body mt-0.5">{r.reason}</span>
                       </button>
                     )
                   })}

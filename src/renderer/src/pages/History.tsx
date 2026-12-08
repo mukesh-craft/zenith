@@ -84,15 +84,11 @@ export default function History() {
 
   return (
     <div className="max-w-4xl mx-auto pb-20 md:pb-0">
-      <h2 className="font-display text-[22px] font-semibold text-ivory tracking-tight mb-6">
-        Chat History
-      </h2>
-
       {/* Search + Clear */}
       <div className="flex items-center justify-between gap-3 mb-8">
         <div className="flex-1 relative">
           <div className={`flex items-center gap-2 bg-slate rounded-full px-4 py-2.5 border transition-all duration-150 ${
-            isInputFocused ? 'border-brass' : 'border-hairline'
+            isInputFocused ? 'border-accent/60' : 'border-hairline'
           }`}>
             <span className="material-symbols-outlined text-[18px] text-fog">search</span>
             <input
@@ -135,7 +131,7 @@ export default function History() {
                         <span className="relative inline-flex rounded-full h-2 w-2 bg-[#3CD1C6]" />
                       </span>
                     ) : (
-                      <div className="w-[6px] h-[6px] rounded-full bg-brass/60" />
+                      <div className="w-[6px] h-[6px] rounded-full bg-accent/60" />
                     )}
                   </div>
 

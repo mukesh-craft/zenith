@@ -44,15 +44,13 @@ export default function Alerts() {
 
   const card = 'bg-ink/60 border border-hairline rounded-xl p-4'
   const label = 'text-[11px] uppercase tracking-wide text-fog/60'
-  const inputCls = 'bg-ink border border-hairline rounded-md px-2 py-1 text-sm text-fog outline-none focus:border-brass w-full'
+  const inputCls = 'bg-ink border border-hairline rounded-md px-2 py-1 text-sm text-fog outline-none focus:border-accent/60 w-full'
 
   return (
     <div className="min-h-screen bg-ink text-fog font-body p-4 md:p-6 max-w-[1000px] mx-auto">
-      <h1 className="text-2xl font-display text-brass mb-1">Alerts Engine</h1>
-      <p className="text-sm text-fog/60 mb-5">Price, percent-move and keyword triggers. The engine evaluates every 60s and fires desktop notifications.</p>
 
       <div className={card + ' mb-4'}>
-        <h2 className="text-sm font-semibold text-brass mb-3">New Alert</h2>
+        <h2 className="text-sm font-semibold text-accent mb-3">New Alert</h2>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           <div><div className={label}>Symbol</div><input className={inputCls} value={symbol} onChange={(e) => setSymbol(e.target.value)} /></div>
           <div><div className={label}>Type</div>
@@ -71,14 +69,14 @@ export default function Alerts() {
           <div><div className={label}>Note</div><input className={inputCls} value={note} onChange={(e) => setNote(e.target.value)} placeholder="optional" /></div>
         </div>
         <div className="flex gap-2 mt-3">
-          <button onClick={create} className="px-3 py-1.5 rounded-md bg-brass/20 text-brass text-xs">Create Alert</button>
+          <button onClick={create} className="px-3 py-1.5 rounded-md bg-accent/15 text-accent text-xs">Create Alert</button>
           <button onClick={checkNow} className="px-3 py-1.5 rounded-md bg-ink/40 text-fog text-xs">Check Now</button>
         </div>
         {log && <div className="text-xs text-fog/60 mt-2">{log}</div>}
       </div>
 
       <div className={card}>
-        <h2 className="text-sm font-semibold text-brass mb-3">Your Alerts</h2>
+        <h2 className="text-sm font-semibold text-accent mb-3">Your Alerts</h2>
         <div className="space-y-2">
           {alerts.map((a) => (
             <div key={a.id} className="flex items-center justify-between rounded-lg bg-ink/40 p-3 text-sm">
@@ -96,7 +94,7 @@ export default function Alerts() {
                 <span className={'text-[10px] px-2 py-0.5 rounded-full ' + (a.triggered ? 'bg-rose-500/20 text-rose-300' : a.active ? 'bg-emerald-500/20 text-emerald-300' : 'bg-fog/10 text-fog/50')}>
                   {a.triggered ? 'Triggered' : a.active ? 'Active' : 'Paused'}
                 </span>
-                <button onClick={() => toggle(a)} className="text-xs text-brass">{a.active ? 'Pause' : 'Resume'}</button>
+                <button onClick={() => toggle(a)} className="text-xs text-accent">{a.active ? 'Pause' : 'Resume'}</button>
                 <button onClick={() => remove(a.id)} className="text-xs text-rose-400">✕</button>
               </div>
             </div>

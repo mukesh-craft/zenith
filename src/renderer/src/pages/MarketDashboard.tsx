@@ -397,7 +397,6 @@ export default function MarketDashboard() {
     <div className="max-w-7xl mx-auto">
       <div className="flex items-center justify-between mb-6">
         <div>
-          <h2 className="font-display text-[22px] font-semibold text-ivory tracking-tight">Market Dashboard</h2>
           <span className="text-[12px] text-ash font-body">
             {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}
           </span>
@@ -406,7 +405,7 @@ export default function MarketDashboard() {
 
       {/* Search */}
       <div className="relative mb-6">
-        <div className="flex items-center gap-2 bg-slate rounded-[8px] px-4 py-3 border border-hairline focus-within:border-brass transition-colors">
+        <div className="flex items-center gap-2 bg-slate rounded-[8px] px-4 py-3 border border-hairline focus-within:border-accent/60 transition-colors">
           <span className="material-symbols-outlined text-[18px] text-fog">search</span>
           <input
             type="text"
@@ -426,8 +425,8 @@ export default function MarketDashboard() {
               <span className="material-symbols-outlined text-[18px]">close</span>
             </button>
           )}
-          {isSearching && !aiResolving && <span className="text-[12px] text-brass">Searching...</span>}
-          {aiResolving && <span className="text-[12px] text-brass">Resolving with AI...</span>}
+          {isSearching && !aiResolving && <span className="text-[12px] text-accent">Searching...</span>}
+          {aiResolving && <span className="text-[12px] text-accent">Resolving with AI...</span>}
         </div>
         {searchResults.length > 0 && (
           <div className="mac-popover absolute left-0 right-0 top-full z-50 mt-1 max-h-64 overflow-y-auto p-1">
@@ -450,7 +449,7 @@ export default function MarketDashboard() {
                     role="button"
                     tabIndex={0}
                     onClick={(e) => { e.stopPropagation(); toggleWatchlist({ symbol: r.symbol, name: r.name, assetType: r.type === 'INDEX' ? 'index' : r.type === 'CRYPTOCURRENCY' ? 'crypto' : r.type === 'CURRENCY' ? 'currency' : 'stock' }) }}
-                    className={isWatched(r.symbol, r.type === 'INDEX' ? 'index' : r.type === 'CRYPTOCURRENCY' ? 'crypto' : r.type === 'CURRENCY' ? 'currency' : 'stock') ? 'text-brass transition-colors cursor-pointer' : 'text-ash hover:text-brass transition-colors cursor-pointer'}
+                    className={isWatched(r.symbol, r.type === 'INDEX' ? 'index' : r.type === 'CRYPTOCURRENCY' ? 'crypto' : r.type === 'CURRENCY' ? 'currency' : 'stock') ? 'text-accent transition-colors cursor-pointer' : 'text-ash hover:text-accent transition-colors cursor-pointer'}
                     title="Toggle watchlist"
                   >
                     <span className="material-symbols-outlined" style={{ fontSize: 16 }}>{isWatched(r.symbol, r.type === 'INDEX' ? 'index' : r.type === 'CRYPTOCURRENCY' ? 'crypto' : r.type === 'CURRENCY' ? 'currency' : 'stock') ? 'bookmark' : 'add_circle'}</span>
@@ -488,7 +487,7 @@ export default function MarketDashboard() {
                 <div className="flex items-center gap-4">
                   <button
                     onClick={() => setSelectedStock({ symbol: selectedQuote.symbol, name: selectedQuote.name, assetType: selectedQuote.symbol.startsWith('^') ? 'index' : selectedQuote.symbol.endsWith('=X') ? 'currency' : 'stock' })}
-                    className="text-[12px] text-brass hover:text-ivory transition-colors font-body flex items-center gap-1"
+                    className="text-[12px] text-accent hover:text-ivory transition-colors font-body flex items-center gap-1"
                   >
                     <span className="material-symbols-outlined" style={{ fontSize: 14 }}>open_in_new</span>
                     View Details
@@ -506,7 +505,7 @@ export default function MarketDashboard() {
                     key={r.label}
                     onClick={() => changeRange(r.range, r.interval)}
                     className={`px-3 py-1.5 rounded text-[12px] font-body transition-colors ${
-                      selectedRange === r.range ? 'bg-brass/20 text-brass border border-brass/30' : 'text-ash hover:text-ivory border border-transparent'
+                      selectedRange === r.range ? 'bg-accent/15 text-accent border border-accent/30' : 'text-ash hover:text-ivory border border-transparent'
                     }`}
                   >
                     {r.label}
@@ -523,7 +522,7 @@ export default function MarketDashboard() {
                     key={label}
                     onClick={() => set(!on)}
                     className={`px-2.5 py-1.5 rounded text-[11px] font-body transition-colors ${
-                      on ? 'bg-brass/20 text-brass border border-brass/30' : 'text-ash/70 hover:text-ivory border border-transparent'
+                      on ? 'bg-accent/15 text-accent border border-accent/30' : 'text-ash/70 hover:text-ivory border border-transparent'
                     }`}
                   >
                     {label}
@@ -670,7 +669,7 @@ export default function MarketDashboard() {
 
               <button
                 onClick={() => toggleWatchlist({ symbol: selectedAsset, name: selectedQuote.name, assetType: inferAssetType(selectedAsset) })}
-                className="mt-3 flex items-center gap-1.5 text-[12px] text-brass hover:text-ivory transition-colors"
+                className="mt-3 flex items-center gap-1.5 text-[12px] text-accent hover:text-ivory transition-colors"
               >
                 <span className="material-symbols-outlined" style={{ fontSize: 14 }}>{isWatched(selectedAsset, inferAssetType(selectedAsset)) ? 'bookmark' : 'add_circle'}</span>
                 {isWatched(selectedAsset, inferAssetType(selectedAsset)) ? 'Remove from Watchlist' : 'Add to Watchlist'}
@@ -685,7 +684,7 @@ export default function MarketDashboard() {
                 key={tab}
                 onClick={() => setActiveTab(tab)}
                 className={`px-4 py-2 rounded-[6px] text-[13px] font-body transition-colors capitalize ${
-                  activeTab === tab ? 'bg-brass/10 text-brass border border-brass/20' : 'text-ash hover:text-ivory'
+                  activeTab === tab ? 'bg-accent/10 text-accent border border-accent/20' : 'text-ash hover:text-ivory'
                 }`}
               >
                 {tab === 'watchlist' && watchlist.length > 0 ? 'Watchlist (' + watchlist.length + ')' : tab}
@@ -707,7 +706,7 @@ export default function MarketDashboard() {
                     key={q.symbol}
                     onClick={() => setSelectedStock({ symbol: q.symbol, name: q.name, assetType: 'index' })}
                     className={`resp-market-grid px-4 py-3 rounded-[8px] transition-colors border ${
-                      selectedAsset === q.symbol ? 'bg-brass/5 border-brass/20' : 'bg-obsidian/50 border-hairline hover:bg-white/[0.02]'
+                      selectedAsset === q.symbol ? 'bg-accent/5 border-accent/20' : 'bg-obsidian/50 border-hairline hover:bg-white/[0.02]'
                     }`}
                   >
                     <span className="mkt-sym text-[13px] text-ivory font-mono font-medium">{q.symbol.replace('^', '')}</span>
@@ -721,7 +720,7 @@ export default function MarketDashboard() {
                         tabIndex={0}
                         onClick={(e) => { e.stopPropagation(); toggleWatchlist({ symbol: q.symbol, name: q.name, assetType: 'index' }) }}
                         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); toggleWatchlist({ symbol: q.symbol, name: q.name, assetType: 'index' }) } }}
-                        className={'mkt-book ' + (isWatched(q.symbol, 'index') ? 'text-brass transition-colors' : 'text-ash hover:text-brass transition-colors')}
+                        className={'mkt-book ' + (isWatched(q.symbol, 'index') ? 'text-accent transition-colors' : 'text-ash hover:text-accent transition-colors')}
                       >
                         <span className="material-symbols-outlined" style={{ fontSize: 16 }}>
                           {isWatched(q.symbol, 'index') ? 'bookmark' : 'bookmark_border'}
@@ -741,7 +740,7 @@ export default function MarketDashboard() {
                   key={c.id}
                   onClick={() => setSelectedStock({ symbol: c.id, name: c.name, assetType: 'crypto' })}
                   className={`resp-market-grid px-4 py-3 rounded-[8px] transition-colors border ${
-                    selectedAsset === c.id ? 'bg-brass/5 border-brass/20' : 'bg-obsidian/50 border-hairline hover:bg-white/[0.02]'
+                    selectedAsset === c.id ? 'bg-accent/5 border-accent/20' : 'bg-obsidian/50 border-hairline hover:bg-white/[0.02]'
                   }`}
                 >
                   <span className="mkt-sym text-[13px] text-ivory font-mono font-medium">{c.symbol}</span>
@@ -755,7 +754,7 @@ export default function MarketDashboard() {
                       tabIndex={0}
                       onClick={(e) => { e.stopPropagation(); toggleWatchlist({ symbol: c.id, name: c.name, assetType: 'crypto' }) }}
                       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); toggleWatchlist({ symbol: c.id, name: c.name, assetType: 'crypto' }) } }}
-                      className={'mkt-book ' + (isWatched(c.id, 'crypto') ? 'text-brass transition-colors' : 'text-ash hover:text-brass transition-colors')}
+                      className={'mkt-book ' + (isWatched(c.id, 'crypto') ? 'text-accent transition-colors' : 'text-ash hover:text-accent transition-colors')}
                     >
                       <span className="material-symbols-outlined" style={{ fontSize: 16 }}>
                         {isWatched(c.id, 'crypto') ? 'bookmark' : 'bookmark_border'}
@@ -780,7 +779,7 @@ export default function MarketDashboard() {
                     key={q.symbol}
                     onClick={() => setSelectedStock({ symbol: q.symbol, name: q.name, assetType: 'currency' })}
                     className={`resp-market-grid px-4 py-3 rounded-[8px] transition-colors border ${
-                      selectedAsset === q.symbol ? 'bg-brass/5 border-brass/20' : 'bg-obsidian/50 border-hairline hover:bg-white/[0.02]'
+                      selectedAsset === q.symbol ? 'bg-accent/5 border-accent/20' : 'bg-obsidian/50 border-hairline hover:bg-white/[0.02]'
                     }`}
                   >
                     <span className="mkt-sym text-[13px] text-ivory font-mono font-medium">{q.symbol.replace('=X', '')}</span>
@@ -794,7 +793,7 @@ export default function MarketDashboard() {
                         tabIndex={0}
                         onClick={(e) => { e.stopPropagation(); toggleWatchlist({ symbol: q.symbol, name: q.name, assetType: 'currency' }) }}
                         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); toggleWatchlist({ symbol: q.symbol, name: q.name, assetType: 'currency' }) } }}
-                        className={'mkt-book ' + (isWatched(q.symbol, 'currency') ? 'text-brass transition-colors' : 'text-ash hover:text-brass transition-colors')}
+                        className={'mkt-book ' + (isWatched(q.symbol, 'currency') ? 'text-accent transition-colors' : 'text-ash hover:text-accent transition-colors')}
                       >
                         <span className="material-symbols-outlined" style={{ fontSize: 16 }}>
                           {isWatched(q.symbol, 'currency') ? 'bookmark' : 'bookmark_border'}
@@ -826,7 +825,7 @@ export default function MarketDashboard() {
                         className="flex items-center gap-3 flex-1 min-w-0 text-left"
                       >
                         <span className="text-[13px] text-ivory font-mono font-medium shrink-0">{item.symbol.replace('^', '').replace('=X', '')}</span>
-                        <span className="text-[10px] text-brass bg-brass/10 px-1.5 py-0.5 rounded shrink-0">{typeLabel}</span>
+                        <span className="text-[10px] text-accent bg-accent/10 px-1.5 py-0.5 rounded shrink-0">{typeLabel}</span>
                         <span className="resp-hide-narrow text-[12px] text-ash font-body truncate">{item.name}</span>
                       </button>
                       <div className="flex items-center gap-4 shrink-0">

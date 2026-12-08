@@ -1611,3 +1611,38 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   (sidebar, mobile nav, settings active-model row, chat tool icon),
   Market candlestick_chart -> show_chart.
 - typecheck clean, frontend 7/7.
+
+
+## Page-name headers gone, News cleanup, browser Zoom/Appearance, unified subtle focus, Portfolio mint reskin (2026-12-08)
+
+- Page-name-on-top removed everywhere: the big title+subtitle
+  hero blocks are deleted from Agent Creator (including the
+  Dashboard back-button), Alerts, Backtester, Benchmark,
+  History, Market, News, Options Lab, Portfolio, Support, and
+  Settings. Sidebar selection + in-page content identify the
+  view; Chat session header and Login/Onboarding titles remain.
+- News: "How to read this globe" card (misleading claims, fixed
+  "60 stories - 3 links" counter, wasted tall space) replaced by
+  one honest line; "Try sample stories" button removed.
+- Browser three-dot menu rebuilt: New tab item removed; now
+  Zoom stepper (50-200% presets, persisted, reapplied on every
+  navigation), Dark/Light appearance chooser (persisted,
+  injected color-scheme/background style, reapplied on navigation),
+  and Clear browsing history. Opening the menu no longer flashes
+  the "Loading browser..." placeholder (only shown when no tabs
+  exist).
+- Focus highlighting unified globally: text fields get a single
+  thin mint border (no outer glow); *:focus-visible narrowed to
+  buttons/links/checkboxes/selects with a 1px subtle outline;
+  Chat composer's 3px focus ring removed. Brass swept to mint
+  across Alerts/Backtester/Benchmark/History/Market/Options/
+  Support/News (incl. btn-brass buttons and arbitrary-value
+  variants).
+- Portfolio reskinned to the Agent Creator language: rounded
+  grouped cards, black/40 inputs with thin mint focus, mint
+  primary buttons, mint-family allocation pie (gold palette
+  retired), table wrapper matched. Logic untouched.
+- Sidebar icons: Agent Creator smart_toy -> auto_awesome was
+  reverted to support_agent (sidebar + mobile nav); Market
+  candlestick_chart -> show_chart.
+- typecheck clean, frontend 7/7.

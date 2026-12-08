@@ -770,7 +770,7 @@ export default function Chat() {
                     </div>
                   )}
                 </div>
-                <div className="rounded-[14px] border border-white/[0.1] bg-[#141415] px-3 pb-2 pt-3 transition-all duration-150 focus-within:border-accent/60 focus-within:ring-[3px] focus-within:ring-accent/25">
+                <div className="rounded-[14px] border border-white/[0.1] bg-[#141415] px-3 pb-2 pt-3 transition-all duration-150 focus-within:border-accent/60">
                   {attachedFileIds.length > 0 && (
                     <div className="mb-2 flex flex-wrap gap-1.5">
                       {attachedFileIds.map((id: string) => {

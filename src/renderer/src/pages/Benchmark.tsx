@@ -309,22 +309,18 @@ export default function Benchmark() {
 
   return (
     <div className="max-w-5xl mx-auto">
-      <div className="flex items-center justify-between mb-6 flex-wrap gap-2">
-        <div className="min-w-0">
-          <h2 className="font-display text-[22px] font-semibold text-ivory tracking-tight">ZenithFinanceBench</h2>
-          <p className="text-[12px] text-ash font-body mt-0.5">Proprietary closed-source finance AI benchmark — {questions.length} questions, {categories.length} categories, 4 difficulty levels (L1 Applied · L2 Expert · L3 Frontier · L4 Open-Book)</p>
-        </div>
+      <div className="flex items-center justify-end mb-5 flex-wrap gap-2">
         <div className="flex items-center gap-2">
-          <span className="material-symbols-outlined text-brass" style={{ fontSize: 20 }}>verified</span>
+          <span className="material-symbols-outlined text-accent" style={{ fontSize: 20 }}>verified</span>
           <span className="text-[11px] text-fog font-body">Questions go only to your selected provider</span>
         </div>
       </div>
 
       {partial && !showResults && !state.running && (
-        <div className="bg-slate border border-brass/40 rounded-lg p-4 mb-6 flex items-center justify-between gap-3 flex-wrap">
+        <div className="bg-slate border border-accent/40 rounded-lg p-4 mb-6 flex items-center justify-between gap-3 flex-wrap">
           <p className="text-[12px] text-fog font-body">Unfinished benchmark run found ({partial.results.length} answered). Resume it with the currently selected provider/model, or discard it.</p>
           <div className="flex gap-2">
-            <button onClick={resumePartial} className="btn-brass px-4 py-2 text-[12px] font-body">Resume run</button>
+            <button onClick={resumePartial} className="rounded-[8px] bg-accent font-semibold text-[#04211E] transition hover:brightness-110 px-4 py-2 text-[12px] font-body">Resume run</button>
             <button onClick={() => { try { localStorage.removeItem('zenith-benchmark-partial') } catch {} setPartial(null) }} className="border border-hairline text-fog font-body text-[12px] rounded-md px-4 py-2 hover:bg-white/[0.04]">Discard</button>
           </div>
         </div>
@@ -342,7 +338,7 @@ export default function Benchmark() {
           <div>
             <label className="text-[12px] text-ash font-body block mb-1">Model</label>
             <div className="relative">
-              <input value={modelQueryText} onChange={(e) => { setModelQueryText(e.target.value); setShowModelList(true) }} onFocus={() => setShowModelList(true)} onBlur={() => setTimeout(() => setShowModelList(false), 150)} disabled={providerModels.length === 0} placeholder={providerModels.length === 0 ? "No models loaded — save this provider's API key in Settings" : 'Search models — try free'} className="w-full bg-ink border border-hairline rounded px-3 py-2 text-[13px] text-ivory font-body disabled:opacity-50 outline-none focus:border-brass/60" />
+              <input value={modelQueryText} onChange={(e) => { setModelQueryText(e.target.value); setShowModelList(true) }} onFocus={() => setShowModelList(true)} onBlur={() => setTimeout(() => setShowModelList(false), 150)} disabled={providerModels.length === 0} placeholder={providerModels.length === 0 ? "No models loaded — save this provider's API key in Settings" : 'Search models — try free'} className="w-full bg-ink border border-hairline rounded px-3 py-2 text-[13px] text-ivory font-body disabled:opacity-50 outline-none focus:border-accent/60/60" />
               {showModelList && providerModels.length > 0 && (
                 <div className="mac-menu-popover absolute left-0 right-0 top-full z-50 mt-1 max-h-56 overflow-y-auto p-1">
                   {modelOptions.filter((o: any) => modelMatches(modelQueryText, o)).map((o: any) => (
@@ -369,7 +365,7 @@ export default function Benchmark() {
             </select>
           </div>
           <div className="flex items-end">
-            <button onClick={runBenchmark} disabled={state.running || !selectedProvider || !effectiveModel} className="resp-run-btn btn-brass px-5 py-2 text-[13px] w-full disabled:opacity-40 disabled:cursor-not-allowed">
+            <button onClick={runBenchmark} disabled={state.running || !selectedProvider || !effectiveModel} className="resp-run-btn rounded-[8px] bg-accent font-semibold text-[#04211E] transition hover:brightness-110 px-5 py-2 text-[13px] w-full disabled:opacity-40 disabled:cursor-not-allowed">
               {state.running ? `Running ${state.currentIndex + 1}/${filteredQuestions.length}...` : `Run Benchmark (${filteredQuestions.length} Q)`}
             </button>
           </div>
@@ -377,11 +373,11 @@ export default function Benchmark() {
 
         {/* Category filters */}
         <div className="flex flex-wrap gap-2 mb-3">
-          <button onClick={() => setSelectedCategories([])} className={`px-3 py-1 rounded-full text-[11px] font-body transition-colors ${selectedCategories.length === 0 ? 'bg-brass/20 text-brass border border-brass/40' : 'bg-ink text-ash border border-hairline hover:border-brass/30'}`}>
+          <button onClick={() => setSelectedCategories([])} className={`px-3 py-1 rounded-full text-[11px] font-body transition-colors ${selectedCategories.length === 0 ? 'bg-accent/15 text-accent border border-accent/40' : 'bg-ink text-ash border border-hairline hover:border-accent/30'}`}>
             All Categories
           </button>
           {categories.map(cat => (
-            <button key={cat} onClick={() => toggleCategory(cat)} className={`px-3 py-1 rounded-full text-[11px] font-body transition-colors ${selectedCategories.includes(cat) ? 'bg-brass/20 text-brass border border-brass/40' : 'bg-ink text-ash border border-hairline hover:border-brass/30'}`}>
+            <button key={cat} onClick={() => toggleCategory(cat)} className={`px-3 py-1 rounded-full text-[11px] font-body transition-colors ${selectedCategories.includes(cat) ? 'bg-accent/15 text-accent border border-accent/40' : 'bg-ink text-ash border border-hairline hover:border-accent/30'}`}>
               {cat}
             </button>
           ))}
@@ -390,9 +386,9 @@ export default function Benchmark() {
         {state.running && (
           <div>
             <div className="w-full h-2 bg-ink rounded-full overflow-hidden mb-2">
-              <div className="h-full bg-brass rounded-full transition-all duration-300" style={{ width: `${state.progress}%` }} />
+              <div className="h-full bg-accent rounded-full transition-all duration-300" style={{ width: `${state.progress}%` }} />
             </div>
-            <p className="text-[12px] text-brass font-body truncate">Querying {effectiveModel || selectedProvider} — Q{state.currentIndex + 1}: {state.currentQuestion}</p>
+            <p className="text-[12px] text-accent font-body truncate">Querying {effectiveModel || selectedProvider} — Q{state.currentIndex + 1}: {state.currentQuestion}</p>
           </div>
         )}
       </div>
@@ -400,7 +396,7 @@ export default function Benchmark() {
       {/* Results */}
       {showResults && lastRunResult && (
         <div className="space-y-6">
-          <button onClick={() => { setShowResults(false); setLastRunResult(null) }} className="flex items-center gap-1.5 text-[12px] text-ash font-body hover:text-brass transition-colors">
+          <button onClick={() => { setShowResults(false); setLastRunResult(null) }} className="flex items-center gap-1.5 text-[12px] text-ash font-body hover:text-accent transition-colors">
             <span className="material-symbols-outlined" style={{ fontSize: 16 }}>arrow_back</span>
             {runs.length > 0 ? 'Back to past runs' : 'Back'}
           </button>
@@ -408,7 +404,7 @@ export default function Benchmark() {
           <div className="resp-stats-4 grid grid-cols-2 md:grid-cols-5 gap-3">
             <div className="bg-slate border border-hairline rounded-lg p-4 text-center">
               <p className="text-[11px] text-ash font-body mb-1">Score</p>
-              <p className="text-[24px] font-mono font-medium text-brass">{earnedPoints}/{totalPoints}</p>
+              <p className="text-[24px] font-mono font-medium text-accent">{earnedPoints}/{totalPoints}</p>
               <p className="text-[11px] text-ash font-body">{totalPoints > 0 ? Math.round((earnedPoints / totalPoints) * 100) : 0}%</p>
             </div>
             <div className="bg-slate border border-hairline rounded-lg p-4 text-center">
@@ -426,7 +422,7 @@ export default function Benchmark() {
             </div>
             <div className="bg-slate border border-hairline rounded-lg p-4 text-center">
               <p className="text-[11px] text-ash font-body mb-1">Zenith Score</p>
-              <p className="text-[24px] font-mono font-medium text-brass">
+              <p className="text-[24px] font-mono font-medium text-accent">
                 {totalPoints > 0 ? Math.round((earnedPoints / totalPoints) * 100) : 0}
               </p>
               <p className="text-[10px] text-ash font-body">/ 100 · {(() => { const p = totalPoints > 0 ? (earnedPoints / totalPoints) * 100 : 0; return p >= 90 ? 'Grade A' : p >= 75 ? 'Grade B' : p >= 60 ? 'Grade C' : p >= 40 ? 'Grade D' : 'Grade F' })()}</p>
@@ -492,7 +488,7 @@ export default function Benchmark() {
           {lastRunResult.results.some((r: RunResult) => !r.answered) && (
             <div className="bg-slate border border-loss/30 rounded-lg p-4 flex items-center justify-between gap-3 flex-wrap">
               <p className="text-[12px] text-fog font-body">{lastRunResult.results.filter((r: RunResult) => !r.answered).length} question(s) got no response from the model. Retrying asks only those again and saves a fresh scored run.</p>
-              <button onClick={retryFailed} disabled={state.running} className="btn-brass px-4 py-2 text-[12px] font-body disabled:opacity-40">{state.running ? 'Retrying…' : 'Retry failed questions'}</button>
+              <button onClick={retryFailed} disabled={state.running} className="rounded-[8px] bg-accent font-semibold text-[#04211E] transition hover:brightness-110 px-4 py-2 text-[12px] font-body disabled:opacity-40">{state.running ? 'Retrying…' : 'Retry failed questions'}</button>
             </div>
           )}
 
@@ -508,10 +504,10 @@ export default function Benchmark() {
                 const answered = r.answered ?? (r.answer ? r.answer.trim().length > 0 && !r.answer.trim().startsWith('[error') : false)
                 const pct = r.maxScore > 0 ? (r.score / r.maxScore) * 100 : 0
                 return (
-                  <div key={i} className={`p-4 rounded-lg border ${pct >= 70 ? 'border-gain/30 bg-gain/[0.03]' : pct >= 40 ? 'border-brass/30 bg-brass/[0.03]' : 'border-loss/30 bg-loss/[0.03]'}`}>
+                  <div key={i} className={`p-4 rounded-lg border ${pct >= 70 ? 'border-gain/30 bg-gain/[0.03]' : pct >= 40 ? 'border-accent/30 bg-accent/[0.03]' : 'border-loss/30 bg-loss/[0.03]'}`}>
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                       <div className="flex items-center gap-2">
-                        <span className={`text-[11px] font-mono font-medium px-2 py-0.5 rounded ${r.difficulty === 'L4' ? 'bg-brass/20 text-brass' : r.difficulty === 'L3' ? 'bg-gain/20 text-gain' : r.difficulty === 'L2' ? 'bg-fog/20 text-fog' : 'bg-ash/20 text-ash'}`}>{r.difficulty}</span>
+                        <span className={`text-[11px] font-mono font-medium px-2 py-0.5 rounded ${r.difficulty === 'L4' ? 'bg-accent/15 text-accent' : r.difficulty === 'L3' ? 'bg-gain/20 text-gain' : r.difficulty === 'L2' ? 'bg-fog/20 text-fog' : 'bg-ash/20 text-ash'}`}>{r.difficulty}</span>
                         <span className="text-[11px] text-ash font-body">{q?.category} → {q?.subcategory}</span>
                       </div>
                       <div className="flex items-center gap-3">
@@ -523,7 +519,7 @@ export default function Benchmark() {
 
                     {q?.context && (
                       <details className="mb-2">
-                        <summary className="text-[11px] text-brass font-body cursor-pointer hover:text-ivory">Source excerpt{q?.source ? ' — ' + q.source : ''}</summary>
+                        <summary className="text-[11px] text-accent font-body cursor-pointer hover:text-ivory">Source excerpt{q?.source ? ' — ' + q.source : ''}</summary>
                         <p className="text-[11px] text-ash font-body mt-1 whitespace-pre-wrap break-words max-h-48 overflow-y-auto pr-2">{q.context}</p>
                       </details>
                     )}
@@ -572,10 +568,10 @@ export default function Benchmark() {
                     <span className="text-[12px] font-mono text-ash w-8">{medal}</span>
                     <span className="text-[13px] text-ivory font-mono font-medium min-w-0 truncate">{run.model_name}</span>
                     <span className="resp-hide-narrow text-[12px] text-ash font-body ml-1">({run.provider})</span>
-                    {topCat && <span className="resp-hide-narrow text-[11px] text-brass font-body ml-2">Best: {topCat[0]} ({Math.round(topCat[1].accuracy * 100)}%)</span>}
+                    {topCat && <span className="resp-hide-narrow text-[11px] text-accent font-body ml-2">Best: {topCat[0]} ({Math.round(topCat[1].accuracy * 100)}%)</span>}
                   </div>
                   <div className="resp-leader-stats flex items-center gap-6 shrink-0">
-                    <span className="text-[14px] font-mono font-medium text-brass tabular-nums min-w-[3rem] text-right">{Math.round(run.accuracy * 100)}%</span>
+                    <span className="text-[14px] font-mono font-medium text-accent tabular-nums min-w-[3rem] text-right">{Math.round(run.accuracy * 100)}%</span>
                     <span className="text-[11px] text-ash font-mono tabular-nums whitespace-nowrap">{run.correct} pts · {run.total_questions} Q</span>
                     <span className="text-[11px] text-ash font-mono tabular-nums whitespace-nowrap">{run.avg_response_time_ms}ms</span>
                     <span className="resp-hide-narrow text-[11px] text-ash font-body">{new Date(run.created_at).toLocaleDateString()}</span>

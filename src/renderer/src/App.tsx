@@ -75,6 +75,9 @@ function App() {
   const panelBodyRef = useRef<HTMLDivElement>(null)
   const [showPanelMenu, setShowPanelMenu] = useState(false)
   const panelMenuRef = useRef<HTMLDivElement>(null)
+  const ZOOM_STEPS = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200]
+  const [zoomIdx, setZoomIdx] = useState(() => { try { const z = parseInt(localStorage.getItem('zenithPanelZoom') || '100'); const i = ZOOM_STEPS.indexOf(z); return i >= 0 ? i : 5 } catch { return 5 } })
+  const [panelAppearance, setPanelAppearance] = useState<'dark' | 'light'>(() => { try { return localStorage.getItem('zenithPanelAppearance') === 'light' ? 'light' : 'dark' } catch { return 'dark' } })
 
   useEffect(() => { panelHistoryRef.current = panelHistory }, [panelHistory])
 
@@ -189,6 +192,29 @@ function App() {
       }))
     })
   }, [])
+  const applyPanelViewPrefs = () => {
+    let zoom = 100
+    let mode = 'dark'
+    try {
+      zoom = parseInt(localStorage.getItem('zenithPanelZoom') || '100') || 100
+      mode = localStorage.getItem('zenithPanelAppearance') === 'light' ? 'light' : 'dark'
+    } catch {}
+    const css = mode === 'dark' ? 'html{color-scheme:dark;background:#000}body{background:#0a0a0c}' : 'html{color-scheme:light;background:#fff}body{background:#fff}'
+    const script = "(function(){try{var s=document.getElementById('zenith-view-style');if(!s){s=document.createElement('style');s.id='zenith-view-style';document.documentElement.appendChild(s);}s.textContent=" + JSON.stringify(css) + ";document.documentElement.style.zoom='" + zoom + "%';}catch(e){}})()"
+    ;(window as any).api?.browserPanelEval?.(script)?.catch?.(() => {})
+  }
+  const setZoomStep = (idx: number) => {
+    const clamped = Math.max(0, Math.min(ZOOM_STEPS.length - 1, idx))
+    setZoomIdx(clamped)
+    try { localStorage.setItem('zenithPanelZoom', String(ZOOM_STEPS[clamped])) } catch {}
+    ;(window as any).api?.browserPanelEval?.("try{document.documentElement.style.zoom='" + ZOOM_STEPS[clamped] + "%'}catch(e){}")?.catch?.(() => {})
+  }
+  const setAppearance = (mode: 'dark' | 'light') => {
+    setPanelAppearance(mode)
+    try { localStorage.setItem('zenithPanelAppearance', mode) } catch {}
+    applyPanelViewPrefs()
+  }
+
   // Keep the address bar showing the panel's real current URL.
   useEffect(() => {
     if (!panelOpen) return
@@ -213,6 +239,7 @@ function App() {
             lastInjectLabelRef.current = st.active || ''
             const script = 'try{window.__zenithSetRecent&&window.__zenithSetRecent(' + key + ')}catch(e){}'
             ;(window as any).api?.browserPanelEval?.(script)?.catch?.(() => {})
+            applyPanelViewPrefs()
           }
           lastPolledUrlRef.current = u
           return
@@ -220,6 +247,7 @@ function App() {
         lastPolledUrlRef.current = u
         if (u.startsWith('http') && u !== lastPanelUrlRef.current) {
           lastPanelUrlRef.current = u
+          applyPanelViewPrefs()
           let domain = u
           try { domain = new URL(u).hostname.replace(/^www\./, '') } catch {}
           setPanelHistory((prev) => {
@@ -523,11 +551,34 @@ function App() {
                   <span className="material-symbols-outlined text-[16px]" aria-hidden="true">more_vert</span>
                 </button>
                 {showPanelMenu && (
-                  <div className="mac-menu-popover absolute right-0 top-full z-50 mt-1.5 w-[216px] p-1" role="menu" aria-label="Browser options">
-                    <button onClick={() => { setPanelMenuOpen(false); newPanelTab() }} className="mac-menu-item" role="menuitem">
-                      <span className="material-symbols-outlined text-[16px] shrink-0" aria-hidden="true">add</span>
-                      <span className="flex-1 text-left">New tab</span>
+                  <div className="mac-menu-popover absolute right-0 top-full z-50 mt-1.5 w-[224px] p-1" role="menu" aria-label="Browser options">
+                    <div className="flex items-center justify-between px-2.5 py-1.5">
+                      <span className="flex items-center gap-2 text-[12px] text-ivory font-body">
+                        <span className="material-symbols-outlined text-[16px] text-fog" aria-hidden="true">zoom_in</span>
+                        Zoom
+                      </span>
+                      <span className="flex items-center gap-1">
+                        <button onClick={() => setZoomStep(zoomIdx - 1)} disabled={zoomIdx <= 0} aria-label="Zoom out" className="flex h-[22px] w-[22px] items-center justify-center rounded-[6px] border border-white/[0.1] text-fog transition-colors hover:bg-white/[0.06] hover:text-ivory disabled:opacity-35">
+                          <span className="material-symbols-outlined text-[14px]" aria-hidden="true">remove</span>
+                        </button>
+                        <span className="w-[42px] text-center font-mono text-[11px] tabular-nums text-fog">{ZOOM_STEPS[zoomIdx]}%</span>
+                        <button onClick={() => setZoomStep(zoomIdx + 1)} disabled={zoomIdx >= ZOOM_STEPS.length - 1} aria-label="Zoom in" className="flex h-[22px] w-[22px] items-center justify-center rounded-[6px] border border-white/[0.1] text-fog transition-colors hover:bg-white/[0.06] hover:text-ivory disabled:opacity-35">
+                          <span className="material-symbols-outlined text-[14px]" aria-hidden="true">add</span>
+                        </button>
+                      </span>
+                    </div>
+                    <div className="mac-menu-separator" role="separator" />
+                    <button onClick={() => setAppearance('dark')} className="mac-menu-item" role="menuitemradio" aria-checked={panelAppearance === 'dark'}>
+                      <span className="material-symbols-outlined text-[16px] shrink-0" aria-hidden="true">dark_mode</span>
+                      <span className="flex-1 text-left">Dark appearance</span>
+                      {panelAppearance === 'dark' && <span className="material-symbols-outlined text-[15px] shrink-0 text-accent" aria-hidden="true">check</span>}
                     </button>
+                    <button onClick={() => setAppearance('light')} className="mac-menu-item" role="menuitemradio" aria-checked={panelAppearance === 'light'}>
+                      <span className="material-symbols-outlined text-[16px] shrink-0" aria-hidden="true">light_mode</span>
+                      <span className="flex-1 text-left">Light appearance</span>
+                      {panelAppearance === 'light' && <span className="material-symbols-outlined text-[15px] shrink-0 text-accent" aria-hidden="true">check</span>}
+                    </button>
+                    <div className="mac-menu-separator" role="separator" />
                     <button onClick={clearPanelHistory} className="mac-menu-item" role="menuitem">
                       <span className="material-symbols-outlined text-[16px] shrink-0 text-loss" aria-hidden="true">delete</span>
                       <span className="flex-1 text-left text-loss">Clear browsing history</span>
@@ -541,7 +592,7 @@ function App() {
             </div>
           </div>
           <div ref={panelBodyRef} className="relative flex-1 min-h-0">
-            <div className="absolute inset-0 flex items-center justify-center text-[12px] text-ash font-body pointer-events-none">Loading browser…</div>
+            {panelTabs.length === 0 && (<div className="absolute inset-0 flex items-center justify-center text-[12px] text-ash font-body pointer-events-none">Loading browser…</div>)}
           </div>
         </div>
       )}

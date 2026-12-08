@@ -318,21 +318,6 @@ export default function AgentCreator() {
 
   return (
     <div className="mx-auto w-full max-w-6xl">
-      <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="font-display text-[26px] leading-tight text-ivory">Agent Creator</h1>
-          <p className="mt-1 max-w-[560px] text-[13px] leading-relaxed text-fog font-body">
-            Agents power Chat and dashboard commands. Each agent has its own instructions and can be limited to specific tools.
-          </p>
-        </div>
-        <button
-          onClick={() => setCurrentPage('market')}
-          className="flex items-center gap-1 rounded-[8px] border border-white/[0.08] bg-white/[0.03] px-3 py-1.5 text-[12px] font-body text-fog transition-colors hover:text-ivory"
-        >
-          <span className="material-symbols-outlined text-[15px]" aria-hidden="true">chevron_left</span>
-          Dashboard
-        </button>
-      </div>
 
       <div className="resp-stack-12 grid grid-cols-1 gap-5 lg:grid-cols-[272px_minmax(0,1fr)]">
         {/* Source list */}

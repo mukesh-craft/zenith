@@ -288,7 +288,7 @@ body {
 
   :where(input[type='text'], input[type='email'], input[type='password'], input[type='number'], input[type='search'], input[type='url'], textarea):focus,
   :where(select):focus {
-    border-color: rgba(60, 209, 198, 0.85);
+    border-color: rgba(60, 209, 198, 0.65);
     box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
     outline: none;
   }
@@ -390,10 +390,15 @@ body {
 }
 
 /* Keyboard focus ring (WCAG 2.4.7) — macOS accent glow */
-*:focus-visible {
-  outline: 2px solid rgba(60, 209, 198, 0.9) !important;
+button:focus-visible,
+a:focus-visible,
+[role='button']:focus-visible,
+input[type='checkbox']:focus-visible,
+input[type='radio']:focus-visible,
+select:focus-visible {
+  outline: 1px solid rgba(60, 209, 198, 0.55) !important;
   outline-offset: 1px;
-  box-shadow: 0 0 0 2px rgba(60, 209, 198, 0.16) !important;
+  box-shadow: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
