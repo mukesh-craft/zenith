@@ -407,6 +407,23 @@ export default function Chat() {
   const modelMenuRef = useRef<HTMLDivElement>(null)
   const providerMenuRef = useRef<HTMLDivElement>(null)
   const scrollRaf = useRef<number | null>(null)
+  const messagesScrollRef = useRef<HTMLDivElement>(null)
+  const stickToBottomRef = useRef(true)
+  const [showJumpDown, setShowJumpDown] = useState(false)
+  const onMessagesScroll = () => {
+    const el = messagesScrollRef.current
+    if (!el) return
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight
+    stickToBottomRef.current = distance < 48
+    const show = distance > 240
+    setShowJumpDown((prev) => (prev === show ? prev : show))
+  }
+  const jumpToBottom = () => {
+    stickToBottomRef.current = true
+    setShowJumpDown(false)
+    const el = messagesScrollRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }
   const currentConvId = currentConversation?.id
   // Parallel chats: streaming state is per conversation; this view shows
   // only the viewed conversation's stream (others keep running).
@@ -420,30 +437,25 @@ export default function Chat() {
   currentConvIdRef.current = currentConvId
 
   useEffect(() => {
+    stickToBottomRef.current = true
+    setShowJumpDown(false)
+  }, [currentConvId])
+
+  useEffect(() => {
+    if (!stickToBottomRef.current) return
     if (scrollRaf.current) return
     scrollRaf.current = requestAnimationFrame(() => {
       scrollRaf.current = null
-      const end = messagesEndRef.current
-      if (!end) return
-      // Only follow the tail when the user is already near the bottom.
-      // Scrolling up to read history must never be yanked back down by
-      // unrelated re-renders (panel polls, browser events, etc.).
-      let node: HTMLElement | null = end.parentElement
-      let container: HTMLElement | null = null
-      while (node) {
-        if (node.scrollHeight > node.clientHeight + 4) { container = node; break }
-        node = node.parentElement
-      }
-      if (container) {
-        const distance = container.scrollHeight - container.scrollTop - container.clientHeight
-        if (distance > 160) return
-      }
-      end.scrollIntoView({ behavior: 'auto' })
+      if (!stickToBottomRef.current) return
+      const el = messagesScrollRef.current
+      if (el) el.scrollTop = el.scrollHeight
     })
-  }, [currentConversation?.messages, streamingContent, streamingReasoning, streamingToolCalls])
+  }, [currentConversation?.messages, streamingContent, streamingReasoning, streamingToolCalls, streamingSegments])
 
   useEffect(() => {
     if (!isStreaming) { setAgentPhase(null); return }
+    stickToBottomRef.current = true
+    setShowJumpDown(false)
     setAgentPhase('thinking')
   }, [isStreaming])
 
@@ -553,6 +565,8 @@ export default function Chat() {
     const userMessage = input.trim()
     setInput('')
     if (textareaRef.current) textareaRef.current.style.height = 'auto'
+    stickToBottomRef.current = true
+    setShowJumpDown(false)
     await sendMessage(userMessage, analysisMode)
   }, [input, isStreaming, sendMessage, analysisMode])
 
@@ -932,11 +946,11 @@ export default function Chat() {
   )
 
   return (
-    <div className="flex h-[calc(100dvh-84px)] min-h-0 bg-black">
+    <div className="flex h-full min-h-0 w-full bg-black">
       <input ref={fileInputRef} type="file" className="hidden" accept=".csv,.json,.txt,.md,.tsv" multiple onChange={handleFileChange} />
 
-      <div className="flex min-w-0 flex-1">
-        <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1">
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           {(hasMessages || isStreaming) && (
           <div className="flex h-[44px] shrink-0 items-center gap-2 border-b border-white/[0.08] px-3">
             <h1 className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ivory">{currentConversation?.title || 'New Session'}</h1>
@@ -950,7 +964,7 @@ export default function Chat() {
           )}
 
           {!hasMessages && !isStreaming ? (
-            <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-8">
+            <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-8">
               <div className="mb-10 select-none pointer-events-none font-display font-black leading-none tracking-[0.06em] text-[clamp(64px,11vw,124px)] text-white/[0.07]" aria-hidden="true">
                 zenith
               </div>
@@ -967,7 +981,7 @@ export default function Chat() {
             </div>
           ) : (
             
-<div className="flex-1 overflow-y-auto px-4 py-5">
+<div ref={messagesScrollRef} onScroll={onMessagesScroll} className="min-h-0 flex-1 overflow-y-auto px-4 py-5">
               <div className="mx-auto w-full max-w-[760px]">
                 {messages.map((msg: any, idx: number) => (
                   <MessageItem key={msg.id} msg={msg} isLastAssistant={idx === messages.length - 1} onRegenerate={regenerateLast} />
@@ -990,6 +1004,12 @@ export default function Chat() {
                 <div ref={messagesEndRef} />
               </div>
             </div>
+          )}
+
+          {(hasMessages || isStreaming) && showJumpDown && (
+            <button onClick={jumpToBottom} aria-label="Scroll to latest" className="absolute bottom-[118px] right-4 z-20 flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-[#141416] text-fog shadow-lg transition-colors hover:text-ivory">
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_downward</span>
+            </button>
           )}
 
           {(hasMessages || isStreaming) && (

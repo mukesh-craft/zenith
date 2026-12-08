@@ -73,6 +73,13 @@ def _parse_tool(args, kw):
     extra = kw.get("arguments") or kw.get("args") or kw.get("result") or kw.get("output") or kw.get("preview") or (args[2] if len(args) > 2 else "")
     return str(call_id), str(name), extra
 
+def _parse_done(args, kw):
+    call_id = kw.get("call_id") or kw.get("id") or (args[0] if args else "tool")
+    name = kw.get("name") or kw.get("tool") or kw.get("tool_name") or (args[1] if len(args) > 1 else "tool")
+    result = kw.get("result") or kw.get("output") or kw.get("preview") or (args[3] if len(args) > 3 else (args[2] if len(args) > 2 else ""))
+    if isinstance(result, (dict, list)): result = json.dumps(result)
+    return str(call_id), str(name), result
+
 agents = {}
 agents_lock = threading.Lock()
 
@@ -85,7 +92,7 @@ def get_agent(conv, cfg):
     def on_tool_start(*a, **kw):
         cid, n, x = _parse_tool(a, kw); emit({"type":"tool_start","conv":conv,"id":cid,"name":n,"args":x})
     def on_tool_done(*a, **kw):
-        cid, n, x = _parse_tool(a, kw); emit({"type":"tool_done","conv":conv,"id":cid,"name":n,"result":str(x)[:4000]})
+        cid, n, x = _parse_done(a, kw); emit({"type":"tool_done","conv":conv,"id":cid,"name":n,"result":str(x)[:4000]})
     agent = AIAgent(
         base_url=cfg.get("base_url"), api_key=cfg.get("api_key"), provider=cfg.get("provider"),
         model=cfg.get("model",""),
@@ -1798,6 +1805,12 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn host_py_done_uses_result_positional_arg() {
+        assert!(HOST_PY.contains("def _parse_done"));
+        assert!(HOST_PY.contains("args[3] if len(args) > 3"));
+    }
+
     fn segments_interleave_reasoning_and_tools() {
         let sink = SessionSink::new(None);
         sink_reasoning(&sink, "first thought ");

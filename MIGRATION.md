@@ -1336,3 +1336,31 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   legacy messages without segments keep the previous rendering.
 - Tool outputs in the host script raised 500 -> 4000 chars so
   previews carry real output, not just prefixes.
+
+
+## Composer gap, scroll hijack, browser_read output + fallback fixes (2026-12-08)
+
+- Chat is now full-bleed: App renders the chat page without the padded
+  scrolling wrapper (other pages unchanged) and Chat root is h-full
+  instead of calc(100dvh-84px), so the composer sits flush at the
+  bottom of the window - no black gap under it.
+- Auto-scroll is latched, not proximity-guessed: scrolling up at any
+  point during streaming disengages stick-to-bottom (token growth can
+  no longer yank the view down); scrolling back near the bottom,
+  sending, regenerating, or switching conversation re-engages it, and
+  a jump-to-latest button appears while disengaged. Scrolling now
+  targets the messages container directly instead of scrollIntoView.
+- HOST_PY tool_done preview used callback arg[2] (the arguments dict -
+  {} for browser_read) instead of arg[3] (the result), so several
+  tools showed empty/wrong Output blocks. _parse_done now prefers the
+  result positional/kwarg; web_search only looked right by accident.
+- browser_read auto-opens the panel when closed; little-text/read
+  errors now carry a hint and the system prompt + tool descriptions
+  require a fallback (browser_navigate/fetch_page the exact source
+  URL from search results, second source before concluding) instead
+  of treating one empty read as no data.
+- fetch_page/browser_navigate dedup is now per exact URL (was per
+  host, blocking different articles on the same host and sharing a
+  namespace between the two tools). UrlArgs accepts url, urls
+  (string or array) and link/href shapes.
+- cargo 63/63, renderer typecheck clean, frontend 7/7.

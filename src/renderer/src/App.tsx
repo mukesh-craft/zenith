@@ -399,12 +399,12 @@ function App() {
       <div className="zenith-page flex min-w-0 flex-1 flex-col">
         <TopBar />
         <main className="relative flex-1 overflow-y-auto overflow-x-hidden" aria-label="Content">
-          <div className="zenith-page min-w-0 px-4 pb-24 pt-4 md:px-6 md:pb-8 md:pt-5">
+          <div className={activePage === 'chat' ? 'zenith-page flex h-full min-h-0 min-w-0 flex-col' : 'zenith-page min-w-0 px-4 pb-24 pt-4 md:px-6 md:pb-8 md:pt-5'}>
             <Suspense fallback={<LoadingSpinner />}>
               {Object.entries(pageElements)
                 .filter(([id]) => visitedPages.has(id))
                 .map(([id, el]) => (
-                  <div key={id} className={id === activePage ? undefined : 'hidden'}>
+                  <div key={id} className={id === activePage ? (id === 'chat' ? 'flex h-full min-h-0 min-w-0 flex-col' : undefined) : 'hidden'}>
                     {el}
                   </div>
                 ))}

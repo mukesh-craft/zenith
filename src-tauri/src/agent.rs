@@ -994,14 +994,14 @@ fn window_around_query(text: &str, query: Option<&str>) -> String {
 async fn browser_dom_extract<R: tauri::Runtime>(wv: &tauri::Webview<R>, sources: &Sources, query: Option<&str>) -> Value {
     let cur = panel_url_string(wv);
     let Some(v) = eval_json(wv, BROWSER_EXTRACT_JS.to_string()).await else {
-        return json!({"error": "could not read the page from the Zenith Browser panel (it may still be loading); try browser_read again", "url": cur});
+        return json!({"error": "could not read the page from the Zenith Browser panel (it may still be loading); try browser_read again", "url": cur, "hint": "This page gave little or no readable text - that is NOT evidence the underlying topic has no data. Next: call browser_navigate with the exact article URL copied from the web_search/get_news results, then browser_read; or fetch_page that exact URL. If this host still fails, open a different source URL before answering."});
     };
     let url = v.get("url").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string()).unwrap_or(cur);
     let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("").to_string();
     let text = v.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string();
     let links = v.get("links").cloned().unwrap_or_else(|| json!([]));
     if text.chars().count() < 200 {
-        return json!({"error": "page in Zenith Browser returned little readable text (may still be loading or is JS-rendered); wait, scroll, or try browser_read again", "url": url, "title": title, "content": text});
+        return json!({"error": "page in Zenith Browser returned little readable text (may still be loading or is JS-rendered); wait, scroll, or try browser_read again", "url": url, "title": title, "content": text, "hint": "This page gave little or no readable text - that is NOT evidence the underlying topic has no data. Next: call browser_navigate with the exact article URL copied from the web_search/get_news results, then browser_read; or fetch_page that exact URL. If this host still fails, open a different source URL before answering."});
     }
     let content_out = window_around_query(&text, query);
     push_source(sources, &url, &title, &content_out.chars().take(300).collect::<String>());
@@ -1055,7 +1055,10 @@ async fn tool_browser_navigate<R: tauri::Runtime>(app: &AppHandle<R>, url: &str,
 async fn tool_browser_read<R: tauri::Runtime>(app: &AppHandle<R>, sources: &Sources) -> Value {
     let wv = match panel_existing(app).await {
         Ok(w) => w,
-        Err(e) => return json!({"error": e}),
+        Err(_) => match crate::ensure_agent_panel(app, None).await {
+            Ok(w) => w,
+            Err(e) => return json!({"error": e, "hint": "call browser_navigate with the exact article URL, then browser_read again"}),
+        },
     };
     let page = browser_dom_extract(&wv, sources, None).await;
     json!({"action": "read", "url": panel_url_string(&wv), "page": page})
@@ -1064,7 +1067,7 @@ async fn tool_browser_read<R: tauri::Runtime>(app: &AppHandle<R>, sources: &Sour
 async fn tool_browser_snapshot<R: tauri::Runtime>(app: &AppHandle<R>) -> Value {
     let wv = match panel_existing(app).await {
         Ok(w) => w,
-        Err(e) => return json!({"error": e}),
+        Err(e) => return json!({"error": e, "hint": "open the page first with browser_navigate using the exact URL, then retry"}),
     };
     let Some(v) = eval_json(&wv, BROWSER_SNAPSHOT_JS.to_string()).await else {
         return json!({"error": "could not snapshot the panel page (it may still be loading); try browser_read again", "url": panel_url_string(&wv)});
@@ -1086,7 +1089,7 @@ async fn tool_browser_click<R: tauri::Runtime>(app: &AppHandle<R>, text: Option<
     if text.unwrap_or("").is_empty() && selector.unwrap_or("").is_empty() && ref_id.unwrap_or("").is_empty() {
         return json!({"error": "provide ref (from browser_snapshot), text (visible label), or selector (CSS) to click"});
     }
-    let wv = match panel_existing(app).await { Ok(w) => w, Err(e) => return json!({"error": e}) };
+    let wv = match panel_existing(app).await { Ok(w) => w, Err(e) => return json!({"error": e, "hint": "open the page first with browser_navigate using the exact URL, then retry"}) };
     let (cx, cy, desc) = match browser_aim(&wv, text, selector, parse_ref_idx(ref_id)).await { Ok(v) => v, Err(e) => return e };
     crate::emit_browser_agent(app, "browser-agent-action", &panel_url_string(&wv), &format!("Clicking {}", desc));
     let cid = new_cursor_id();
@@ -1111,7 +1114,7 @@ async fn tool_browser_click<R: tauri::Runtime>(app: &AppHandle<R>, text: Option<
 }
 
 async fn tool_browser_type<R: tauri::Runtime>(app: &AppHandle<R>, text: &str, label: Option<&str>, selector: Option<&str>, ref_id: Option<&str>, submit: bool, sources: &Sources) -> Value {
-    let wv = match panel_existing(app).await { Ok(w) => w, Err(e) => return json!({"error": e}) };
+    let wv = match panel_existing(app).await { Ok(w) => w, Err(e) => return json!({"error": e, "hint": "open the page first with browser_navigate using the exact URL, then retry"}) };
     let (cx, cy, desc) = match browser_aim(&wv, label, selector, parse_ref_idx(ref_id)).await { Ok(v) => v, Err(e) => return e };
     crate::emit_browser_agent(app, "browser-agent-action", &panel_url_string(&wv), &format!("Typing into {}", desc));
     let cid = new_cursor_id();
@@ -1144,7 +1147,7 @@ async fn tool_browser_type<R: tauri::Runtime>(app: &AppHandle<R>, text: &str, la
 }
 
 async fn tool_browser_scroll<R: tauri::Runtime>(app: &AppHandle<R>, direction: &str, amount: f64) -> Value {
-    let wv = match panel_existing(app).await { Ok(w) => w, Err(e) => return json!({"error": e}) };
+    let wv = match panel_existing(app).await { Ok(w) => w, Err(e) => return json!({"error": e, "hint": "open the page first with browser_navigate using the exact URL, then retry"}) };
     let down = !direction.eq_ignore_ascii_case("up");
     let dy = if down { amount } else { -amount };
     let cid = new_cursor_id();
@@ -1321,8 +1324,33 @@ pub(crate) struct SymbolActionArgs { symbol: String, action: Option<String>, nam
 pub(crate) struct ChartArgs { symbol: String, range: Option<String> }
 #[derive(Deserialize)]
 pub(crate) struct QueryArgs { query: String }
-#[derive(Deserialize)]
 pub(crate) struct UrlArgs { url: String, query: Option<String> }
+
+impl<'de> Deserialize<'de> for UrlArgs {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct Raw {
+            url: Option<String>,
+            urls: Option<serde_json::Value>,
+            link: Option<String>,
+            href: Option<String>,
+            query: Option<String>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        let from_urls = match &raw.urls {
+            Some(serde_json::Value::String(s)) => Some(s.clone()),
+            Some(serde_json::Value::Array(items)) => items.iter().filter_map(|v| v.as_str()).next().map(|s| s.to_string()),
+            _ => None,
+        };
+        let url = raw.url.or(from_urls).or(raw.link).or(raw.href)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| <D::Error as serde::de::Error>::custom("url is required: pass the exact URL string as url"))?;
+        Ok(UrlArgs { url, query: raw.query })
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct MarketQuoteTool { pub(crate) sources: Sources }
@@ -1447,17 +1475,16 @@ impl ZenithTool for FetchPageTool {
     type Args = UrlArgs;
     type Output = String;
     fn description(&self) -> String {
-        "Fetch a URL in the background and extract its readable text. Never opens a window; to browse visibly in the Zenith Browser panel use browser_navigate/browser_read instead.".to_string()
+        "Fetch one exact URL (pass it as the url string, copied exactly from web_search/get_news results) in the background and extract its readable text. Never opens a window; to browse visibly in the Zenith Browser panel use browser_navigate/browser_read instead. If this fetch fails or reads empty, that is not evidence there is no data - open a different source URL with browser_navigate instead.".to_string()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {"url": {"type": "string"}, "query": {"type": "string", "description": "Optional keywords to locate in the page; returns the window around the first match"}}, "required": ["url"]})
     }
     async fn call(&self, _context: &mut ZenithToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
-        let host = host_of(&args.url);
-        if already_attempted(&self.attempts, &format!("fetch:{}", host)) {
+        if already_attempted(&self.attempts, &format!("fetch:{}", args.url)) {
             return Ok(wrap_untrusted(
                 "web_page",
-                json!({"error": format!("already fetched {} this run; move on with what you have instead of retrying it", host)}).to_string(),
+                json!({"error": format!("already fetched this exact URL this run ({}); fetch a different source URL instead of retrying it", args.url)}).to_string(),
             ));
         }
         let result = wrap_untrusted("web_page", tool_fetch_page(&args.url, args.query.as_deref(), &self.sources).await.to_string());
@@ -1499,7 +1526,7 @@ impl<R: tauri::Runtime> ZenithTool for BrowserNavigateTool<R> {
     type Args = UrlArgs;
     type Output = String;
     fn description(&self) -> String {
-        "Open a URL in the right-side Zenith Browser panel (the user watches there) and return the page text read from that live page. This is the only browser surface - never a separate window. Then use browser_snapshot/browser_click/browser_type/browser_read to work on the page.".into()
+        "Open a URL in the right-side Zenith Browser panel (the user watches there) and return the page text read from that live page. This is the only browser surface - never a separate window. Then use browser_snapshot/browser_click/browser_type/browser_read to work on the page. Copy the URL exactly as returned by web_search/get_news sources - never invent, shorten or guess links. If the opened page reads empty, switch to a different source URL instead of concluding there is no data.".into()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {"url": {"type": "string", "description": "URL to open in the Zenith Browser panel"}}, "required": ["url"]})
@@ -1507,11 +1534,10 @@ impl<R: tauri::Runtime> ZenithTool for BrowserNavigateTool<R> {
     async fn call(&self, _context: &mut ZenithToolContext, args: Self::Args) -> Result<Self::Output, Self::Error> {
         match &self.app {
             Some(app) => {
-                let host = host_of(&args.url);
-                if already_attempted(&self.attempts, &format!("fetch:{}", host)) {
+                if already_attempted(&self.attempts, &format!("nav:{}", args.url)) {
                     return Ok(wrap_untrusted(
                         "web_page",
-                        json!({"error": format!("already opened {} this run; move on with what you have", host)}).to_string(),
+                        json!({"error": format!("already opened this exact URL this run ({}); open a different source URL instead", args.url)}).to_string(),
                     ));
                 }
                 Ok(wrap_untrusted("web_page", tool_browser_navigate(app, &args.url, &self.sources).await.to_string()))
@@ -1532,7 +1558,7 @@ impl<R: tauri::Runtime> ZenithTool for BrowserReadTool<R> {
     type Args = extra_tools::EmptyArgs;
     type Output = String;
     fn description(&self) -> String {
-        "Read the current page in the right-side Zenith Browser panel as readable text, extracted from the live page the user sees. Use after browser_navigate/browser_click/browser_type, or to read a page the user already opened.".into()
+        "Read the current page in the right-side Zenith Browser panel as readable text, extracted from the live page the user sees. Use after browser_navigate/browser_click/browser_type, or to read a page the user already opened. If it errors or returns little content, do NOT conclude there is no data: browser_navigate to the exact article URL from the search results and read again, or fetch_page that URL; try a second source before giving up.".into()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {}})
@@ -1732,6 +1758,19 @@ mod tests_search_gate {
 #[cfg(test)]
 mod tests_browser_panel {
     use super::*;
+
+    #[test]
+    #[test]
+    fn url_args_accept_url_urls_and_link_shapes() {
+        let a: UrlArgs = serde_json::from_value(json!({"url": "https://x.example/a"})).unwrap();
+        assert_eq!(a.url, "https://x.example/a");
+        let b: UrlArgs = serde_json::from_value(json!({"urls": ["https://x.example/b"]})).unwrap();
+        assert_eq!(b.url, "https://x.example/b");
+        let c: UrlArgs = serde_json::from_value(json!({"urls": "https://x.example/c", "query": "q"})).unwrap();
+        assert_eq!(c.url, "https://x.example/c");
+        assert_eq!(c.query.as_deref(), Some("q"));
+        assert!(serde_json::from_value::<UrlArgs>(json!({"linkz": "nope"})).is_err());
+    }
 
     #[test]
     fn eval_payload_decodes_both_wire_shapes() {
