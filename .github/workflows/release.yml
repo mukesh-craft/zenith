@@ -95,7 +95,8 @@ jobs:
           bash -x scripts/stage_hermes.sh > stage.log 2>&1; ec=$?
           if [ $ec -ne 0 ]; then
             echo "::error::stage failed (exit $ec)"
-            tail -n 25 stage.log | while IFS= read -r line; do echo "::error::stage: $line"; done
+            echo "::error::stage-lines: $(wc -l < stage.log)";
+            tail -n 40 stage.log | while IFS= read -r line; do echo "::error::stage: $line"; done
             df -h | head -n 4 | while IFS= read -r line; do echo "::error::df: $line"; done
           fi
           exit $ec
@@ -111,10 +112,7 @@ jobs:
             tail -n 18 stage.log | while IFS= read -r line; do echo "::error::stage: $line"; done
           fi
           df -h | head -n 4 | while IFS= read -r line; do echo "::error::df: $line"; done || true
-          for f in "$HOME"/.npm/_logs/*; do
-            [ -f "$f" ] || continue
-            echo "::error::npm-log-tail: $(tail -n 6 "$f" | tr '\n' ' ')"
-          done
+
 
       - uses: tauri-apps/tauri-action@v0
         env:

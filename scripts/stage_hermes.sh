@@ -34,9 +34,9 @@ def ignore(dirpath, names):
         elif rel == "." and n in TOP_SKIP:
             out.append(n)
     return out
-shutil.copytree(src, dest, ignore=ignore, symlinks=True, dirs_exist_ok=True)
-shutil.copytree(os.path.join(src, ".venv"), os.path.join(dest, ".venv"), symlinks=True, dirs_exist_ok=True)
-shutil.copytree(pydir, os.path.join(dest, "python"), symlinks=True, dirs_exist_ok=True)
+shutil.copytree(src, dest, ignore=ignore, symlinks=True, dirs_exist_ok=True, ignore_dangling_symlinks=True)
+shutil.copytree(os.path.join(src, ".venv"), os.path.join(dest, ".venv"), symlinks=True, dirs_exist_ok=True, ignore_dangling_symlinks=True)
+shutil.copytree(pydir, os.path.join(dest, "python"), symlinks=True, dirs_exist_ok=True, ignore_dangling_symlinks=True)
 PYEOF
 rsync -a "$SRC/.venv/" "$DEST/.venv/"
 find "$DEST/.venv/lib" -name '__editable__*hermes*' -delete 2>/dev/null || true
