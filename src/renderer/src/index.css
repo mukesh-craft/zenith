@@ -44,7 +44,7 @@ body {
 /* --- Materials (chrome only) --- */
 
 .mac-sidebar {
-  background: rgba(22, 22, 24, 0.72);
+  background: #000;
   backdrop-filter: saturate(180%) blur(24px);
   -webkit-backdrop-filter: saturate(180%) blur(24px);
   border-right: 1px solid var(--mac-hairline);

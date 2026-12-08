@@ -13,7 +13,6 @@ export default function Settings() {
     saveApiKeyAction,
     validateApiKeyAction,
     loadModelsAction,
-    setCurrentPage,
     currentUser,
     changePasswordAction,
     updateDisplayNameAction,
@@ -154,11 +153,6 @@ export default function Settings() {
   const [memBusy, setMemBusy] = useState(false)
   const [memMsg, setMemMsg] = useState('')
   const [memBackupId, setMemBackupId] = useState<number | null>(null)
-  const [activeSection, setActiveSection] = useState('settings-provider')
-  const gotoSection = (id: string) => {
-    setActiveSection(id)
-    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  }
   const consolidateMemory = async () => {
     setMemBusy(true); setMemMsg('')
     try {
@@ -206,43 +200,9 @@ export default function Settings() {
     }
   }
 
-  const SETTINGS_NAV = [
-    { id: 'settings-provider', label: 'AI Provider', icon: 'smart_toy' },
-    { id: 'settings-scheduled', label: 'Scheduled Jobs', icon: 'schedule' },
-    { id: 'settings-broker', label: 'Broker', icon: 'account_balance' },
-    { id: 'settings-memory', label: 'Agent Memory', icon: 'psychology' },
-    { id: 'settings-account', label: 'Account', icon: 'person' },
-    { id: 'settings-data', label: 'Data', icon: 'database' },
-  ]
-
   return (
-    <div className="mx-auto w-full max-w-6xl pb-20 md:pb-0">
-      <h2 className="font-display text-[22px] font-semibold text-ivory tracking-tight mb-5">Settings</h2>
-      <div className="resp-stack-12 grid grid-cols-1 gap-5 lg:grid-cols-[208px_minmax(0,1fr)]">
-        <nav className="self-start lg:sticky lg:top-0" aria-label="Settings sections">
-          <div className="mb-3 hidden items-center gap-2 px-2 lg:flex">
-            <img src="/logo.png" alt="" className="h-[22px] w-[22px] shrink-0" />
-            <span className="truncate text-[14px] font-semibold text-ivory font-body">Zenith Finance</span>
-          </div>
-          <div className="flex gap-1 overflow-x-auto pb-1 lg:flex-col lg:overflow-visible lg:pb-0">
-            {SETTINGS_NAV.map((item) => (
-              <button
-                key={item.id}
-                onClick={() => gotoSection(item.id)}
-                aria-current={activeSection === item.id ? 'true' : undefined}
-                className={'flex shrink-0 items-center gap-2 rounded-[8px] px-3 py-2 text-left text-[13px] font-body transition-colors ' + (activeSection === item.id ? 'bg-white/[0.07] font-medium text-ivory' : 'text-fog hover:bg-white/[0.04] hover:text-ivory')}
-              >
-                <span className="material-symbols-outlined text-[16px]" aria-hidden="true">{item.icon}</span>
-                {item.label}
-              </button>
-            ))}
-          </div>
-          <button onClick={() => setCurrentPage('chat')} className="mt-3 hidden w-full items-center gap-2 rounded-[8px] px-3 py-2 text-left text-[13px] font-body text-fog transition-colors hover:bg-white/[0.04] hover:text-ivory lg:flex">
-            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">arrow_back</span>
-            Back to app
-          </button>
-        </nav>
-        <div className="min-w-0">
+    <div className="mx-auto w-full max-w-4xl pb-20 md:pb-0">
+
 
       {/* Provider Selection */}
       <div id="settings-provider" className="scroll-mt-4 rounded-[12px] border border-white/[0.08] bg-white/[0.02] p-5 mb-5">
@@ -620,8 +580,6 @@ export default function Settings() {
         <p className="text-[11px] text-ash font-body leading-relaxed">
           <strong className="text-fog">Disclaimer:</strong> This application provides informational content only and should not be considered licensed financial advice. Always consult with a qualified financial advisor before making investment decisions.
         </p>
-      </div>
-        </div>
       </div>
     </div>
   )

@@ -30,7 +30,7 @@ export default function Sidebar() {
 
   const rowClass = (active: boolean) =>
     'flex h-[32px] w-full items-center gap-2.5 rounded-lg px-2 text-left text-[14px] leading-snug transition-colors ' +
-    (active ? 'bg-white/[0.09] text-ivory font-medium' : 'text-ivory/75 hover:bg-white/[0.05] hover:text-ivory')
+    (active ? 'bg-white/[0.07] text-ivory font-medium' : 'text-ivory/75 hover:bg-white/[0.04] hover:text-ivory')
 
   const iconClass = (active: boolean) =>
     'material-symbols-outlined text-[18px] leading-none shrink-0 ' + (active ? 'text-ivory' : 'text-fog')
@@ -90,7 +90,7 @@ export default function Sidebar() {
                   key={conv.id}
                   onClick={() => { loadConversation(conv.id); setCurrentPage('chat') }}
                   aria-current={active ? 'page' : undefined}
-                  className={'group flex h-[32px] w-full items-center gap-2.5 rounded-lg px-2 text-left text-[14px] leading-snug transition-colors ' + (active ? 'bg-white/[0.09] text-ivory font-medium' : 'text-ivory/75 hover:bg-white/[0.05] hover:text-ivory')}
+                  className={'group flex h-[32px] w-full items-center gap-2.5 rounded-lg px-2 text-left text-[14px] leading-snug transition-colors ' + (active ? 'bg-white/[0.07] text-ivory font-medium' : 'text-ivory/75 hover:bg-white/[0.04] hover:text-ivory')}
                 >
                   {(streamingByConv as any)?.[conv.id] && (
                     <span className="relative flex h-2 w-2 shrink-0" role="img" aria-label="Running" title="Running">

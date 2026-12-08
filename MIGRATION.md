@@ -1564,3 +1564,21 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   Settings page is active; its section rail (now with Zenith
   branding and a Back to app button) is the only sidebar.
 - typecheck clean, frontend 7/7.
+
+
+## Single sidebar + sidebar tone + browser history menu (2026-12-08)
+
+- Settings section rail removed entirely: Settings is a single
+  column again under the one app sidebar (the hide-sidebar-on-
+  settings experiment is reverted). All other Settings redesign
+  work (grouped cards, mint accents, memory button) retained.
+- App sidebar adopts the settings-rail tone: .mac-sidebar is now
+  pure black (#000 over the black shell, hairline retained) and
+  nav/conversation row highlights match the rail (active
+  white/7%, hover white/4%).
+- Browser three-dot menu (top-right of the panel header, left of
+  Close): New tab + Clear browsing history. Clearing wipes the
+  in-memory + localStorage history and re-renders the start page
+  empty state ("No recent pages..."); the start page setter now
+  handles an empty list instead of keeping stale rows.
+- typecheck clean, frontend 7/7.

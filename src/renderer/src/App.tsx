@@ -73,8 +73,19 @@ function App() {
   const [activePanelTab, setActivePanelTab] = useState('')
   const prevPanelOpenRef = useRef(false)
   const panelBodyRef = useRef<HTMLDivElement>(null)
+  const [showPanelMenu, setShowPanelMenu] = useState(false)
+  const panelMenuRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => { panelHistoryRef.current = panelHistory }, [panelHistory])
+
+  useEffect(() => {
+    if (!showPanelMenu) return
+    const onDown = (e: PointerEvent) => {
+      if (panelMenuRef.current && !panelMenuRef.current.contains(e.target as Node)) setShowPanelMenu(false)
+    }
+    document.addEventListener('pointerdown', onDown)
+    return () => document.removeEventListener('pointerdown', onDown)
+  }, [showPanelMenu])
   const [agentAction, setAgentAction] = useState('')
   const agentTimerRef = useRef<number | undefined>(undefined)
   const addressFocusedRef = useRef(false)
@@ -302,6 +313,16 @@ function App() {
     window.setTimeout(() => { (window as any).api?.browserPanelEval?.(script)?.catch?.(() => {}) }, 350)
     window.setTimeout(() => { (window as any).api?.browserPanelEval?.(script)?.catch?.(() => {}) }, 1100)
   }
+  const clearPanelHistory = () => {
+    panelHistoryRef.current = []
+    setPanelHistory([])
+    lastInjectRef.current = '__cleared__'
+    try { localStorage.removeItem('zenithPanelHistory') } catch {}
+    const script = 'try{window.__zenithSetRecent&&window.__zenithSetRecent([])}catch(e){}'
+    ;(window as any).api?.browserPanelEval?.(script)?.catch?.(() => {})
+    window.setTimeout(() => { (window as any).api?.browserPanelEval?.(script)?.catch?.(() => {}) }, 500)
+    setShowPanelMenu(false)
+  }
   const tabTitle = (url: string) => {
     if (!url || url.includes('browser-start.html')) return 'New tab'
     try { return new URL(url).hostname.replace(/^www\./, '') } catch { return 'New tab' }
@@ -423,7 +444,7 @@ function App() {
 
   return (
     <div className="flex h-screen overflow-hidden bg-black text-ivory">
-      {currentPage !== 'settings' && <Sidebar />}
+      <Sidebar />
       <div className="zenith-page flex min-w-0 flex-1 flex-col">
         <TopBar />
         <main className="relative flex-1 overflow-y-auto overflow-x-hidden" aria-label="Content">
@@ -485,6 +506,23 @@ function App() {
               <div className="relative flex flex-1 min-w-0 items-center h-[34px] rounded-[10px] border border-white/[0.12] bg-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] focus-within:border-[#3CD1C6]/70 focus-within:shadow-[0_0_0_3px_rgba(60,209,198,0.14)] transition-[border-color,box-shadow] duration-150 px-3 gap-2 ml-1">
                 <span className="material-symbols-outlined text-[15px] text-ash shrink-0" aria-hidden="true">language</span>
                 <input value={panelUrl} onChange={(e) => setPanelUrl(e.target.value)} onFocus={() => { addressFocusedRef.current = true }} onBlur={() => { addressFocusedRef.current = false }} onKeyDown={(e) => { if (e.key === 'Enter') navigatePanel() }} placeholder="Search or enter address" className="naked-input flex-1 min-w-0 bg-transparent text-[13px] text-ivory font-body" />
+              </div>
+              <div className="relative shrink-0" ref={panelMenuRef}>
+                <button onClick={() => setShowPanelMenu((v) => !v)} aria-label="Browser options" title="Browser options" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-ash hover:bg-white/[0.08] hover:text-ivory shrink-0">
+                  <span className="material-symbols-outlined text-[16px]" aria-hidden="true">more_vert</span>
+                </button>
+                {showPanelMenu && (
+                  <div className="mac-menu-popover absolute right-0 top-full z-50 mt-1.5 w-[216px] p-1" role="menu" aria-label="Browser options">
+                    <button onClick={() => { setShowPanelMenu(false); newPanelTab() }} className="mac-menu-item" role="menuitem">
+                      <span className="material-symbols-outlined text-[16px] shrink-0" aria-hidden="true">add</span>
+                      <span className="flex-1 text-left">New tab</span>
+                    </button>
+                    <button onClick={clearPanelHistory} className="mac-menu-item" role="menuitem">
+                      <span className="material-symbols-outlined text-[16px] shrink-0 text-loss" aria-hidden="true">delete</span>
+                      <span className="flex-1 text-left text-loss">Clear browsing history</span>
+                    </button>
+                  </div>
+                )}
               </div>
               <button onClick={() => setPanelOpen(false)} aria-label="Close browser panel" title="Close panel" className="flex h-[28px] w-[28px] items-center justify-center rounded-md text-ash hover:bg-white/[0.08] hover:text-ivory shrink-0">
                 <span className="material-symbols-outlined text-[16px]" aria-hidden="true">close</span>
