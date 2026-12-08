@@ -38,7 +38,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$HOME/.hermes"
-          git clone --depth 1 https://github.com/NousResearch/hermes-agent "$HOME/.hermes/hermes-agent"
+          git clone https://github.com/NousResearch/hermes-agent "$HOME/.hermes/hermes-agent"
+          git -C "$HOME/.hermes/hermes-agent" checkout a6d60eda2aa6d0bf59189a79647ca8e35600a141
 
       - uses: actions/setup-node@v4
         with:
@@ -61,10 +62,8 @@ jobs:
           PYBIN=$(uv python find 3.14)
           case "$PYBIN" in */bin/*) PYDIR=$(dirname $(dirname "$PYBIN"));; *) PYDIR=$(dirname "$PYBIN");; esac
           echo "HERMES_PYTHON_DIR=$PYDIR" >> "$GITHUB_ENV"
-          uv venv "$HOME/.hermes/hermes-agent/.venv" --python 3.14
-          VPY="$HOME/.hermes/hermes-agent/.venv/bin/python3.14"
-          [ -f "$HOME/.hermes/hermes-agent/.venv/Scripts/python.exe" ] && VPY="$HOME/.hermes/hermes-agent/.venv/Scripts/python.exe"
-          uv pip install --python "$VPY" -e "$HOME/.hermes/hermes-agent"
+          cd "$HOME/.hermes/hermes-agent"
+          uv sync --python 3.14
 
       - name: Install Linux build dependencies
         if: matrix.platform == 'ubuntu-22.04'

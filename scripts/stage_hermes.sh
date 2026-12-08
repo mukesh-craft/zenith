@@ -34,6 +34,7 @@ find "$DEST/.venv/lib" -name '*.pth' -path '*site-packages*' -exec grep -l "$SRC
 # ACP extra is optional upstream; install the pinned SDK into the staged venv.
 UV_BIN="${HERMES_UV:-}"
 if [ -z "$UV_BIN" ]; then UV_BIN="$(ls "$HOME"/.hermes/tools/uv-*/uv 2>/dev/null | head -n 1)"; fi
+[ -z "$UV_BIN" ] && UV_BIN="$(command -v uv || true)"
 PYVENV="$DEST/.venv/bin/python3.14"
 [ -f "$DEST/.venv/Scripts/python.exe" ] && PYVENV="$DEST/.venv/Scripts/python.exe"
 if [ -n "$UV_BIN" ]; then
