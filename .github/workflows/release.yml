@@ -81,7 +81,7 @@ jobs:
       - name: Install frontend dependencies
         shell: bash
         run: |
-          npm install --ignore-scripts --no-audit --no-fund > npm.log 2>&1 || { echo "::warning::npm install failed once (cache EEXIST flake?), cleaning cache and retrying"; npm cache clean --force >> npm.log 2>&1 || true; npm install --ignore-scripts --no-audit --no-fund >> npm.log 2>&1 || { tail -n 25 npm.log | while IFS= read -r line; do echo "::error::npm: $line"; done; exit 1; }; }
+          npm install --ignore-scripts --no-audit --no-fund > npm.log 2>&1 || { echo "::warning::npm install failed once (cache EEXIST flake?), cleaning cache and retrying"; npm cache clean --force >> npm.log 2>&1 || true; npm install --ignore-scripts --no-audit --no-fund >> npm.log 2>&1 || { tail -n 10 npm.log | while IFS= read -r line; do echo "::error::npm: $line"; done; exit 1; }; }
 
       - name: Free disk space (macOS runners)
         if: matrix.platform == 'macos-latest'
@@ -97,7 +97,7 @@ jobs:
           if [ $ec -ne 0 ]; then
             echo "::error::stage failed (exit $ec)"
             echo "::error::stage-lines: $(wc -l < stage.log)";
-            tail -n 40 stage.log | while IFS= read -r line; do echo "::error::stage: $line"; done
+            tail -n 10 stage.log | while IFS= read -r line; do echo "::error::stage: $line"; done
             df -h | head -n 4 | while IFS= read -r line; do echo "::error::df: $line"; done
           fi
           exit $ec
@@ -106,27 +106,13 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          if [ -f npm.log ]; then
-            tail -n 18 npm.log | while IFS= read -r line; do echo "::error::npm: $line"; done
-          fi
-          if [ -f stage.log ]; then
-            tail -n 18 stage.log | while IFS= read -r line; do echo "::error::stage: $line"; done
-          fi
-          df -h | head -n 4 | while IFS= read -r line; do echo "::error::df: $line"; done || true
-
-
-      - name: Publish failure logs branch
-        if: failure()
-        shell: bash
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git checkout -b ci-log-${{ github.run_id }}
-          { echo "--- stage.log tail ---"; tail -n 300 stage.log 2>/dev/null; echo "--- npm.log tail ---"; tail -n 80 npm.log 2>/dev/null; } > ci-stage.log
-          wc -l stage.log npm.log >> ci-stage.log 2>/dev/null || true
-          git add ci-stage.log
-          git commit -m "ci stage log run ${{ github.run_id }}" || true
-          git push origin HEAD:ci-log-${{ github.run_id }} || true
+          {
+            echo "=== df ==="; df -h | head -n 6
+            echo "=== stage.log tail ==="; tail -n 80 stage.log 2>/dev/null
+            echo "=== npm.log tail ==="; tail -n 30 npm.log 2>/dev/null
+          } > diag.txt
+          B64=$(gzip -c diag.txt | base64 | tr -d '\n')
+          printf %s "$B64" | fold -w 3000 | while IFS= read -r chunk; do echo "::error::DIAG:$chunk"; done
 
       - uses: tauri-apps/tauri-action@v0
         env:
