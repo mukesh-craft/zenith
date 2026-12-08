@@ -345,8 +345,14 @@ fn write_hermes_config(home: &Path, provider_id: &str, model: &str, base_url: &s
             if wanted.is_empty() {
                 let _ = std::fs::remove_file(&env_path);
             } else {
-                use std::os::unix::fs::OpenOptionsExt;
-                if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&env_path) {
+                let mut opts = std::fs::OpenOptions::new();
+                opts.write(true).create(true).truncate(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    opts.mode(0o600);
+                }
+                if let Ok(mut f) = opts.open(&env_path) {
                     let _ = f.write_all(wanted.as_bytes());
                 }
             }
@@ -1462,27 +1468,61 @@ pub(crate) fn start_host_socket<R: Runtime>(app: AppHandle<R>) {
     let token = uuid::Uuid::new_v4().to_string();
     let sock_path = std::env::temp_dir().join(format!("zenith-host-{}.sock", std::process::id()));
     let _ = std::fs::remove_file(&sock_path);
-    let listener = match std::os::unix::net::UnixListener::bind(&sock_path) {
-        Ok(l) => l,
-        Err(_) => return,
-    };
-    app.manage(ZenithHostState { sock_path: sock_path.clone(), token: token.clone(), dedup: Mutex::new(std::collections::HashMap::new()) });
-    std::thread::spawn(move || {
-        for conn in listener.incoming() {
-            let Ok(mut stream) = conn else { continue };
-            let app2 = app.clone();
-            let token2 = token.clone();
-            std::thread::spawn(move || {
-                let mut reader = BufReader::new(match stream.try_clone() { Ok(s) => s, Err(_) => return });
-                let mut line = String::new();
-                if reader.read_line(&mut line).is_err() { return; }
-                let reply = tauri::async_runtime::block_on(handle_host_op(app2, token2, line));
-                let _ = stream.write_all(reply.as_bytes());
-                let _ = stream.write_all(b"\n");
-                let _ = stream.flush();
-            });
-        }
-    });
+    #[cfg(unix)]
+    {
+        let listener = match std::os::unix::net::UnixListener::bind(&sock_path) {
+            Ok(l) => l,
+            Err(_) => return,
+        };
+        app.manage(ZenithHostState { sock_path: sock_path.clone(), token: token.clone(), dedup: Mutex::new(std::collections::HashMap::new()) });
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut stream) = conn else { continue };
+                let app2 = app.clone();
+                let token2 = token.clone();
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(match stream.try_clone() { Ok(s) => s, Err(_) => return });
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).is_err() { return; }
+                    let reply = tauri::async_runtime::block_on(handle_host_op(app2, token2, line));
+                    let _ = stream.write_all(reply.as_bytes());
+                    let _ = stream.write_all(b"\n");
+                    let _ = stream.flush();
+                });
+            }
+        });
+    }
+    #[cfg(windows)]
+    {
+        // No std UnixListener on Windows: listen on a loopback TCP port and
+        // publish the port number into the sock file for host_connect.
+        let listener = match std::net::TcpListener::bind(("127.0.0.1", 0)) {
+            Ok(l) => l,
+            Err(_) => return,
+        };
+        let port = match listener.local_addr() {
+            Ok(a) => a.port(),
+            Err(_) => return,
+        };
+        if std::fs::write(&sock_path, port.to_string()).is_err() { return; }
+        app.manage(ZenithHostState { sock_path: sock_path.clone(), token: token.clone(), dedup: Mutex::new(std::collections::HashMap::new()) });
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut stream) = conn else { continue };
+                let app2 = app.clone();
+                let token2 = token.clone();
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(match stream.try_clone() { Ok(s) => s, Err(_) => return });
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).is_err() { return; }
+                    let reply = tauri::async_runtime::block_on(handle_host_op(app2, token2, line));
+                    let _ = stream.write_all(reply.as_bytes());
+                    let _ = stream.write_all(b"\n");
+                    let _ = stream.flush();
+                });
+            }
+        });
+    }
 }
 
 async fn handle_host_op<R: Runtime>(app: AppHandle<R>, token: String, line: String) -> String {

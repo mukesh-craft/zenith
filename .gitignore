@@ -54,3 +54,7 @@ __pycache__/
 *.pyc
 src-tauri/hermes/
 src-tauri/binaries/
+
+# OmniBuild local cache/dist (build artifacts)
+src-tauri/.omnibuild-cache/
+src-tauri/dist/

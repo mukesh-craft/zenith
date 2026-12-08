@@ -1816,8 +1816,14 @@ fn db_key_for(data_dir: &std::path::Path) -> Result<String, String> {
     }
     let k = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
     use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&key_path).map_err(|e| e.to_string())?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&key_path).map_err(|e| e.to_string())?;
     f.write_all(k.as_bytes()).map_err(|e| e.to_string())?;
     Ok(k)
 }
@@ -1910,7 +1916,11 @@ pub fn run() {
             let db_path = data_dir.join("zenith.db");
             let conn = open_encrypted_db(&data_dir, &db_path)?;
             init_db(&conn)?;
-            { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o600)); }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o600));
+            }
             crate::llm::refresh_local_only_static(&conn);
             app.manage(DbState(Mutex::new(conn)));
             {
