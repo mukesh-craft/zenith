@@ -115,6 +115,19 @@ jobs:
           df -h | head -n 4 | while IFS= read -r line; do echo "::error::df: $line"; done || true
 
 
+      - name: Publish failure logs branch
+        if: failure()
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -b ci-log-${{ github.run_id }}
+          { echo "--- stage.log tail ---"; tail -n 300 stage.log 2>/dev/null; echo "--- npm.log tail ---"; tail -n 80 npm.log 2>/dev/null; } > ci-stage.log
+          wc -l stage.log npm.log >> ci-stage.log 2>/dev/null || true
+          git add ci-stage.log
+          git commit -m "ci stage log run ${{ github.run_id }}" || true
+          git push origin HEAD:ci-log-${{ github.run_id }} || true
+
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
