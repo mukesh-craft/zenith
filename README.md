@@ -327,7 +327,7 @@ macOS keys shown (the app is macOS-first):
 
 Grab builds from [GitHub Releases](https://github.com/mukesh-craft/zenith/releases):
 
-- **macOS (Apple Silicon):** `Zenith Finance_0.1.0_aarch64.dmg` — open the
+- **macOS (Apple Silicon):** `Zenith.Finance_0.1.0_aarch64.dmg` — open the
   DMG and drag Zenith Finance to Applications.
 - **macOS (Intel), Linux (.AppImage / .deb), Windows (.exe / .msi):** built by the
   release workflow on every version tag; assets appear on the GitHub release as each
