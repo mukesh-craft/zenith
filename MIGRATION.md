@@ -1767,3 +1767,15 @@ HIG/spring-easing principles instead.
 - Settings and Agent Creator cards stagger in (40ms steps) on
   first mount.
 - cargo 68/68, typecheck clean, frontend 7/7.
+
+
+## Blank-screen hotfix: hooks order (2026-12-08)
+
+The motion-system build crashed on load (completely black
+window): the page-enter useRef/useEffect were inserted after
+App's auth early returns (loading spinner / login), violating
+the rules of hooks - React threw when the auth state flipped
+and the root unmounted. Hooks moved above the early returns
+(keyed on currentPage directly); audited: no hooks remain
+below the early-return boundary. Verified the fixed build
+launches and stays up.

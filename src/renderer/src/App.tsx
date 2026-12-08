@@ -431,6 +431,17 @@ function App() {
     }
   }, [isAuthenticated, ready])
 
+  const pageEnterRef = useRef<HTMLDivElement>(null)
+  const firstPageRef = useRef(true)
+  useEffect(() => {
+    const el = pageEnterRef.current
+    if (!el) return
+    if (firstPageRef.current) { firstPageRef.current = false; return }
+    el.classList.remove('page-enter')
+    void el.offsetWidth
+    el.classList.add('page-enter')
+  }, [currentPage])
+
   if (!ready || checkingAuth) return <LoadingSpinner />
 
   // Not authenticated → show login
@@ -468,16 +479,6 @@ function App() {
     support: <Support />,
   }
   const activePage = currentPage in pageElements ? currentPage : 'chat'
-  const pageEnterRef = useRef<HTMLDivElement>(null)
-  const firstPageRef = useRef(true)
-  useEffect(() => {
-    const el = pageEnterRef.current
-    if (!el) return
-    if (firstPageRef.current) { firstPageRef.current = false; return }
-    el.classList.remove('page-enter')
-    void el.offsetWidth
-    el.classList.add('page-enter')
-  }, [activePage])
 
   return (
     <div className="flex h-screen overflow-hidden bg-black text-ivory">
