@@ -42,7 +42,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - uses: dtolnay/rust-toolchain@stable
         if: matrix.platform == 'macos-latest'
@@ -80,24 +80,35 @@ jobs:
       - name: Install frontend dependencies
         shell: bash
         run: |
-          set -o pipefail
-          npm install --no-audit --no-fund 2>&1 | tee /tmp/npm.log
+          npm install --ignore-scripts --no-audit --no-fund > npm.log 2>&1 || { tail -n 25 npm.log | while IFS= read -r line; do echo "::error::npm: $line"; done; exit 1; }
+
+      - name: Free disk space (macOS runners)
+        if: matrix.platform == 'macos-latest'
+        shell: bash
+        run: |
+          sudo rm -rf /Library/Developer/CoreSimulator || true
+          df -h | head -n 4
 
       - name: Stage Hermes runtime + MCP sidecar
         shell: bash
         run: |
-          set -o pipefail
-          bash -x scripts/stage_hermes.sh 2>&1 | tee /tmp/stage.log
+          bash -x scripts/stage_hermes.sh > stage.log 2>&1; ec=$?
+          if [ $ec -ne 0 ]; then
+            echo "::error::stage failed (exit $ec)"
+            tail -n 25 stage.log | while IFS= read -r line; do echo "::error::stage: $line"; done
+            df -h | head -n 4 | while IFS= read -r line; do echo "::error::df: $line"; done
+          fi
+          exit $ec
 
       - name: Failure diagnostics
         if: failure()
         shell: bash
         run: |
-          if [ -f /tmp/npm.log ]; then
-            tail -n 18 /tmp/npm.log | while IFS= read -r line; do echo "::error::npm: $line"; done
+          if [ -f npm.log ]; then
+            tail -n 18 npm.log | while IFS= read -r line; do echo "::error::npm: $line"; done
           fi
-          if [ -f /tmp/stage.log ]; then
-            tail -n 18 /tmp/stage.log | while IFS= read -r line; do echo "::error::stage: $line"; done
+          if [ -f stage.log ]; then
+            tail -n 18 stage.log | while IFS= read -r line; do echo "::error::stage: $line"; done
           fi
           df -h | head -n 4 | while IFS= read -r line; do echo "::error::df: $line"; done || true
           for f in "$HOME"/.npm/_logs/*; do
