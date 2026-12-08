@@ -1424,3 +1424,21 @@ Distilled from Claude Code / OpenHands / Goose-class harnesses:
   surface. Tool count 29 -> 30.
 - cargo 65/65 (incl. sandbox print/network/read escape tests),
   renderer typecheck clean, frontend 7/7.
+
+
+## tok/s footer always visible (2026-12-08)
+
+- Root cause of the intermittent footer: a race between the chat-end
+  event and the sendMessage result. Whichever landed first created
+  the message; the chat-end path created it bare (no model/tokens)
+  and the result path then skipped patching because the message was
+  already appended. The result handler now enriches the already-
+  appended message in place with model/provider/tokens/tok_per_sec.
+- messages now persist model + provider (new columns), so the footer
+  survives reloads for new messages too.
+- Footer displays whenever any of model/duration/tok exists and
+  computes tok/s display-side from outputTokens or a chars/4
+  estimate over content+reasoning when the stored rate is absent
+  (legacy rows with only thinking_ms now show duration + estimated
+  tok/s instead of nothing).
+- cargo 65/65, renderer typecheck clean, frontend 7/7.

@@ -1551,8 +1551,8 @@ pub(crate) async fn chat_send(app: AppHandle, state: State<'_, crate::DbState>, 
     {
         let conn = lock_conn(&state)?;
         conn.execute(
-            "INSERT INTO messages (id, conversation_id, role, content, reasoning, tool_calls, thinking_ms, segments, output_tokens, tok_per_sec, turn_ms) VALUES (?1, ?2, 'assistant', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![message_id, conversation_id, full_response, rig_reasoning, json!(rig_activities).to_string(), rig_thinking_ms, json!(rig_segments).to_string(), output_tokens_est, tok_per_sec, turn_ms],
+            "INSERT INTO messages (id, conversation_id, role, content, reasoning, tool_calls, thinking_ms, segments, output_tokens, tok_per_sec, turn_ms, model, provider) VALUES (?1, ?2, 'assistant', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![message_id, conversation_id, full_response, rig_reasoning, json!(rig_activities).to_string(), rig_thinking_ms, json!(rig_segments).to_string(), output_tokens_est, tok_per_sec, turn_ms, used_model, pid],
         ).map_err(|e| e.to_string())?;
         let _ = conn.execute("UPDATE conversations SET updated_at = datetime('now') WHERE id = ?1", params![conversation_id]);
     }

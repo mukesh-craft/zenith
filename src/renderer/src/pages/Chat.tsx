@@ -315,6 +315,10 @@ const MessageItem = React.memo(({ msg, isLastAssistant, onRegenerate }: { msg: a
     )
   }
   const ts = msg.timestamp instanceof Date ? msg.timestamp : new Date(msg.timestamp)
+  const durMs = msg.turnMs || msg.thinkingMs || 0
+  const estTokens = msg.outputTokens || Math.ceil(((msg.content || '').length + (msg.reasoning || '').length) / 4)
+  const tokRate = msg.tokPerSec || (durMs > 0 && estTokens > 0 ? estTokens / (durMs / 1000) : 0)
+  const footerParts = [msg.model, durMs ? fmtDuration(durMs) : null, tokRate ? tokRate.toFixed(1) + ' tok/s' : null].filter(Boolean)
   return (
     <div className="mb-6 group">
       <div className="mb-2 flex items-center gap-2">
@@ -353,8 +357,8 @@ const MessageItem = React.memo(({ msg, isLastAssistant, onRegenerate }: { msg: a
             Regenerate
           </button>
         )}
-        {(msg.model || msg.tokPerSec) && (
-          <span className="ml-2 max-w-[300px] truncate text-[11px] text-ash font-mono" title={msg.provider ? msg.provider + ' \u00b7 ' + msg.model : msg.model}>{[msg.model, (msg.turnMs || msg.thinkingMs) ? fmtDuration(msg.turnMs || msg.thinkingMs) : null, msg.tokPerSec ? msg.tokPerSec.toFixed(1) + ' tok/s' : null].filter(Boolean).join(' \u00b7 ')}</span>
+        {footerParts.length > 0 && (
+          <span className="ml-2 max-w-[300px] truncate text-[11px] text-ash font-mono" title={msg.provider ? msg.provider + ' \u00b7 ' + msg.model : msg.model}>{footerParts.join(' · ')}</span>
         )}
       </div>
     </div>

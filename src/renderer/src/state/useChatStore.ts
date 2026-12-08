@@ -168,6 +168,8 @@ function mapBackendMessage(backend: any): Message {
     turnMs: backend.turn_ms ?? backend.turnMs,
     outputTokens: backend.output_tokens ?? backend.outputTokens,
     tokPerSec: backend.tok_per_sec ?? backend.tokPerSec,
+    model: backend.model || undefined,
+    provider: backend.provider || undefined,
     timestamp: new Date(backend.created_at),
   }
 }
@@ -462,17 +464,22 @@ export const useChatStore = create<ChatState>((set, get) => ({
         new Promise<null>((_, reject) => setTimeout(() => reject(new Error('timeout')), 600000))
       ])
       pendingResult = result
-      if (!appended && result && (result as any).content) {
-        const curNow = get().currentConversation
-        if (curNow?.id === targetConvId) {
-          const patchedMessages = curNow.messages.map((m, i) =>
-            i === curNow.messages.length - 1 && m.role === 'assistant'
-              ? { ...m, sources: (result as any).sources || m.sources, confidence: (result as any).confidence ?? m.confidence, reasoning: (result as any).reasoning || m.reasoning, toolCalls: (result as any).toolCalls?.length ? (result as any).toolCalls : m.toolCalls, segments: (result as any).segments?.length ? (result as any).segments : m.segments, thinkingMs: (result as any).thinkingMs ?? m.thinkingMs, turnMs: (result as any).turnMs ?? m.turnMs, outputTokens: (result as any).outputTokens ?? m.outputTokens, tokPerSec: (result as any).tokPerSec ?? m.tokPerSec, model: (result as any).model || m.model, provider: (result as any).provider || m.provider }
-              : m
-          )
-          set({ currentConversation: { ...curNow, messages: patchedMessages } })
+      if (result && (result as any).content) {
+        if (!appended) {
+          appendAssistant((result as any).content, (result as any).sources, (result as any).confidence, { reasoning: (result as any).reasoning, toolCalls: (result as any).toolCalls, segments: (result as any).segments, thinkingMs: (result as any).thinkingMs, turnMs: (result as any).turnMs, outputTokens: (result as any).outputTokens, tokPerSec: (result as any).tokPerSec, model: (result as any).model, provider: (result as any).provider })
+        } else {
+          // chat-end fired first and appended a bare message: enrich it
+          // in place with the authoritative result fields (model, tok/s).
+          const curNow = get().currentConversation
+          if (curNow?.id === targetConvId) {
+            const patchedMessages = curNow.messages.map((m, i) =>
+              i === curNow.messages.length - 1 && m.role === 'assistant'
+                ? { ...m, sources: (result as any).sources || m.sources, confidence: (result as any).confidence ?? m.confidence, reasoning: (result as any).reasoning || m.reasoning, toolCalls: (result as any).toolCalls?.length ? (result as any).toolCalls : m.toolCalls, segments: (result as any).segments?.length ? (result as any).segments : m.segments, thinkingMs: (result as any).thinkingMs ?? m.thinkingMs, turnMs: (result as any).turnMs ?? m.turnMs, outputTokens: (result as any).outputTokens ?? m.outputTokens, tokPerSec: (result as any).tokPerSec ?? m.tokPerSec, model: (result as any).model || m.model, provider: (result as any).provider || m.provider }
+                : m
+            )
+            set({ currentConversation: { ...curNow, messages: patchedMessages } })
+          }
         }
-        appendAssistant((result as any).content, (result as any).sources, (result as any).confidence, { reasoning: (result as any).reasoning, toolCalls: (result as any).toolCalls, segments: (result as any).segments, thinkingMs: (result as any).thinkingMs, turnMs: (result as any).turnMs, outputTokens: (result as any).outputTokens, tokPerSec: (result as any).tokPerSec, model: (result as any).model, provider: (result as any).provider })
       }
     } catch (err) {
       console.error('Failed to send message:', err)
