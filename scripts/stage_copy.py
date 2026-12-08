@@ -22,12 +22,42 @@ def _copy2(s, d):
     except Exception as e:
         print('SKIP-COPY', s, repr(e), flush=True)
 
+def _copy_tree(src_dir, dst_dir):
+    count = 0
+    for root, dirs, files in os.walk(src_dir):
+        rel = os.path.relpath(root, src_dir)
+        outdir = dst_dir if rel == '.' else os.path.join(dst_dir, rel)
+        os.makedirs(outdir, exist_ok=True)
+        for name in dirs + files:
+            s = os.path.join(root, name)
+            d = os.path.join(outdir, name)
+            try:
+                if os.path.islink(s):
+                    if os.path.isdir(s):
+                        print('SKIP-LINKDIR', s, flush=True)
+                        continue
+                    if os.path.exists(s):
+                        shutil.copy2(s, d, follow_symlinks=False)
+                        count += 1
+                    else:
+                        print('SKIP-DANGLING', s, flush=True)
+                    continue
+                if os.path.isdir(s):
+                    continue
+                shutil.copy2(s, d)
+                count += 1
+                if count % 2000 == 0:
+                    print('copy-progress', count, rel, flush=True)
+            except Exception as e:
+                print('SKIP-COPY', s, repr(e), flush=True)
+    print('copy-tree files:', count, flush=True)
+
 try:
     shutil.copytree(src, dest, ignore=ignore, symlinks=True, dirs_exist_ok=True, ignore_dangling_symlinks=True)
     print('copy main done', flush=True)
     shutil.copytree(os.path.join(src, '.venv'), os.path.join(dest, '.venv'), symlinks=True, dirs_exist_ok=True, ignore_dangling_symlinks=True)
     print('copy venv done', flush=True)
-    shutil.copytree(pydir, os.path.join(dest, 'python'), symlinks=True, dirs_exist_ok=True, ignore_dangling_symlinks=True, copy_function=_copy2)
+    _copy_tree(pydir, os.path.join(dest, 'python'))
     print('copy python done', flush=True)
 except Exception as e:
     print('STAGE-COPY-FAILED:', repr(e), flush=True)
