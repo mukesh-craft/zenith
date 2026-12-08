@@ -16,6 +16,8 @@ if [ ! -d "$SRC/.venv" ]; then echo "Hermes venv missing at $SRC/.venv"; exit 1;
 
 rm -rf "$DEST"
 mkdir -p "$DEST"
+echo "STAGE-MARKER: dest-ready"
+echo "STAGE-MARKER: before-python-copy"
 PYCOPY="$PYDIR/bin/python3.14"
 if [ -f "$PYDIR/python.exe" ]; then PYCOPY="$PYDIR/python.exe"; fi
 if ! [ -f "$PYCOPY" ]; then PYCOPY="$(command -v python3 || command -v python)"; fi
@@ -38,6 +40,7 @@ shutil.copytree(src, dest, ignore=ignore, symlinks=True, dirs_exist_ok=True, ign
 shutil.copytree(os.path.join(src, ".venv"), os.path.join(dest, ".venv"), symlinks=True, dirs_exist_ok=True, ignore_dangling_symlinks=True)
 shutil.copytree(pydir, os.path.join(dest, "python"), symlinks=True, dirs_exist_ok=True, ignore_dangling_symlinks=True)
 PYEOF
+echo "STAGE-MARKER: python-copy-done"
 rsync -a "$SRC/.venv/" "$DEST/.venv/"
 find "$DEST/.venv/lib" -name '__editable__*hermes*' -delete 2>/dev/null || true
 find "$DEST/.venv/lib" -name '*.pth' -path '*site-packages*' -exec grep -l "$SRC" {} \; -delete 2>/dev/null || true 2>/dev/null || true
@@ -45,6 +48,7 @@ find "$DEST/.venv/lib" -name '*.pth' -path '*site-packages*' -exec grep -l "$SRC
 UV_BIN="${HERMES_UV:-}"
 if [ -z "$UV_BIN" ]; then UV_BIN="$(ls "$HOME"/.hermes/tools/uv-*/uv 2>/dev/null | head -n 1)"; fi
 if [ -z "$UV_BIN" ]; then UV_BIN="$(command -v uv || true)"; fi
+echo "STAGE-MARKER: before-uv-pip"
 PYVENV="$DEST/.venv/bin/python3.14"
 if [ -f "$DEST/.venv/Scripts/python.exe" ]; then PYVENV="$DEST/.venv/Scripts/python.exe"; fi
 if [ -n "$UV_BIN" ]; then
@@ -83,6 +87,7 @@ touch "src-tauri/binaries/zenith-mcp-\${TARGET_TRIPLE_PRE}"
 EXE_SUFFIX=""
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXE_SUFFIX=".exe" ;; esac
 touch "src-tauri/binaries/zenith-mcp-$TARGET_TRIPLE_PRE$EXE_SUFFIX"
+echo "STAGE-MARKER: before-cargo-build"
 cargo build --release --manifest-path src-tauri/Cargo.toml --bin zenith-mcp
 TARGET_TRIPLE="$(rustc -vV | sed -n 's/host: //p')"
 mkdir -p src-tauri/binaries

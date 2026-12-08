@@ -60,6 +60,7 @@ jobs:
           uv python install 3.14
           PYBIN=$(uv python find 3.14)
           case "$PYBIN" in */bin/*) PYDIR=$(dirname $(dirname "$PYBIN"));; *) PYDIR=$(dirname "$PYBIN");; esac
+          PYDIR=$(printf %s "$PYDIR" | tr '\\' '/')
           echo "HERMES_PYTHON_DIR=$PYDIR" >> "$GITHUB_ENV"
           cd "$HOME/.hermes/hermes-agent"
           uv sync --python 3.14
