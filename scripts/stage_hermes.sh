@@ -17,8 +17,8 @@ if [ ! -d "$SRC/.venv" ]; then echo "Hermes venv missing at $SRC/.venv"; exit 1;
 rm -rf "$DEST"
 mkdir -p "$DEST"
 PYCOPY="$PYDIR/bin/python3.14"
-[ -f "$PYDIR/python.exe" ] && PYCOPY="$PYDIR/python.exe"
-[ -f "$PYCOPY" ] || PYCOPY="$(command -v python3 || command -v python)"
+if [ -f "$PYDIR/python.exe" ]; then PYCOPY="$PYDIR/python.exe"; fi
+if ! [ -f "$PYCOPY" ]; then PYCOPY="$(command -v python3 || command -v python)"; fi
 "$PYCOPY" - "$SRC" "$DEST" "$PYDIR" <<'PYEOF'
 import os, shutil, sys, fnmatch
 src, dest, pydir = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -44,9 +44,9 @@ find "$DEST/.venv/lib" -name '*.pth' -path '*site-packages*' -exec grep -l "$SRC
 # ACP extra is optional upstream; install the pinned SDK into the staged venv.
 UV_BIN="${HERMES_UV:-}"
 if [ -z "$UV_BIN" ]; then UV_BIN="$(ls "$HOME"/.hermes/tools/uv-*/uv 2>/dev/null | head -n 1)"; fi
-[ -z "$UV_BIN" ] && UV_BIN="$(command -v uv || true)"
+if [ -z "$UV_BIN" ]; then UV_BIN="$(command -v uv || true)"; fi
 PYVENV="$DEST/.venv/bin/python3.14"
-[ -f "$DEST/.venv/Scripts/python.exe" ] && PYVENV="$DEST/.venv/Scripts/python.exe"
+if [ -f "$DEST/.venv/Scripts/python.exe" ]; then PYVENV="$DEST/.venv/Scripts/python.exe"; fi
 if [ -n "$UV_BIN" ]; then
   "$UV_BIN" pip install --python "$PYVENV" "agent-client-protocol==0.9.0" "mcp==2.3.0"
   # Drop heavy optional provider extras Zenith never uses (image/relay stacks).
